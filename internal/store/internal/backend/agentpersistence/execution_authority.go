@@ -683,7 +683,12 @@ func loadSelectedForkGrantExecutionModeTx(ctx context.Context, tx *sql.Tx, bindi
 		AND (binding.mode = 'selected_contracts' OR (binding.mode = 'bundle_hash' AND binding.bundle_hash = run.bundle_hash))`
 	args := []any{binding.ExecutionID}
 	if !lock && !materialized {
-		query += ` AND run.status = 'running'`
+		query += ` AND (run.status = 'running' OR (run.status = 'live' AND EXISTS (
+			SELECT 1 FROM run_fork_operations AS operation
+			WHERE operation.selected_binding_id = binding.binding_id
+			AND operation.fork_run_id = execution.fork_run_id
+			AND operation.state = 'activated'
+			AND operation.result_json IS NOT NULL)))`
 	} else if !lock {
 		query += ` AND run.status = 'paused'`
 	}

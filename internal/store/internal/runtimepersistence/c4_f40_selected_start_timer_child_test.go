@@ -358,6 +358,16 @@ func TestC4F40SelectedStartTimerChildBothStores(t *testing.T) {
 				t.Fatalf("operation replay repeated its feed or frontier publication: before=%+v after=%+v err=%v", feed, afterReplay, err)
 			}
 			pending, err := ReadSelectedExecutionStorageForTest(ctx, selected, staged.ForkRunID)
+			handoffWait := time.NewTimer(10 * time.Second)
+			defer handoffWait.Stop()
+			for err == nil && pending.State == "running" {
+				select {
+				case <-handoffWait.C:
+					t.Fatalf("selected start did not finish its exact live handoff: %+v err=%v", pending, err)
+				case <-tick.C:
+					pending, err = ReadSelectedExecutionStorageForTest(ctx, selected, staged.ForkRunID)
+				}
+			}
 			if err != nil || pending.State != "closed" || pending.RunStatus != string(runlifecycle.StateLive) || pending.Occurrences != 1 {
 				t.Fatalf("timer child lacks its actual live handoff and retired selected owner: %+v err=%v", pending, err)
 			}

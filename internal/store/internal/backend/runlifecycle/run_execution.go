@@ -116,7 +116,7 @@ func observeSelectedRunExecution(ctx context.Context, q sourceadmission.Executio
 	if materializedOnly && state != runtimerunlifecycle.StatePaused {
 		return false, nil
 	}
-	if state != runtimerunlifecycle.StateRunning {
+	if state != runtimerunlifecycle.StateRunning && !(state == runtimerunlifecycle.StateLive && selectedExecutionContext(ctx)) {
 		if state != runtimerunlifecycle.StatePaused {
 			return false, nil
 		}
@@ -195,7 +195,7 @@ func requireRunExecutionTx(ctx context.Context, tx *sql.Tx, postgres bool, runID
 			return requireLiveHandoffGrantTx(ctx, tx, postgres, fact)
 		}
 	}
-	if state != runtimerunlifecycle.StateRunning {
+	if state != runtimerunlifecycle.StateRunning && !(state == runtimerunlifecycle.StateLive && selectedExecutionContext(ctx)) {
 		materialized := false
 		if state == runtimerunlifecycle.StatePaused {
 			materialized, err = ObserveMaterializedSelectedExecution(ctx, tx, runID, fact.BundleHash())

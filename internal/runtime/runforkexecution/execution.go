@@ -27,22 +27,23 @@ import (
 )
 
 type SelectedContractExecutionRequest struct {
-	ForkOperation           *runfork.ForkOperationRequest
-	Recovery                *runfork.SelectedForkRecoveryResult
-	SourceRunID             string
-	At                      string
-	AtStart                 bool
-	ExpectedBundleHash      string
-	SourceArtifactFact      runtimecorrelation.SourceArtifactFact
-	EffectiveSourceIdentity scenarioexecution.EffectiveSourceIdentity
-	LiveRuntime             *runtimepkg.Runtime
-	AcquireLiveRuntime      func(context.Context, sourceartifact.RootAdmissionReference) (*runtimepkg.RuntimeContextUse, error)
-	LiveContexts            *runtimepkg.RuntimeContextManager
-	LiveRuns                runlifecycle.LiveRunReader
-	liveSelectionHeld       bool
-	requirePausedSource     bool
-	fixedPoint              *runfork.RunForkPoint
-	DataPinOverrides        []durabledata.ExplicitPin
+	ForkOperation             *runfork.ForkOperationRequest
+	Recovery                  *runfork.SelectedForkRecoveryResult
+	SourceRunID               string
+	At                        string
+	AtStart                   bool
+	ExpectedBundleHash        string
+	SourceArtifactFact        runtimecorrelation.SourceArtifactFact
+	EffectiveSourceIdentity   scenarioexecution.EffectiveSourceIdentity
+	LiveRuntime               *runtimepkg.Runtime
+	AcquireLiveRuntime        func(context.Context, sourceartifact.RootAdmissionReference) (*runtimepkg.RuntimeContextUse, error)
+	handoffAcquireLiveRuntime func(context.Context, sourceartifact.RootAdmissionReference) (*runtimepkg.RuntimeContextUse, error)
+	LiveContexts              *runtimepkg.RuntimeContextManager
+	LiveRuns                  runlifecycle.LiveRunReader
+	liveSelectionHeld         bool
+	requirePausedSource       bool
+	fixedPoint                *runfork.RunForkPoint
+	DataPinOverrides          []durabledata.ExplicitPin
 
 	Owner             SelectedContractExecutionOwner
 	SourceLoader      SelectedContractSourceLoader
@@ -240,6 +241,7 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 		}
 		return result, err
 	}
+	container.attachment.handoffRequest = req
 	if req.Recovery != nil {
 		committed, activated, err := req.Recovery.ActivatedResult()
 		if err != nil {

@@ -17,7 +17,8 @@ func (o SelectedContractExecutionOwner) resumePrepared(ctx context.Context, prep
 		return runfork.RunForkMaterialization{}, errors.New("selected resume lacks admitted predecessor")
 	}
 	resume := recovered.Continuation
-	if resume.ForkRunStatus != runfork.RunForkMaterializedStatus && resume.ForkRunStatus != runfork.RunForkActivatedStatus {
+	if resume.ForkRunStatus != runfork.RunForkMaterializedStatus && resume.ForkRunStatus != runfork.RunForkActivatedStatus &&
+		!(resume.ForkRunStatus == runfork.RunForkLiveStatus && recovered.Operation.Status == runfork.ForkOperationActivated) {
 		return runfork.RunForkMaterialization{}, errors.New("selected resume child is not executable")
 	}
 	contexts := o.ports.contexts

@@ -382,7 +382,7 @@ func validateSelectedContractStagedConstruction(ctx context.Context, tx *sql.Tx,
 			return fmt.Errorf("selected-contract new child lacks its exact native creating input")
 		}
 	}
-	return owner.requireRunForkSelectedContractExecutionSettlementTx(ctx, tx, evidence.lineage.ForkRunID, evidence.request.AllowedSourceEventIDs, evidence.request.ExecutionSource)
+	return nil
 }
 
 func completeSelectedForkOperationAtActivation(ctx context.Context, tx *sql.Tx, req runfork.RunForkSelectedContractExecutionActivateRequest, lineage runForkActivationLineage, sourceStatus string, frozen, postgres bool) error {

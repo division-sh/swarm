@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/events"
+	"github.com/division-sh/swarm/internal/events/eventtest"
 	"github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/runtime/core/activityidentity"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
@@ -22,6 +24,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/store/storetest"
+	"github.com/google/uuid"
 )
 
 type retainedExecutionOrderProbe struct {
@@ -38,6 +41,7 @@ type retainedExecutionOrderProbe struct {
 	startFailure       bool
 	startedOnce        sync.Once
 	publicationContext context.Context
+	eventID            string
 }
 
 func (p *retainedExecutionOrderProbe) awaitFailure(ctx context.Context) error {
@@ -130,6 +134,7 @@ func (p *retainedExecutionOrderProbe) ActivateRunForkForSelectedContractExecutio
 func (p *retainedExecutionOrderProbe) CommitSelectedForkEvent(ctx context.Context, request bus.CommitSelectedForkEventRequest) (bus.CommittedSelectedForkEvent, error) {
 	p.mu.Lock()
 	p.publicationContext = context.WithoutCancel(ctx)
+	p.eventID = request.Commit.Event.ID()
 	p.violation = !p.activated
 	p.startedOnce.Do(func() { close(p.started) })
 	p.mu.Unlock()
@@ -148,7 +153,7 @@ func (p *retainedExecutionOrderProbe) CommitSelectedForkEvent(ctx context.Contex
 }
 
 func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T) {
-	// W4 reverses the legacy ordering: business settlement precedes live ACK.
+	// The live ACK precedes publication, but selected custody survives it.
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			fixture := newActivityForkFixture(t, backend)
@@ -175,6 +180,8 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 				started: make(chan struct{}), release: make(chan struct{})}
 			owner.ports.fork, owner.ports.replay = probe, probe
 			request.Owner, request.LiveRuntime, request.LiveContexts, request.LiveRuns = owner, ordinary, contexts, selected.(runlifecycle.LiveRunReader)
+			callerCtx, cancelCaller := context.WithCancel(ctx)
+			defer cancelCaller()
 			type outcome struct {
 				result SelectedContractExecutionResult
 				err    error
@@ -197,50 +204,77 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 				}
 			}()
 			go func() {
-				result, err := ExecuteSelectedContractRunFork(ctx, request)
+				result, err := ExecuteSelectedContractRunFork(callerCtx, request)
 				done <- outcome{result, err}
 			}()
 			select {
-			case <-probe.started:
 			case result := <-done:
 				joined = true
-				t.Fatalf("selected publication missed its native cut: %+v err=%v", result.result, result.err)
+				if result.err != nil || !result.result.Activation.Activated || result.result.ExecutedEventCount != 0 || len(result.result.ForkEvents) != 0 {
+					t.Fatalf("live ACK claimed unsettled work or lost activation: %+v err=%v", result.result, result.err)
+				}
+				cancelCaller()
 			case <-time.After(5 * time.Second):
-				t.Fatal("selected publication never reached its native cut")
+				t.Fatal("live ACK waited for its first business publication")
+			}
+			select {
+			case <-probe.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("retained selected publication never reached its native cut")
 			}
 			operation := request.ForkOperation
 			beforeACK, found, err := selected.LoadForkOperationByID(ctx, operation.OperationID)
-			if err != nil || !found || beforeACK.Status != runfork.ForkOperationMaterialized || beforeACK.Result != nil || beforeACK.ForkRunID == "" {
-				t.Fatalf("unsettled business publication acquired a live ACK: %+v err=%v", beforeACK, err)
+			if err != nil || !found || beforeACK.Status != runfork.ForkOperationActivated || beforeACK.Result == nil || beforeACK.ForkRunID == "" {
+				t.Fatalf("unsettled business publication lost its immutable live ACK: %+v err=%v", beforeACK, err)
 			}
 			storage, err := storetest.ReadSelectedExecutionStorage(ctx, selected, beforeACK.ForkRunID)
-			if err != nil || storage.State != "running" || storage.RunStatus != "paused" || storage.Occurrences != 1 {
-				t.Fatalf("unsettled publication lost its exact private selected executor: %+v err=%v", storage, err)
+			if err != nil || storage.State != "running" || storage.RunStatus != "live" || storage.Occurrences != 1 {
+				t.Fatalf("unsettled publication lost its exact retained selected executor: %+v err=%v", storage, err)
 			}
 			sourceBefore, err := storetest.ReadSelectedForkSourceDomain(ctx, selected, request.SourceRunID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case result := <-done:
-				joined = true
-				t.Fatalf("unsettled business work returned a public ACK: %+v err=%v", result.result, result.err)
-			default:
+			freshID := uuid.NewString()
+			childID := beforeACK.ForkRunID
+			fresh := eventtest.ExistingRunRootIngress(freshID, "item.received", "operator", "", []byte(`{}`), 0, childID,
+				events.EnvelopeForFlowInstance(events.EnvelopeForEntityID(events.EventEnvelope{}, childID), childID), time.Now().UTC())
+			ingressCtx, cancelIngress := context.WithTimeout(correlation.WithRunID(ctx, childID), 5*time.Second)
+			defer cancelIngress()
+			if err := ordinary.Bus.PublishAcknowledged(ingressCtx, fresh); err != nil {
+				t.Fatalf("fresh child ingress was not durably admitted during selected serving: %v", err)
+			}
+			admitted := storetest.LoadCanonicalEventRecord(t, ctx, selected, freshID)
+			if admitted.RunID() != childID || admitted.ID() != freshID {
+				t.Fatalf("fresh child ingress changed durable identity: run=%s event=%s", admitted.RunID(), admitted.ID())
+			}
+			rows, err := storetest.ReadEventDeliveryDiagnosticRows(ctx, selected, freshID)
+			if err != nil || len(rows) != 1 || rows[0].SubscriberType != "node" || rows[0].Status != "pending" {
+				t.Fatalf("fresh child ingress escaped its single queued delivery: rows=%+v err=%v", rows, err)
 			}
 			release()
-			select {
-			case result := <-done:
-				joined = true
-				if result.err != nil || !result.result.Activation.Activated || result.result.Materialization.ForkRunID != beforeACK.ForkRunID || result.result.ExecutedEventCount != 1 {
-					t.Fatalf("settled publication lost its exact live ACK: %+v err=%v", result.result, result.err)
+			probe.mu.Lock()
+			eventID, violation := probe.eventID, probe.violation
+			probe.mu.Unlock()
+			if eventID == "" || violation {
+				t.Fatalf("publication lost its selected event or preceded live ACK: event=%q violation=%v", eventID, violation)
+			}
+			deadline := time.After(5 * time.Second)
+			for {
+				storage, err = storetest.ReadSelectedExecutionStorage(ctx, selected, beforeACK.ForkRunID)
+				receipt := storetest.ObservePipelineReceipt(t, ctx, selected, eventID)
+				rows, rowsErr := storetest.ReadEventDeliveryDiagnosticRows(ctx, selected, freshID)
+				if rowsErr != nil || len(rows) != 1 || rows[0].SubscriberType != "node" || (rows[0].Status != "pending" && rows[0].Status != "in_progress" && rows[0].Status != "delivered") {
+					t.Fatalf("fresh child ingress changed its single delivery: rows=%+v err=%v", rows, rowsErr)
 				}
-				for _, event := range result.result.ForkEvents {
-					if receipt := storetest.ObservePipelineReceipt(t, ctx, selected, event.ForkEventID); receipt.Count != 1 || receipt.Outcome != "success" {
-						t.Fatalf("live ACK preceded canonical business settlement: %+v", receipt)
-					}
+				if err == nil && storage.State == "closed" && receipt.Count == 1 && receipt.Outcome == "success" && rows[0].Status == "delivered" {
+					break
 				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("settled selected publication did not return its live ACK")
+				select {
+				case <-deadline:
+					t.Fatalf("settled publication or fresh ingress did not transfer ownership: storage=%+v receipt=%+v rows=%+v err=%v", storage, receipt, rows, err)
+				case <-time.After(10 * time.Millisecond):
+				}
 			}
 			afterACK, found, err := selected.LoadForkOperationByID(ctx, operation.OperationID)
 			if err != nil || !found || afterACK.Status != runfork.ForkOperationActivated || afterACK.Result == nil || afterACK.ForkRunID != beforeACK.ForkRunID || afterACK.BindingID != beforeACK.BindingID || afterACK.SemanticHash != beforeACK.SemanticHash || !reflect.DeepEqual(afterACK.Request, beforeACK.Request) {
