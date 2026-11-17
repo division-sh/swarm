@@ -128,11 +128,12 @@ func TestSelectedProviderReaderExcludesExecutionWriterPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	blocked, cancelBlocked := context.WithCancel(ctx)
+	writerCtx, cancelWriter := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWriter()
 	writerStarted, writerDone := make(chan struct{}), make(chan error, 1)
 	writerJoined := false
 	defer func() {
-		cancelBlocked()
+		releaseReader()
 		if !writerJoined {
 			select {
 			case <-writerDone:
@@ -142,9 +143,12 @@ func TestSelectedProviderReaderExcludesExecutionWriterPostgres(t *testing.T) {
 		}
 	}()
 	go func() {
-		writerDone <- store.backend.RunTransaction(blocked, func(txctx context.Context, tx *sql.Tx) error {
+		writerDone <- store.backend.RunTransaction(writerCtx, func(txctx context.Context, tx *sql.Tx) error {
 			close(writerStarted)
-			return store.effectPostgresOwner.RequireCurrentExternalEffectAuthorityTx(txctx, tx, authority)
+			if err := store.effectPostgresOwner.RequireCurrentExternalEffectAuthorityTx(txctx, tx, authority); err != nil {
+				return err
+			}
+			return store.effectPostgresOwner.RequireCompletionAuthorityNoLiveAttemptsTx(txctx, tx, authority)
 		})
 	}()
 	select {
@@ -158,23 +162,14 @@ func TestSelectedProviderReaderExcludesExecutionWriterPostgres(t *testing.T) {
 		t.Fatalf("selected execution writer passed a held provider reader: %v", err)
 	case <-time.After(250 * time.Millisecond):
 	}
-	cancelBlocked()
+	releaseReader()
 	select {
 	case err := <-writerDone:
 		writerJoined = true
-		if err == nil {
-			t.Fatal("cancelled selected execution writer unexpectedly committed")
+		if err != nil {
+			t.Fatalf("exclusive-first selected writer did not finish after provider release: %v", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("cancelled selected execution writer did not join")
-	}
-	releaseReader()
-	if err := store.backend.RunTransaction(ctx, func(txctx context.Context, tx *sql.Tx) error {
-		if err := store.effectPostgresOwner.RequireCurrentExternalEffectAuthorityTx(txctx, tx, authority); err != nil {
-			return err
-		}
-		return store.effectPostgresOwner.RequireCompletionAuthorityNoLiveAttemptsTx(txctx, tx, authority)
-	}); err != nil {
-		t.Fatalf("exclusive-first selected writer could not recheck after provider release: %v", err)
+		t.Fatal("selected execution writer did not join after provider release")
 	}
 }
