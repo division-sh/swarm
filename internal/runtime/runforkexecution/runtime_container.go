@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -99,7 +98,7 @@ type selectedContractRuntimeAttachment struct {
 	guard                   *selectedContractRecipientPlanPublishGuard
 	deliveryAuthority       runtimedelivery.ExecutionAuthority
 	payloadAdmitter         runtimebus.PayloadAdmitter
-	handoffRequest          SelectedContractExecutionRequest
+	liveHandoff             *SelectedContractExecutionRequest
 	initialFeedKeys         []fanoutobligation.IntentKey
 	recoveredPublishedInput bool
 }
@@ -675,12 +674,19 @@ func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment() (f
 	if err := continuations.Start(runCtx); err != nil {
 		return fmt.Errorf("start selected delivery continuations: %w", err)
 	}
-	retireContinuations := sync.OnceValue(func() error { return continuations.Retire(context.WithoutCancel(runCtx)) })
+	retiredContinuations := false
 	defer func() {
-		finalErr = errors.Join(finalErr, retireContinuations())
+		if !retiredContinuations {
+			finalErr = errors.Join(finalErr, continuations.Retire(context.WithoutCancel(runCtx)))
+		}
 	}()
 	if err := pipeline.RestoreWorkflowTimers(runCtx); err != nil {
 		return fmt.Errorf("restore selected child workflow timers: %w", err)
+	}
+	if attachment.liveHandoff == nil {
+		if err := c.reconcileRecoveredDeliveries(runCtx, continuations); err != nil {
+			return err
+		}
 	}
 	if err := agentRuntime.genericSchedules.ReconcileRunWakeups(runCtx, req.ForkRunID); err != nil {
 		return fmt.Errorf("restore selected child generic schedule wakeups: %w", err)
@@ -688,8 +694,10 @@ func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment() (f
 	if err := c.startSelectedServing(runCtx); err != nil {
 		return err
 	}
-	if err := c.reconcileRecoveredDeliveries(runCtx, continuations); err != nil {
-		return err
+	if attachment.liveHandoff != nil {
+		if err := c.reconcileRecoveredDeliveries(runCtx, continuations); err != nil {
+			return err
+		}
 	}
 	if err := continuations.Synchronize(runCtx); err != nil {
 		return fmt.Errorf("synchronize selected delivery continuations: %w", err)
@@ -704,6 +712,9 @@ func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment() (f
 			return err
 		}
 	}
+	if attachment.liveHandoff == nil {
+		return c.awaitTerminalSettlement(runCtx, continuationFailures)
+	}
 	if err := c.awaitInitialDeploymentFeeds(runCtx); err != nil {
 		return err
 	}
@@ -715,7 +726,8 @@ func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment() (f
 		return err
 	default:
 	}
-	if err := retireContinuations(); err != nil {
+	retiredContinuations = true
+	if err := continuations.Retire(context.WithoutCancel(runCtx)); err != nil {
 		return err
 	}
 	if err := agentRuntime.stopExecutionWork(); err != nil {
@@ -766,7 +778,7 @@ func (c selectedContractForkLocalRuntimeContainer) reconcileRecoveredDeliveries(
 	if c.req.Prepared.recoveryFromExecutionID == "" {
 		return nil
 	}
-	if c.attachment.recoveredPublishedInput {
+	if c.attachment.liveHandoff == nil || c.attachment.recoveredPublishedInput {
 		if err := c.attachment.runtime.bus.RecoverSelectedRunPipelineToExhaustion(ctx, c.req.ForkRunID); err != nil {
 			return fmt.Errorf("recover selected child event pipeline: %w", err)
 		}

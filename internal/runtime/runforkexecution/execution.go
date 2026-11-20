@@ -241,13 +241,15 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 		}
 		return result, err
 	}
-	container.attachment.handoffRequest = req
 	if req.Recovery != nil {
 		committed, activated, err := req.Recovery.ActivatedResult()
 		if err != nil {
 			return result, err
 		}
 		if activated {
+			if committed.ForkRunStatus == runfork.RunForkLiveStatus {
+				container.attachment.liveHandoff = &req
+			}
 			result.Activation = runfork.RunForkActivation{
 				SourceRunID: committed.SourceRunID, ForkRunID: committed.ForkRunID,
 				ForkRunStatus: committed.ForkRunStatus, SourceRunStatus: committed.SourceRunStatus,

@@ -433,7 +433,6 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 		return out, err
 	}
 	req.LiveRuntime = target
-	c.attachment.handoffRequest = handoffRequest
 	ordinaryGrant, err := req.LiveRuntime.CurrentStartupGrant()
 	if err != nil {
 		return out, err
@@ -493,6 +492,7 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 	if !out.Activation.Activated {
 		return out, errors.Join(err, fmt.Errorf("live handoff was not acknowledged; selected work remains recoverable"))
 	}
+	c.attachment.liveHandoff = &handoffRequest
 	if p.forkOperation != nil {
 		record, found, _, projectionErr := p.owner.observeSelectedForkOperation(ctx, *p.forkOperation, p.operation)
 		if !activatedForkOperationObserved(record, found, projectionErr) {
@@ -506,13 +506,13 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 }
 
 func (c selectedContractForkLocalRuntimeContainer) finishLiveSelectedWork() (finalErr error) {
-	req, prepared := c.attachment.handoffRequest, c.req.Prepared
-	if prepared == nil || (req.LiveRuntime == nil && req.AcquireLiveRuntime == nil) || req.LiveContexts == nil {
+	req, prepared := c.attachment.liveHandoff, c.req.Prepared
+	if prepared == nil || req == nil || (req.LiveRuntime == nil && req.AcquireLiveRuntime == nil) || req.LiveContexts == nil {
 		return errors.New("activated selected work lacks its ordinary handoff owner")
 	}
 	releaseSelection := req.LiveContexts.BeginLiveRunSelection()
 	defer releaseSelection()
-	target, use, err := prepared.acquireOrdinaryLiveTarget(req)
+	target, use, err := prepared.acquireOrdinaryLiveTarget(*req)
 	if use != nil {
 		defer func() { finalErr = errors.Join(finalErr, use.Done()) }()
 	}
