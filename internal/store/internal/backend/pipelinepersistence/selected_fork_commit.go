@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
-	postgresbackend "github.com/division-sh/swarm/internal/store/internal/backend/postgres"
+	"github.com/division-sh/swarm/internal/store/internal/backend/postgres"
 )
 
 func (s *PipelinePostgresOwner) CommitSelectedForkEvent(ctx context.Context, request runtimebus.CommitSelectedForkEventRequest) (runtimebus.CommittedSelectedForkEvent, error) {
@@ -27,16 +29,66 @@ func (s *PipelinePostgresOwner) CommitSelectedForkEvent(ctx context.Context, req
 		return runtimebus.CommittedSelectedForkEvent{}, err
 	}
 	defer state.operationMu.Unlock()
-	outcome := mutationprotocol.RunRetainedPostgresWithOptions(ctx, state.postgresLease.Session(), &sql.TxOptions{Isolation: sql.LevelSerializable}, mutationprotocol.Story, mutationprotocol.Ordinary, nil, nil, func(txctx context.Context, attempt *mutationprotocol.Attempt) (runtimebus.CommittedSelectedForkEvent, error) {
-		return s.selectedFork.CommitSelectedForkTx(txctx, attempt, request)
-	})
-	result, acknowledged := outcome.Value()
-	return finishSelectedForkPostgresCommit(result, acknowledged, outcome.Err())
+	lease := state.postgresLease
+	session := lease.Session()
+	run := func(ctx context.Context) mutationprotocol.Result[runtimebus.CommittedSelectedForkEvent] {
+		return mutationprotocol.RunRetainedPostgresWithOptions(ctx, session, &sql.TxOptions{Isolation: sql.LevelSerializable}, mutationprotocol.Story, mutationprotocol.Ordinary, nil, nil, func(txctx context.Context, attempt *mutationprotocol.Attempt) (runtimebus.CommittedSelectedForkEvent, error) {
+			return s.selectedFork.CommitSelectedForkTx(txctx, attempt, request)
+		})
+	}
+	frozen, err := startupownership.FreezeMutationAuthority(ctx)
+	if err != nil {
+		if err == context.Canceled {
+			// Preserve the native owner's pre-attempt cancellation outcome.
+			return runtimebus.CommittedSelectedForkEvent{}, run(ctx).Err()
+		}
+		return runtimebus.CommittedSelectedForkEvent{}, err
+	}
+	return repeatSelectedForkPostgresCommit(frozen, lease, session, run)
+}
+
+func repeatSelectedForkPostgresCommit(ctx context.Context, lease *postgres.AdvisoryLockLease, session *postgres.SessionAuthority, attempt func(context.Context) mutationprotocol.Result[runtimebus.CommittedSelectedForkEvent]) (runtimebus.CommittedSelectedForkEvent, error) {
+	delay := time.Millisecond
+	for {
+		outcome := attempt(ctx)
+		result, acknowledged := outcome.Value()
+		if acknowledged {
+			return finishSelectedForkPostgresCommit(result, true, outcome.Err())
+		}
+		err := outcome.Err()
+		// Only the retained session can attest that its pre-COMMIT failure
+		// rolled back cleanly. No output from that attempt is carried forward.
+		if !postgres.IsRolledBackSerializationConflict(err) || !lease.Current() || lease.Session() != session {
+			return finishSelectedForkPostgresCommit(result, false, err)
+		}
+		if waitErr := waitSelectedForkRepeat(ctx, delay); waitErr != nil {
+			return runtimebus.CommittedSelectedForkEvent{}, errors.Join(err, waitErr)
+		}
+		if !lease.Current() || lease.Session() != session {
+			return finishSelectedForkPostgresCommit(result, false, err)
+		}
+		if delay < 16*time.Millisecond {
+			delay *= 2
+		}
+	}
+}
+
+func waitSelectedForkRepeat(ctx context.Context, delay time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return ctx.Err()
 }
 
 func finishSelectedForkPostgresCommit(result runtimebus.CommittedSelectedForkEvent, acknowledged bool, err error) (runtimebus.CommittedSelectedForkEvent, error) {
 	if !acknowledged {
-		if postgresbackend.IsRolledBackSerializationConflict(err) {
+		if postgres.IsRolledBackSerializationConflict(err) {
 			err = runtimefailures.MarkRunForkPublicationConflict(err)
 		}
 		return runtimebus.CommittedSelectedForkEvent{}, err

@@ -42,6 +42,7 @@ type retainedExecutionOrderProbe struct {
 	startedOnce        sync.Once
 	publicationContext context.Context
 	eventID            string
+	firstPublication   bus.CommitSelectedForkEventRequest
 }
 
 func (p *retainedExecutionOrderProbe) awaitFailure(ctx context.Context) error {
@@ -135,6 +136,9 @@ func (p *retainedExecutionOrderProbe) CommitSelectedForkEvent(ctx context.Contex
 	p.mu.Lock()
 	p.publicationContext = context.WithoutCancel(ctx)
 	p.eventID = request.Commit.Event.ID()
+	if p.firstPublication.Commit.Event.ID() == "" {
+		p.firstPublication = request
+	}
 	p.violation = !p.activated
 	p.startedOnce.Do(func() { close(p.started) })
 	p.mu.Unlock()
@@ -159,6 +163,17 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			fixture := newActivityForkFixture(t, backend)
 			owner, selected := fixture.owner, fixture.owner.ports.fork
 			ctx, request, _ := q1GateComponentSource(t, owner, false, true, true)
+			var nativeCut *storetest.SelectedPublicationCut
+			if backend == "postgres" {
+				cutCtx, cancelCut := context.WithTimeout(ctx, 15*time.Second)
+				defer cancelCut()
+				var err error
+				nativeCut, err = storetest.ObserveSelectedPublicationCut(cutCtx, selected, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer nativeCut.Release()
+			}
 			loaded, err := request.SourceLoader.LoadRunForkSelectedContractSourceForRequest(ctx, SelectedContractSourceLoadRequest{
 				Responsibility: OriginalRunSource(request.SourceRunID), Selection: request.ContractSelection,
 			})
@@ -255,8 +270,20 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			delivery := owner.ports.busDurable.DeliveryLifecycle
 			pending := requireOrdinaryChildClaimParked(t, ingressCtx, selected, delivery, admitted)
 			release()
+			if nativeCut != nil {
+				snapshot := forceOrdinaryChildWritesDuringSelectedAttempt(t, ingressCtx, selected, delivery, ordinary.Bus, admitted, nativeCut)
+				defer func() {
+					entries := nativeCut.Entries()
+					if len(entries) != 2 {
+						t.Errorf("selected publication should enter two native attempts, got %d", len(entries))
+					} else {
+						t.Logf("forced selected native entries: first=%s second=%s", entries[0].UTC().Format(time.RFC3339Nano), entries[1].UTC().Format(time.RFC3339Nano))
+					}
+				}()
+				pending = append(pending, snapshot...)
+			}
 			probe.mu.Lock()
-			eventID, violation := probe.eventID, probe.violation
+			eventID, violation, selectedRequest := probe.eventID, probe.violation, probe.firstPublication
 			probe.mu.Unlock()
 			if eventID == "" || violation {
 				t.Fatalf("publication lost its selected event or preceded live ACK: event=%q violation=%v", eventID, violation)
@@ -269,7 +296,7 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 				if rowsErr != nil || len(rows) != 1 || rows[0].SubscriberType != "node" || (rows[0].Status != "pending" && rows[0].Status != "in_progress" && rows[0].Status != "delivered") {
 					t.Fatalf("fresh child ingress changed its single delivery: rows=%+v err=%v", rows, rowsErr)
 				}
-				if err == nil && storage.State == "closed" && receipt.Count == 1 && receipt.Outcome == "success" && rows[0].Status == "delivered" {
+				if err == nil && storage.State == "closed" && receipt.Count == 1 && receipt.Outcome == "success" && rows[0].Status == "delivered" && ordinaryChildDeliveriesSettled(t, ctx, delivery, pending) {
 					break
 				}
 				select {
@@ -278,9 +305,12 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 				case <-time.After(10 * time.Millisecond):
 				}
 			}
-			settled, err := delivery.Snapshot(ctx, pending.DeliveryID)
-			if err != nil || settled.Status != deliverylifecycle.StatusDelivered || settled.ClaimVersion != pending.ClaimVersion+1 || !settled.Authority.Equal(pending.Authority) {
-				t.Fatalf("fresh child delivery did not settle once under its ordinary authority: %+v err=%v", settled, err)
+			if nativeCut != nil {
+				counts, err := storetest.ReadSelectedReplyReturnPublicationCounts(ctx, selected, selectedRequest)
+				want := storetest.SelectedReplyReturnPublicationCounts{Events: 1, Deliveries: len(selectedRequest.Commit.DeliveryRoutes), Lineages: 1, Scopes: 1}
+				if err != nil || counts != want {
+					t.Fatalf("selected retry changed exact durable effects: got=%+v want=%+v err=%v", counts, want, err)
+				}
 			}
 			afterACK, found, err := selected.LoadForkOperationByID(ctx, operation.OperationID)
 			if err != nil || !found || afterACK.Status != runfork.ForkOperationActivated || afterACK.Result == nil || afterACK.ForkRunID != beforeACK.ForkRunID || afterACK.BindingID != beforeACK.BindingID || afterACK.SemanticHash != beforeACK.SemanticHash || !reflect.DeepEqual(afterACK.Request, beforeACK.Request) {
@@ -293,7 +323,7 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 	}
 }
 
-func requireOrdinaryChildClaimParked(t *testing.T, ctx context.Context, selected any, delivery deliverylifecycle.Store, event events.Event) deliverylifecycle.Snapshot {
+func requireOrdinaryChildClaimParked(t *testing.T, ctx context.Context, selected any, delivery deliverylifecycle.Store, event events.Event) []deliverylifecycle.Snapshot {
 	t.Helper()
 	reader, ok := selected.(interface {
 		DeliverySnapshotsForEvent(context.Context, string) ([]deliverylifecycle.Snapshot, error)
@@ -317,7 +347,48 @@ func requireOrdinaryChildClaimParked(t *testing.T, ctx context.Context, selected
 	if err != nil || observed.DeliveryID != pending.DeliveryID || observed.Disposition != deliverylifecycle.ClaimParked || observed.Invariant != nil {
 		t.Fatalf("delivery continuation did not retain the same unclaimed obligation: %+v err=%v", observed, err)
 	}
-	return pending
+	return snapshots
+}
+
+func forceOrdinaryChildWritesDuringSelectedAttempt(t *testing.T, ctx context.Context, selected any, delivery deliverylifecycle.Store, ordinary *bus.EventBus, earlier events.Event, cut *storetest.SelectedPublicationCut) []deliverylifecycle.Snapshot {
+	t.Helper()
+	defer cut.Release()
+	select {
+	case <-cut.Started():
+	case <-ctx.Done():
+		t.Fatalf("selected native cut did not open: %v", ctx.Err())
+	}
+	requireOrdinaryChildClaimParked(t, ctx, selected, delivery, earlier)
+	freshID := uuid.NewString()
+	child := earlier.RunID()
+	fresh := eventtest.ExistingRunRootIngress(freshID, "item.received", "operator", "", []byte(`{}`), 0, child,
+		events.EnvelopeForFlowInstance(events.EnvelopeForEntityID(events.EventEnvelope{}, child), child), time.Now().UTC())
+	if err := ordinary.PublishAcknowledged(ctx, fresh); err != nil {
+		t.Fatalf("fresh child publication while selected transaction is open: %v", err)
+	}
+	accepted := storetest.LoadCanonicalEventRecord(t, ctx, selected, freshID)
+	if accepted.ID() != freshID || accepted.RunID() != child {
+		t.Fatalf("fresh append changed admitted identity: %+v", accepted)
+	}
+	receipt := storetest.ObservePipelineReceipt(t, ctx, selected, freshID)
+	if receipt.Count != 1 || receipt.Outcome != "success" || receipt.Reason != "pipeline_persisted" {
+		t.Fatalf("fresh append did not commit its exact receipt inside the cut: %+v", receipt)
+	}
+	return requireOrdinaryChildClaimParked(t, ctx, selected, delivery, accepted)
+}
+
+func ordinaryChildDeliveriesSettled(t *testing.T, ctx context.Context, delivery deliverylifecycle.Store, pending []deliverylifecycle.Snapshot) bool {
+	t.Helper()
+	for _, before := range pending {
+		settled, err := delivery.Snapshot(ctx, before.DeliveryID)
+		if err != nil || settled.ClaimVersion > before.ClaimVersion+1 || !settled.Authority.Equal(before.Authority) {
+			t.Fatalf("fresh child delivery changed claim multiplicity or ordinary authority: before=%+v after=%+v err=%v", before, settled, err)
+		}
+		if settled.Status != deliverylifecycle.StatusDelivered || settled.ClaimVersion != before.ClaimVersion+1 {
+			return false
+		}
+	}
+	return true
 }
 
 func TestReviewerSelectedAsyncFailureDisposesResources(t *testing.T) {

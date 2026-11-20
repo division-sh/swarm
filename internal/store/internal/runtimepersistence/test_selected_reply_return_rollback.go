@@ -10,6 +10,18 @@ import (
 
 type SelectedReplyReturnPublicationCounts = pipelinepersistence.SelectedReplyReturnPublicationCounts
 type SelectedReplyReturnPublicationRollbackProof = pipelinepersistence.SelectedReplyReturnPublicationRollbackProof
+type SelectedPublicationCut = pipelinepersistence.SelectedPublicationCutForTest
+
+func ObserveSelectedPublicationCutForTest(ctx context.Context, selected any, hold bool) (*SelectedPublicationCut, error) {
+	if err := validateChannelObservationOwner(selected); err != nil {
+		return nil, err
+	}
+	owner, ok := selected.(*PostgresStore)
+	if !ok {
+		return nil, fmt.Errorf("selected publication cut requires the original PostgreSQL owner")
+	}
+	return owner.pipelinePostgresOwner.ObserveSelectedPublicationCutForTest(ctx, hold)
+}
 
 func ReadSelectedReplyReturnPublicationCountsForTest(ctx context.Context, selected any, request bus.CommitSelectedForkEventRequest) (SelectedReplyReturnPublicationCounts, error) {
 	if err := validateChannelObservationOwner(selected); err != nil {
