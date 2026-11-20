@@ -98,7 +98,7 @@ type selectedContractRuntimeAttachment struct {
 	guard                   *selectedContractRecipientPlanPublishGuard
 	deliveryAuthority       runtimedelivery.ExecutionAuthority
 	payloadAdmitter         runtimebus.PayloadAdmitter
-	liveHandoff             *SelectedContractExecutionRequest
+	liveHandoff             *runtimepkg.RuntimeContextManager
 	initialFeedKeys         []fanoutobligation.IntentKey
 	recoveredPublishedInput bool
 }

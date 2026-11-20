@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"sync"
 
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
@@ -127,7 +126,6 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 			releaseUse := sync.OnceValue(func() error { release(); return use.Done() })
 			defer func() { finalErr = errors.Join(finalErr, releaseUse()) }()
 			acquire := req.AcquireLiveRuntime
-			req.handoffAcquireLiveRuntime = acquire
 			paused := false
 			alreadyPaused := req.requirePausedSource && live.RunID == current.plan.SourceRunID
 			req.AcquireLiveRuntime = func(ctx context.Context, root sourceartifact.RootAdmissionReference) (*runtimepkg.RuntimeContextUse, error) {
@@ -421,10 +419,6 @@ func (c selectedContractForkLocalRuntimeContainer) activateLive(p *PreparedSelec
 
 func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *PreparedSelectedFork, req SelectedContractExecutionRequest, result SelectedContractExecutionResult) (out SelectedContractExecutionResult, finalErr error) {
 	out = result
-	handoffRequest := req
-	if handoffRequest.handoffAcquireLiveRuntime != nil {
-		handoffRequest.AcquireLiveRuntime = handoffRequest.handoffAcquireLiveRuntime
-	}
 	target, use, err := p.acquireOrdinaryLiveTarget(req)
 	if use != nil {
 		defer func() { finalErr = errors.Join(finalErr, use.Done()) }()
@@ -492,7 +486,9 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 	if !out.Activation.Activated {
 		return out, errors.Join(err, fmt.Errorf("live handoff was not acknowledged; selected work remains recoverable"))
 	}
-	c.attachment.liveHandoff = &handoffRequest
+	c.attachment.liveHandoff = req.LiveContexts
+	// Ordinary reconciliation belongs after selected settlement and transfer.
+	out.liveReconciliationAttempted = true
 	if p.forkOperation != nil {
 		record, found, _, projectionErr := p.owner.observeSelectedForkOperation(ctx, *p.forkOperation, p.operation)
 		if !activatedForkOperationObserved(record, found, projectionErr) {
@@ -500,25 +496,35 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 		}
 		out.ExecutedEventCount = selectedForkRecordedOutcome(record).ExecutedEventCount
 	}
-	// Ordinary reconciliation belongs after selected settlement and transfer.
-	out.liveReconciliationAttempted = true
 	return out, err
 }
 
 func (c selectedContractForkLocalRuntimeContainer) finishLiveSelectedWork() (finalErr error) {
-	req, prepared := c.attachment.liveHandoff, c.req.Prepared
-	if prepared == nil || req == nil || (req.LiveRuntime == nil && req.AcquireLiveRuntime == nil) || req.LiveContexts == nil {
+	contexts, prepared := c.attachment.liveHandoff, c.req.Prepared
+	if prepared == nil || contexts == nil {
 		return errors.New("activated selected work lacks its ordinary handoff owner")
 	}
-	releaseSelection := req.LiveContexts.BeginLiveRunSelection()
+	releaseSelection := contexts.BeginLiveRunSelection()
 	defer releaseSelection()
-	target, use, err := prepared.acquireOrdinaryLiveTarget(*req)
-	if use != nil {
-		defer func() { finalErr = errors.Join(finalErr, use.Done()) }()
+	if err := c.attachment.ctx.Err(); err != nil {
+		return err
 	}
+	// Acquire the committed child's loaded runtime, not a caller's released
+	// lease or the pre-activation callback that can replace the source set.
+	work, cancel := context.WithCancelCause(context.Background())
+	stop := context.AfterFunc(c.attachment.ctx, func() { cancel(context.Cause(c.attachment.ctx)) })
+	defer func() { stop(); cancel(nil) }()
+	use, lookup, _, err := contexts.AcquireRun(work, c.req.ForkRunID)
+	defer func() { finalErr = errors.Join(finalErr, use.Done()) }()
 	if err != nil {
 		return err
 	}
+	if !lookup.Loaded() || use == nil || use.Runtime() == nil ||
+		!use.Context.SourceArtifactFact.Matches(prepared.loadedSource.SourceArtifactFact) ||
+		use.Context.RootAdmission.Reference() != prepared.loadedSource.RootedSource.Admission().Reference() {
+		return errors.New("final live handoff requires its exact admitted child runtime")
+	}
+	target := use.Runtime()
 	grant, err := target.CurrentStartupGrant()
 	if err != nil {
 		return err
@@ -527,25 +533,10 @@ func (c selectedContractForkLocalRuntimeContainer) finishLiveSelectedWork() (fin
 	if err != nil {
 		return err
 	}
-	base := prepared.operation.Context()
-	original, originalErr := startupownership.CaptureMutationAuthority(base)
-	if originalErr != nil || !original.HasRuntimeGrant() || !reflect.DeepEqual(original.GrantEvidence(), evidence) {
-		base, err = startupownership.WithProcessMutationAuthority(context.Background(), prepared.agentRuntime.Options.ProcessCapability)
-		if err != nil {
-			return err
-		}
-	}
-	work, cancel := context.WithCancelCause(context.WithoutCancel(base))
-	stop := context.AfterFunc(c.attachment.ctx, func() { cancel(context.Cause(c.attachment.ctx)) })
-	defer func() { stop(); cancel(nil) }()
-	ctx := effects.WithAuthority(startupownership.WithGenerationGrantEvidence(work, evidence), c.authority)
-	ctx = correlation.WithRootAdmission(correlation.WithSourceArtifactFact(ctx, prepared.loadedSource.SourceArtifactFact), prepared.loadedSource.RootedSource.Admission())
+	ctx := effects.WithAuthority(startupownership.WithGenerationGrantEvidence(use.WorkContext(), evidence), c.authority)
 	ctx = correlation.WithRunID(ctx, c.req.ForkRunID)
 	if err := c.ports.fork.FinishActivatedSelectedFork(ctx, c.authority, grant, c.req.SourceEvents, c.req.LoadedSource.Source); err != nil {
 		return err
-	}
-	if use == nil {
-		return nil
 	}
 	return target.ReconcileAcknowledgedLiveFork(use.WorkContext(), c.req.ForkRunID)
 }

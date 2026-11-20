@@ -27,23 +27,22 @@ import (
 )
 
 type SelectedContractExecutionRequest struct {
-	ForkOperation             *runfork.ForkOperationRequest
-	Recovery                  *runfork.SelectedForkRecoveryResult
-	SourceRunID               string
-	At                        string
-	AtStart                   bool
-	ExpectedBundleHash        string
-	SourceArtifactFact        runtimecorrelation.SourceArtifactFact
-	EffectiveSourceIdentity   scenarioexecution.EffectiveSourceIdentity
-	LiveRuntime               *runtimepkg.Runtime
-	AcquireLiveRuntime        func(context.Context, sourceartifact.RootAdmissionReference) (*runtimepkg.RuntimeContextUse, error)
-	handoffAcquireLiveRuntime func(context.Context, sourceartifact.RootAdmissionReference) (*runtimepkg.RuntimeContextUse, error)
-	LiveContexts              *runtimepkg.RuntimeContextManager
-	LiveRuns                  runlifecycle.LiveRunReader
-	liveSelectionHeld         bool
-	requirePausedSource       bool
-	fixedPoint                *runfork.RunForkPoint
-	DataPinOverrides          []durabledata.ExplicitPin
+	ForkOperation           *runfork.ForkOperationRequest
+	Recovery                *runfork.SelectedForkRecoveryResult
+	SourceRunID             string
+	At                      string
+	AtStart                 bool
+	ExpectedBundleHash      string
+	SourceArtifactFact      runtimecorrelation.SourceArtifactFact
+	EffectiveSourceIdentity scenarioexecution.EffectiveSourceIdentity
+	LiveRuntime             *runtimepkg.Runtime
+	AcquireLiveRuntime      func(context.Context, sourceartifact.RootAdmissionReference) (*runtimepkg.RuntimeContextUse, error)
+	LiveContexts            *runtimepkg.RuntimeContextManager
+	LiveRuns                runlifecycle.LiveRunReader
+	liveSelectionHeld       bool
+	requirePausedSource     bool
+	fixedPoint              *runfork.RunForkPoint
+	DataPinOverrides        []durabledata.ExplicitPin
 
 	Owner             SelectedContractExecutionOwner
 	SourceLoader      SelectedContractSourceLoader
@@ -248,7 +247,7 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 		}
 		if activated {
 			if committed.ForkRunStatus == runfork.RunForkLiveStatus {
-				container.attachment.liveHandoff = &req
+				container.attachment.liveHandoff = req.LiveContexts
 			}
 			result.Activation = runfork.RunForkActivation{
 				SourceRunID: committed.SourceRunID, ForkRunID: committed.ForkRunID,
