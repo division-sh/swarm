@@ -252,6 +252,8 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			if err != nil || len(rows) != 1 || rows[0].SubscriberType != "node" || rows[0].Status != "pending" {
 				t.Fatalf("fresh child ingress escaped its single queued delivery: rows=%+v err=%v", rows, err)
 			}
+			delivery := owner.ports.busDurable.DeliveryLifecycle
+			pending := requireOrdinaryChildClaimParked(t, ingressCtx, selected, delivery, admitted)
 			release()
 			probe.mu.Lock()
 			eventID, violation := probe.eventID, probe.violation
@@ -276,6 +278,10 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 				case <-time.After(10 * time.Millisecond):
 				}
 			}
+			settled, err := delivery.Snapshot(ctx, pending.DeliveryID)
+			if err != nil || settled.Status != deliverylifecycle.StatusDelivered || settled.ClaimVersion != pending.ClaimVersion+1 || !settled.Authority.Equal(pending.Authority) {
+				t.Fatalf("fresh child delivery did not settle once under its ordinary authority: %+v err=%v", settled, err)
+			}
 			afterACK, found, err := selected.LoadForkOperationByID(ctx, operation.OperationID)
 			if err != nil || !found || afterACK.Status != runfork.ForkOperationActivated || afterACK.Result == nil || afterACK.ForkRunID != beforeACK.ForkRunID || afterACK.BindingID != beforeACK.BindingID || afterACK.SemanticHash != beforeACK.SemanticHash || !reflect.DeepEqual(afterACK.Request, beforeACK.Request) {
 				t.Fatalf("live ACK changed its original operation or child: %+v err=%v", afterACK, err)
@@ -285,6 +291,33 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			}
 		})
 	}
+}
+
+func requireOrdinaryChildClaimParked(t *testing.T, ctx context.Context, selected any, delivery deliverylifecycle.Store, event events.Event) deliverylifecycle.Snapshot {
+	t.Helper()
+	reader, ok := selected.(interface {
+		DeliverySnapshotsForEvent(context.Context, string) ([]deliverylifecycle.Snapshot, error)
+	})
+	if !ok {
+		t.Fatal("fork fixture lacks its native delivery snapshot owner")
+	}
+	snapshots, err := reader.DeliverySnapshotsForEvent(ctx, event.ID())
+	if err != nil || len(snapshots) != 1 {
+		t.Fatalf("read fresh child delivery: rows=%+v err=%v", snapshots, err)
+	}
+	pending := snapshots[0]
+	if pending.RunID != event.RunID() || pending.Status != deliverylifecycle.StatusPending || pending.ClaimVersion != 0 || pending.Authority.Kind() != deliverylifecycle.ExecutionAuthorityNormalRuntime {
+		t.Fatalf("fresh child delivery must start pending under ordinary authority: %+v", pending)
+	}
+	claim, err := delivery.ClaimDelivery(ctx, pending.Authority, event, pending.Route)
+	if err != nil || !claim.Acknowledged || claim.Disposition != deliverylifecycle.ClaimParked || claim.Snapshot.Status != pending.Status || claim.Snapshot.ClaimVersion != pending.ClaimVersion {
+		t.Fatalf("native ordinary claim must park while selected owns the child: %+v err=%v", claim, err)
+	}
+	observed, err := delivery.ObserveDeliveryContinuation(ctx, pending.Authority, pending.DeliveryID)
+	if err != nil || observed.DeliveryID != pending.DeliveryID || observed.Disposition != deliverylifecycle.ClaimParked || observed.Invariant != nil {
+		t.Fatalf("delivery continuation did not retain the same unclaimed obligation: %+v err=%v", observed, err)
+	}
+	return pending
 }
 
 func TestReviewerSelectedAsyncFailureDisposesResources(t *testing.T) {
