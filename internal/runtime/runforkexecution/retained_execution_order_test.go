@@ -283,8 +283,13 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			delivery := owner.ports.busDurable.DeliveryLifecycle
 			pending := requireOrdinaryChildClaimParked(t, ingressCtx, selected, delivery, admitted)
 			openEvent := eventtest.ExistingRunRootIngress(uuid.NewString(), "item.received", "operator", "", []byte("{}"), 0, childID, fresh.Envelope(), time.Now().UTC())
+			openRoutes := []events.DeliveryRoute{pending[0].Route}
+			openEvent, _, err = bus.ResolvePreparedPublishEventTargetProjection(openEvent, openRoutes)
+			if err != nil {
+				t.Fatal(err)
+			}
 			storetest.CommitNativeDeliveryPublication(t, ingressCtx, selected, owner.ports.pipelineObligations,
-				storetest.AdmitNativeDeliveryEvent(t, openEvent), []events.DeliveryRoute{pending[0].Route}, pending[0].Authority, nil)
+				storetest.AdmitNativeDeliveryEvent(t, openEvent), openRoutes, pending[0].Authority, nil)
 			pending = append(pending, requireOrdinaryChildClaimParked(t, ingressCtx, selected, delivery, openEvent)...)
 			probe.ordinaryOpen = func(ctx context.Context) error {
 				open, err := storetest.ObserveSemanticEventFixtureEvidence(ctx, selected, childID, openEvent.ID())
