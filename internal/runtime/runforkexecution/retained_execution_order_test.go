@@ -20,9 +20,12 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
+	"github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	"github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
+	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/google/uuid"
 )
@@ -43,6 +46,16 @@ type retainedExecutionOrderProbe struct {
 	publicationContext context.Context
 	eventID            string
 	firstPublication   bus.CommitSelectedForkEventRequest
+	ordinaryOpen       func(context.Context) error
+}
+
+func (p *retainedExecutionOrderProbe) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, sourceEvents []string, source semanticview.Source) error {
+	if p.ordinaryOpen != nil {
+		if err := p.ordinaryOpen(ctx); err != nil {
+			return err
+		}
+	}
+	return p.SelectedContractForkLifecycle.FinishActivatedSelectedFork(ctx, authority, grant, sourceEvents, source)
 }
 
 func (p *retainedExecutionOrderProbe) awaitFailure(ctx context.Context) error {
@@ -269,6 +282,23 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			}
 			delivery := owner.ports.busDurable.DeliveryLifecycle
 			pending := requireOrdinaryChildClaimParked(t, ingressCtx, selected, delivery, admitted)
+			openEvent := eventtest.ExistingRunRootIngress(uuid.NewString(), "item.received", "operator", "", []byte("{}"), 0, childID, fresh.Envelope(), time.Now().UTC())
+			storetest.CommitNativeDeliveryPublication(t, ingressCtx, selected, owner.ports.pipelineObligations,
+				storetest.AdmitNativeDeliveryEvent(t, openEvent), []events.DeliveryRoute{pending[0].Route}, pending[0].Authority, nil)
+			pending = append(pending, requireOrdinaryChildClaimParked(t, ingressCtx, selected, delivery, openEvent)...)
+			probe.ordinaryOpen = func(ctx context.Context) error {
+				open, err := storetest.ObserveSemanticEventFixtureEvidence(ctx, selected, childID, openEvent.ID())
+				if err != nil {
+					return err
+				}
+				if !open.RecordFound || !open.CommittedScopeFound || open.CommittedScope != string(pipelineobligation.ScopeSubscribed) || open.PipelineReceiptCount != 0 {
+					return errors.New("selected sweep consumed the ordinary open pipeline scope")
+				}
+				return nil
+			}
+			if err := probe.ordinaryOpen(ctx); err != nil {
+				t.Fatal(err)
+			}
 			release()
 			if nativeCut != nil {
 				snapshot := forceOrdinaryChildWritesDuringSelectedAttempt(t, ingressCtx, selected, delivery, ordinary.Bus, admitted, nativeCut)
@@ -292,12 +322,17 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			for {
 				storage, err = storetest.ReadSelectedExecutionStorage(ctx, selected, beforeACK.ForkRunID)
 				receipt := storetest.ObservePipelineReceipt(t, ctx, selected, eventID)
+				openReceipt := storetest.ObservePipelineReceipt(t, ctx, selected, openEvent.ID())
 				rows, rowsErr := storetest.ReadEventDeliveryDiagnosticRows(ctx, selected, freshID)
 				if rowsErr != nil || len(rows) != 1 || rows[0].SubscriberType != "node" || (rows[0].Status != "pending" && rows[0].Status != "in_progress" && rows[0].Status != "delivered") {
 					t.Fatalf("fresh child ingress changed its single delivery: rows=%+v err=%v", rows, rowsErr)
 				}
-				if err == nil && storage.State == "closed" && receipt.Count == 1 && receipt.Outcome == "success" && rows[0].Status == "delivered" && ordinaryChildDeliveriesSettled(t, ctx, delivery, pending) {
+				if err == nil && storage.State == "closed" && receipt.Count == 1 && receipt.Outcome == "success" && rows[0].Status == "delivered" &&
+					openReceipt.Count == 1 && openReceipt.Outcome == "success" && ordinaryChildDeliveriesSettled(t, ctx, delivery, pending) {
 					break
+				}
+				if err == nil && storage.State == "failed" {
+					t.Fatalf("selected execution failed instead of handing off the open ordinary scope: storage=%+v", storage)
 				}
 				select {
 				case <-deadline:
