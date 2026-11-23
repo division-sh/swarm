@@ -1639,6 +1639,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		RuntimeSupervisor:     supervisor,
 		NoticePresentation:    noticePresentation,
 		SelectedFork:          supervisor.selected,
+		VerboseErrors:         opts.Verbose,
 	}
 	apiStoreCaps, failureStage, err := buildRecoveredSelectedAPICapabilities(ctx, stores, apiCapabilityRequest, runtimeContexts)
 	if err != nil {

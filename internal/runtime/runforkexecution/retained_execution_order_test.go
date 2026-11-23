@@ -471,6 +471,16 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 			var releaseOnce sync.Once
 			release := func() { releaseOnce.Do(func() { close(probe.release) }) }
 			defer release()
+			reports := make(chan SelectedForkFailureDiagnostic, 2)
+			logRelease := make(chan struct{})
+			defer close(logRelease)
+			if fault == "publication" || fault == "settlement-retry" || fault == "startup" {
+				request.AgentRuntime.FailureDiagnostic = func(report SelectedForkFailureDiagnostic) {
+					reports <- report
+					<-logRelease
+					panic("diagnostic sink failure must not alter settlement")
+				}
+			}
 			owner.ports.fork, owner.ports.replay = probe, probe
 			request.Owner = owner
 			attachment := q1StageBranchPointComponent(t, ctx, request)
@@ -626,6 +636,25 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 			after, found, err := operations.LoadForkOperation(wait, operation.Actor, operation.IdempotencyKey, operation.TransportHash)
 			if err != nil || found || !reflect.DeepEqual(record, after) {
 				t.Fatalf("private failure fabricated an acknowledged creation: %+v %v", after, err)
+			}
+			if request.AgentRuntime.FailureDiagnostic != nil {
+				select {
+				case report := <-reports:
+					if report.RunID != result.Materialization.ForkRunID || report.ExecutionID == "" || report.Cause == nil || len(report.ReportingPCs()) == 0 {
+						t.Fatalf("failure report lacks owned coordinates or original evidence: %+v", report)
+					}
+					if fault == "startup" && (report.EventID != "" || report.EventType != "") {
+						t.Fatal("startup failure report fabricated an event")
+					}
+					if fault != "startup" && (report.EventID != activityidentity.ForkLineageEventID(report.RunID, request.At) || report.EventType != "item.received") {
+						t.Fatalf("publication failure reported a different event: %+v", report)
+					}
+					if err := attachment.prepared.settleExecutionFailure(); err != nil || len(reports) != 0 {
+						t.Fatalf("acknowledged failure was not consumed exactly once: %v", err)
+					}
+				case <-wait.Done():
+					t.Fatal("acknowledged unknown failure did not reach verbose diagnostics")
+				}
 			}
 			wantInputs := 0
 			if fault == "continuation" {

@@ -2,7 +2,9 @@ package runforkexecution
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,6 +45,93 @@ import (
 )
 
 const pendingReplyBeforeJournalCrashCut = "retained_pending_effect_before_journal"
+const selectedControlReopenEnv = "SWARM_SELECTED_CONTROL_REOPEN"
+const selectedControlReopenCut = "retained_pending_effect_control"
+
+type selectedControlCommitCut struct {
+	pipeline.WorkflowPersistenceOwner
+	after func(pipeline.CommittedDecisionCardMutation)
+}
+
+func (p selectedControlCommitCut) AcquireDecisionCardMutation(ctx context.Context, req apiidempotency.Request, mutation pipeline.DecisionCardMutation) (pipeline.DecisionCardMutationLease, error) {
+	lease, err := p.WorkflowPersistenceOwner.AcquireDecisionCardMutation(ctx, req, mutation)
+	return selectedControlCommitLease{DecisionCardMutationLease: lease, after: p.after}, err
+}
+
+type selectedControlCommitLease struct {
+	pipeline.DecisionCardMutationLease
+	after func(pipeline.CommittedDecisionCardMutation)
+}
+
+func (l selectedControlCommitLease) Commit(ctx context.Context, command pipeline.DecisionCardMutationCommand) (pipeline.CommittedDecisionCardMutation, error) {
+	result, err := l.DecisionCardMutationLease.Commit(ctx, command)
+	if err == nil && result.Acknowledged {
+		l.after(result)
+	}
+	return result, err
+}
+
+type selectedControlReopenEvidence struct {
+	EventID, CardID string
+	Predecessor     pendingReplySelectedAuthorityDTO
+}
+
+func TestSelectedDecisionControlPublicationSurvivesReopenBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		for _, control := range []string{"decide", "defer"} {
+			t.Run(backend+"/"+control, func(t *testing.T) {
+				var dsn string
+				var reopen func() any
+				if backend == "sqlite" {
+					s, again := storetest.StartSQLiteRuntimeStoreWithReopen(t, t.Context())
+					dsn, reopen = s.Path(), func() any { return again() }
+				} else {
+					dsn = testutil.StartPostgresDSN(t)
+					_, again := storetest.StartPostgresRuntimeStoreWithReopen(t, dsn)
+					reopen = func() any { return again() }
+				}
+				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					t.Error("control dispatched before the commit checkpoint")
+					w.WriteHeader(http.StatusInternalServerError)
+				}))
+				t.Cleanup(provider.Close)
+				t.Setenv("SWARM_SELECTED_PENDING_REPLY_PROVIDER", provider.URL)
+				evidencePath := filepath.Join(t.TempDir(), "control-event.json")
+				t.Setenv("SWARM_SELECTED_PENDING_REPLY_CHECKPOINT", evidencePath)
+				t.Setenv(selectedControlReopenEnv, control)
+				checkpoint := killSelectedForkAtCheckpoint(t, backend, dsn, selectedControlReopenCut)
+				raw, err := os.ReadFile(evidencePath)
+				var evidence selectedControlReopenEvidence
+				if err != nil || json.Unmarshal(raw, &evidence) != nil || evidence.EventID == "" || evidence.CardID == "" {
+					t.Fatalf("missing exact control commit evidence: %v", err)
+				}
+				selected := reopen()
+				event := storetest.LoadCanonicalEventRecord(t, t.Context(), selected, evidence.EventID)
+				card, err := selected.(pendingReplyExecutionStore).GetDecisionCard(t.Context(), evidence.CardID)
+				if err != nil || event.RunID() != checkpoint.ForkRun || card.RunID != checkpoint.ForkRun {
+					t.Fatalf("reopened control crossed its fork: event=%s card=%+v %v", event.ID(), card, err)
+				}
+				state, err := storetest.ReadSelectedExecutionStorage(t.Context(), selected, checkpoint.ForkRun)
+				predecessor := (pendingReplyCrashCheckpointDTO{Authority: evidence.Predecessor}).evidence().Authority
+				if err != nil || state.State != "running" || state.Occurrences != 1 || !predecessor.Valid() || predecessor.SelectedFork.ForkRunID != checkpoint.ForkRun {
+					t.Fatalf("control lost its predecessor at the commit cut: %+v %v", state, err)
+				}
+				route, routeErr := storetest.ReadDecisionRouteStatusStorage(t.Context(), selected, event.ID())
+				if control == "decide" && (routeErr != nil || route != "pending" || card.DecisionEventID != event.ID()) {
+					t.Fatalf("reopened decision lacks its exact pending route: %q %v, card=%+v", route, routeErr, card)
+				}
+				if control == "defer" && (!errors.Is(routeErr, sql.ErrNoRows) || card.DecisionEventID != "" || card.DeferredUntil.IsZero()) {
+					t.Fatalf("reopened deferral changed its card/route cut: route=%q %v, card=%+v", route, routeErr, card)
+				}
+				receipt, err := storetest.ReadExactPipelineReceiptOutcomeReason(t.Context(), selected, event.ID())
+				if !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("control already dispatched before process death: %+v %v", receipt, err)
+				}
+				t.Logf("reopened pre-dispatch control=%s event=%s type=%s route=%q receipt=absent", control, event.ID(), event.Type(), route)
+			})
+		}
+	}
+}
 
 type pendingReplyStartupReconciliation struct {
 	SelectedContractForkLifecycle
@@ -645,6 +734,34 @@ func runPendingEffectReplyCrashHelper(t *testing.T, ctx context.Context, selecte
 	if err != nil {
 		t.Fatal(err)
 	}
+	control := os.Getenv(selectedControlReopenEnv)
+	var selectedControlPredecessor pendingReplySelectedAuthorityDTO
+	if control != "" {
+		owner.ports.workflow = pipeline.NewWorkflowPersistence(selectedControlCommitCut{
+			WorkflowPersistenceOwner: selected.(pipeline.WorkflowPersistenceOwner),
+			after: func(result pipeline.CommittedDecisionCardMutation) {
+				if result.Publication == nil || result.Outcome.Card.RunID == "" {
+					t.Fatal("selected control committed without its exact publication")
+				}
+				evidence := selectedControlReopenEvidence{result.Publication.CommittedDurablePublicationEventID(), result.Outcome.Card.CardID, selectedControlPredecessor}
+				raw, err := json.Marshal(evidence)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(os.Getenv("SWARM_SELECTED_PENDING_REPLY_CHECKPOINT"), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				pipe := os.NewFile(3, "selected-control-commit")
+				if err := json.NewEncoder(pipe).Encode(selectedForkCrashCheckpoint{SourceRun: staged.ForkRunID, ForkRun: result.Outcome.Card.RunID}); err != nil {
+					t.Fatal(err)
+				}
+				_ = pipe.Close()
+				var b [1]byte
+				_, err = os.Stdin.Read(b[:])
+				t.Fatalf("committed control checkpoint resumed without SIGKILL: %v", err)
+			},
+		})
+	}
 	child := q1StageBranchPointComponent(t, ctx, SelectedContractExecutionRequest{SourceRunID: staged.ForkRunID, AtStart: true,
 		Owner: owner, SourceLoader: loader, ContractSelection: selection, AgentRuntime: options,
 		ForkOperation: &runfork.ForkOperationRequest{OperationID: uuid.NewString(), Actor: "pending-reply-crash", IdempotencyKey: "before-journal",
@@ -691,6 +808,18 @@ func runPendingEffectReplyCrashHelper(t *testing.T, ctx context.Context, selecte
 	// Test-only evidence preserves the actual predecessor grant, not a new
 	// database fixture, shared checkpoint type or execution owner.
 	captured := pendingReplyCrashEvidence{OriginalSourceRun: sourceRun, PrincipalID: principal.ID, Authority: authority, Admission: admission, Grant: grant}
+	if control != "" {
+		selectedControlPredecessor = captured.checkpointDTO().Authority
+		request, mutation := branchCardDecision(card, principal.ID, "approve")
+		if control == "defer" {
+			request = forkCardControlRequest(card, principal.ID, "mailbox.defer")
+			mutation = pipeline.NewDecisionCardDeferral(decisioncard.DeferRequest{
+				CardID: card.CardID, PrincipalID: principal.ID, Now: request.Now, Until: request.Now.Add(time.Hour),
+			})
+		}
+		_, replayed, selected, err := owner.CommitSelectedDecisionCardMutation(ctx, card.RunID, request, mutation)
+		t.Fatalf("control missed its native commit checkpoint: selected=%t replay=%t error=%v", selected, replayed, err)
+	}
 	raw, err := json.Marshal(captured.checkpointDTO())
 	if err != nil {
 		t.Fatal(err)

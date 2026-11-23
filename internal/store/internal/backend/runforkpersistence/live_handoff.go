@@ -4,14 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
-	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/internal/backend/agentpersistence"
 	storedelivery "github.com/division-sh/swarm/internal/store/internal/backend/delivery"
@@ -80,9 +82,7 @@ func commitSelectedLiveHandoffTx(ctx context.Context, tx *sql.Tx, attempt *mutat
 
 func finishSelectedLiveHandoffTx(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, authority effects.Authority,
 	grant startupownership.GrantEvidence, ordinaryGrant any,
-	effectOwner selectedHandoffEffectOwner, settlementOwner interface {
-		requireRunForkSelectedContractExecutionSettlementTx(context.Context, *sql.Tx, string, []string, semanticview.Source) error
-	}, cut runfork.SelectedLiveOwedCut, source semanticview.Source,
+	effectOwner selectedHandoffEffectOwner, loadTimer selectedTimerActivationRead, cut runfork.SelectedLiveOwedCut,
 	deliveries *storedelivery.Adapter, candidates mutationprotocol.CandidateWriter, sqlite bool,
 ) error {
 	if authority.Kind != effects.AuthoritySelectedContractFork || authority.SelectedFork.ForkRunID == "" {
@@ -101,7 +101,12 @@ func finishSelectedLiveHandoffTx(ctx context.Context, tx *sql.Tx, attempt *mutat
 	if err := agentpersistence.RequireSelectedSelfReleaseTx(ctx, tx, runID, authority.ID); err != nil {
 		return err
 	}
-	if err := settlementOwner.requireRunForkSelectedContractExecutionSettlementTx(ctx, tx, runID, cut.SourceEventIDs, source); err != nil {
+	owed, err := selectedOwedAnchorsTx(ctx, tx, authority, cut, !sqlite, loadTimer, true)
+	if err != nil {
+		return err
+	}
+	eventIDs := slices.Sorted(maps.Keys(owed))
+	if err := requireSelectedOwedReceivers(ctx, tx, deliveries, runID, eventIDs, len(cut.FeedIDs) != 0); err != nil {
 		return err
 	}
 	var state string
@@ -111,7 +116,7 @@ func finishSelectedLiveHandoffTx(ctx context.Context, tx *sql.Tx, attempt *mutat
 	if state != runfork.RunForkLiveStatus {
 		return errors.New("final live handoff requires the activated live child")
 	}
-	unfinished, err := pipelinepersistence.UnacknowledgedRunPipelineCountTx(ctx, tx, runID)
+	unfinished, err := pipelinepersistence.UnacknowledgedSelectedOwedPipelineCountTx(ctx, tx, runID, eventIDs, sqlite)
 	if err != nil {
 		return err
 	}
@@ -153,4 +158,32 @@ func finishSelectedLiveHandoffTx(ctx context.Context, tx *sql.Tx, attempt *mutat
 		return complete(effects.WithAuthority(ctx, effects.Authority{}))
 	}
 	return startupownership.WithLentOrdinaryMutationAuthority(ctx, ordinaryGrant, complete)
+}
+
+func requireSelectedOwedReceivers(ctx context.Context, tx *sql.Tx, deliveries *storedelivery.Adapter, runID string, eventIDs []string, includesFeed bool) error {
+	snapshots, err := deliveries.SelectedOwedSnapshotsTx(ctx, tx, runID, eventIDs, includesFeed)
+	if err != nil {
+		return fmt.Errorf("check selected-contract fork delivery snapshots: %w", err)
+	}
+	for _, snapshot := range snapshots {
+		if includesFeed && (snapshot.Status != deliverylifecycle.StatusDelivered || snapshot.ContinuationHandoffAt.IsZero()) {
+			return fmt.Errorf("selected deployment unfinished receiver delivery: %s is %s", snapshot.DeliveryID, snapshot.Status)
+		}
+		if snapshot.SubscriberClass != deliverylifecycle.SubscriberAgent {
+			continue
+		}
+		if snapshot.Status != deliverylifecycle.StatusDelivered {
+			return runForkReplayResumeError("fork_selected_contract_agent_delivery_incomplete",
+				runfork.RunForkReplayResumeFactForkReplayState,
+				fmt.Sprintf("fork activation blocked: fork_selected_contract_agent_delivery_incomplete: delivery %s for %s/%s is %s", snapshot.DeliveryID, snapshot.SubscriberClass, snapshot.SubscriberID, snapshot.Status))
+		}
+		identity := snapshot.Route.AgentIdentity.Normalize()
+		if err := identity.Validate(); err != nil {
+			return fmt.Errorf("check selected-contract delivery agent identity: %w", err)
+		}
+		if identity.RunID != runID || identity.AgentID() != snapshot.SubscriberID {
+			return fmt.Errorf("check selected-contract delivery agent identity: %s conflicts with %s/%s", identity.Description(), runID, snapshot.SubscriberID)
+		}
+	}
+	return nil
 }

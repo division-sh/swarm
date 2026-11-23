@@ -66,6 +66,7 @@ type SelectedContractAgentRuntimeOptions struct {
 	AgentManagerOptions runtimemanager.AgentManagerOptions
 	ProcessCapability   runtimestartupownership.ProcessCapability
 	QuiescenceTimeout   time.Duration
+	FailureDiagnostic   func(SelectedForkFailureDiagnostic)
 }
 
 type SelectedContractAgentRuntimeMaterialization struct {

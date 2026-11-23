@@ -30,7 +30,7 @@ func (s *RunForkPostgresOwner) FinishActivatedSelectedFork(ctx context.Context, 
 		func(txctx context.Context, attempt *mutationprotocol.Attempt) (struct{}, error) {
 			return struct{}{}, attempt.WithSQL(txctx, func(txctx context.Context, tx *sql.Tx) error {
 				return finishSelectedLiveHandoffTx(txctx, tx, attempt, authority, evidence, grant,
-					s.EffectPostgresOwner, s, cut, source,
+					s.EffectPostgresOwner, s.PipelinePostgresOwner.ReadWorkflowTimerActivationTx, cut,
 					postgresDeliveryAdapter, s.RunLifecyclePostgresOwner, false)
 			})
 		})
@@ -56,7 +56,7 @@ func (s *RunForkSQLiteOwner) FinishActivatedSelectedFork(ctx context.Context, au
 		func(txctx context.Context, attempt *mutationprotocol.Attempt) (struct{}, error) {
 			return struct{}{}, attempt.WithSQL(txctx, func(txctx context.Context, tx *sql.Tx) error {
 				return finishSelectedLiveHandoffTx(txctx, tx, attempt, authority, evidence, grant,
-					s.EffectSQLiteOwner, s, cut, source,
+					s.EffectSQLiteOwner, s.PipelineSQLiteOwner.ReadWorkflowTimerActivationTx, cut,
 					sqliteDeliveryAdapter, s.RunLifecycleSQLiteOwner, true)
 			})
 		})

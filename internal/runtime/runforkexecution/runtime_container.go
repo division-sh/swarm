@@ -85,6 +85,7 @@ type selectedContractForkLocalRuntimeContainer struct {
 	admission         managedexecution.Admission
 	runtimeInstanceID string
 	diagnostics       *selectedForkCommitDiagnostics
+	failureDiagnostic *SelectedForkFailureDiagnostic
 	attachment        *selectedContractRuntimeAttachment
 }
 
@@ -541,6 +542,9 @@ func (c selectedContractForkLocalRuntimeContainer) Serve() error {
 }
 
 func (c selectedContractForkLocalRuntimeContainer) serveRetained(done chan<- error) {
+	if c.req.AgentRuntime.Options.FailureDiagnostic != nil {
+		c.failureDiagnostic = &SelectedForkFailureDiagnostic{}
+	}
 	var err error
 	defer func() {
 		if panicked := recover(); panicked != nil {
@@ -709,6 +713,7 @@ func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment() (f
 		input := inputs[0]
 		inputs = inputs[1:]
 		if err := c.dispatchCommittedInput(input); err != nil {
+			c.failureDiagnostic.capture(input.prepared.Event.ID(), string(input.prepared.Event.Type()))
 			return err
 		}
 	}
@@ -895,6 +900,7 @@ func (c selectedContractForkLocalRuntimeContainer) commitSelectedInputs() (input
 		}
 		committed, commitErr := c.ports.replay.CommitSelectedForkEvent(eventCtx, prepared.SelectedForkCommitRequest(lineage))
 		if committed.AppendOutcome == 0 && commitErr != nil {
+			c.failureDiagnostic.capture(forkEventID, sourceEvent.EventName)
 			return inputs, errors.Join(commitErr, bus.AbandonPreparedPublish(eventCtx, prepared))
 		}
 		if err := committed.Validate(); err != nil {
@@ -1380,13 +1386,14 @@ func (c selectedContractForkLocalRuntimeContainer) Fail(ctx context.Context, cau
 	return c.closeAcknowledged(ctx)
 }
 
-func (c selectedContractForkLocalRuntimeContainer) FailActivated(ctx context.Context, cause error) (bool, error) {
+func (c selectedContractForkLocalRuntimeContainer) FailActivated(ctx context.Context, cause error) (acknowledged, unclassified bool, err error) {
 	failure := runtimefailures.FromError(cause, runfork.RunForkSelectedContractForkLocalRuntimeContainerOwner, "execute")
 	raw, err := json.Marshal(failure.Failure)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return c.settleAcknowledged(context.WithoutCancel(ctx), startupownership.PreparedForkFailActivated, raw, 0)
+	acknowledged, err = c.settleAcknowledged(context.WithoutCancel(ctx), startupownership.PreparedForkFailActivated, raw, 0)
+	return acknowledged, failure.Failure.Class == runtimefailures.ClassInternalFailure && failure.Failure.Detail.Code == "unclassified_runtime_error", err
 }
 
 func (c selectedContractForkLocalRuntimeContainer) failureDispositionContext(ctx context.Context) context.Context {
