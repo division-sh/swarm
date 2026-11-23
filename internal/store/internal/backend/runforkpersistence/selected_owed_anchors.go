@@ -10,6 +10,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/forkpoint"
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
+	"github.com/division-sh/swarm/internal/store/internal/backend/pipelinepersistence"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/sourceadmission"
 )
 
@@ -52,11 +53,16 @@ func readSelectedOwedAnchors(ctx context.Context, read func(context.Context, fun
 // selectedOwedAnchorsTx reads positive fork-local anchors. The caller owns the
 // exact selected authority and supplies the admitted inputs and feed ordinals.
 func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, cut runfork.SelectedLiveOwedCut, postgres bool, load selectedTimerActivationRead, fenced bool) (map[string]bool, error) {
-	owed, err := readSelectedOwedEventAnchorsTx(ctx, tx, authority, cut)
+	owed, err := readSelectedOwedEventAnchorsTx(ctx, tx, authority, cut, fenced)
 	if err != nil {
 		return nil, err
 	}
 	runID := authority.SelectedFork.ForkRunID
+	if fenced {
+		if err := pipelinepersistence.RequireSelectedOwedFeedDrainTx(ctx, tx, runID, cut.FeedIDs); err != nil {
+			return nil, err
+		}
+	}
 	binding, err := loadRunForkSelectedContractBinding(ctx, tx, runID)
 	if err != nil {
 		return nil, err
@@ -76,7 +82,7 @@ func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Au
 	return owed, err
 }
 
-func readSelectedOwedEventAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, cut runfork.SelectedLiveOwedCut) (map[string]bool, error) {
+func readSelectedOwedEventAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, cut runfork.SelectedLiveOwedCut, requireInputs bool) (map[string]bool, error) {
 	rows, err := tx.QueryContext(ctx, `
 		WITH executor AS (
 			SELECT execution_id, fork_run_id, source_run_id, binding_id, generation
@@ -95,11 +101,11 @@ func readSelectedOwedEventAnchorsTx(ctx context.Context, tx *sql.Tx, authority e
 		JOIN events e ON e.event_id=o.event_id AND e.run_id=c.fork_run_id
 		WHERE o.ordinal<i.cardinality AND o.outcome_kind IN ('committed','continued')
 		UNION ALL
-		SELECT 'receiver', CAST(e.event_id AS TEXT), ''
+		SELECT 'receiver', CAST(d.event_id AS TEXT), COALESCE(CAST(e.event_id AS TEXT),'')
 		FROM executor c
 		JOIN run_fork_selected_contract_runtime_executions x ON x.fork_run_id=c.fork_run_id AND x.binding_id=c.binding_id
 		JOIN event_deliveries d ON d.run_id=x.fork_run_id AND d.selected_execution_id=x.execution_id AND d.selected_execution_generation=x.generation
-		JOIN events e ON e.event_id=d.event_id AND e.run_id=d.run_id
+		LEFT JOIN events e ON e.event_id=d.event_id AND e.run_id=d.run_id
 		WHERE d.execution_authority_kind='selected_contract_fork'
 		AND (x.execution_id=c.execution_id OR (CAST(x.execution_id AS TEXT)=$4 AND x.state='closed' AND x.generation+1=c.generation))
 	`, authority.SelectedFork.ForkRunID, authority.ID, authority.SelectedFork.Generation, cut.PredecessorID)
@@ -108,13 +114,27 @@ func readSelectedOwedEventAnchorsTx(ctx context.Context, tx *sql.Tx, authority e
 	}
 	defer rows.Close()
 	owed := make(map[string]bool)
+	seenInputs := make(map[string]bool)
 	for rows.Next() {
 		var kind, eventID, anchorID string
 		if err := rows.Scan(&kind, &eventID, &anchorID); err != nil {
 			return nil, err
 		}
+		if kind == "receiver" && anchorID == "" {
+			return nil, runForkReplayResumeError("fork_deliveries_not_selected_contract_lineage", runfork.RunForkReplayResumeFactForkReplayState, "fork activation blocked: fork_deliveries_not_selected_contract_lineage")
+		}
 		if kind == "receiver" || (kind == "input" && slices.Contains(cut.SourceEventIDs, anchorID)) || (kind == "feed" && slices.Contains(cut.FeedIDs, anchorID)) {
 			owed[eventID] = true
+		}
+		if kind == "input" {
+			seenInputs[anchorID] = true
+		}
+	}
+	if requireInputs && rows.Err() == nil {
+		for _, id := range uniqueNonEmptyStrings(cut.SourceEventIDs) {
+			if !seenInputs[id] {
+				return nil, runForkReplayResumeError("fork_selected_contract_execution_lineage_missing", runfork.RunForkReplayResumeFactForkReplayState, "fork activation blocked: fork_selected_contract_execution_lineage_missing")
+			}
 		}
 	}
 	return owed, rows.Err()

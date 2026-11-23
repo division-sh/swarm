@@ -448,6 +448,31 @@ func SelectedDeploymentPipelineDrainCountsTx(ctx context.Context, tx *sql.Tx, ru
 	return missingScope, unfinishedPipeline, err
 }
 
+// RequireSelectedOwedFeedDrainTx checks only the admitted feed inventory. The
+// final caller checks the distinct pipeline receipts and receiver obligations.
+func RequireSelectedOwedFeedDrainTx(ctx context.Context, tx *sql.Tx, runID string, feedIDs []string) error {
+	for _, feedID := range feedIDs {
+		var status string
+		var cursor, cardinality, outcomes, invalid int
+		err := tx.QueryRowContext(ctx, `SELECT i.status,i.cursor,i.cardinality,COUNT(o.ordinal),
+			COALESCE(SUM(CASE WHEN o.ordinal IS NOT NULL AND
+				(o.ordinal<0 OR o.ordinal>=i.cardinality OR o.outcome_kind NOT IN ('committed','continued')
+				OR s.event_id IS NULL) THEN 1 ELSE 0 END),0)
+			FROM fan_out_intents i
+			LEFT JOIN fan_out_outcomes o ON o.run_id=i.run_id AND o.deployment_feed_id=i.deployment_feed_id
+			LEFT JOIN committed_replay_scopes s ON s.run_id=o.run_id AND s.event_id=o.event_id
+			WHERE i.run_id=$1 AND i.origin_kind='deployment' AND i.deployment_feed_id=$2
+			GROUP BY i.status,i.cursor,i.cardinality`, runID, feedID).Scan(&status, &cursor, &cardinality, &outcomes, &invalid)
+		if err != nil {
+			return fmt.Errorf("read selected deployment feed %s: %w", feedID, err)
+		}
+		if status != "closed" || cursor != cardinality || outcomes != cardinality || invalid != 0 {
+			return fmt.Errorf("selected deployment feed %s is not drained: status=%s cursor=%d cardinality=%d outcomes=%d invalid=%d", feedID, status, cursor, cardinality, outcomes, invalid)
+		}
+	}
+	return nil
+}
+
 // UnacknowledgedRunPipelineCountTx observes the exact terminal publication
 // receipt, not receiver terminality or successful execution. Deferred work
 // leaves the platform/pipeline receipt absent.

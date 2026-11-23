@@ -733,7 +733,7 @@ func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment() (f
 	if err := agentRuntime.stopExecutionWork(); err != nil {
 		return err
 	}
-	if err := bus.RecoverSelectedRunPipelineToExhaustion(runCtx, req.ForkRunID); err != nil {
+	if err := c.recoverSelectedPipeline(runCtx); err != nil {
 		return err
 	}
 	return c.finishLiveSelectedWork()
@@ -779,7 +779,7 @@ func (c selectedContractForkLocalRuntimeContainer) reconcileRecoveredDeliveries(
 		return nil
 	}
 	if c.attachment.liveHandoff == nil || c.attachment.recoveredPublishedInput {
-		if err := c.attachment.runtime.bus.RecoverSelectedRunPipelineToExhaustion(ctx, c.req.ForkRunID); err != nil {
+		if err := c.recoverSelectedPipeline(ctx); err != nil {
 			return fmt.Errorf("recover selected child event pipeline: %w", err)
 		}
 	}
@@ -795,6 +795,18 @@ func (c selectedContractForkLocalRuntimeContainer) reconcileRecoveredDeliveries(
 		return fmt.Errorf("synchronize recovered selected child deliveries: %w", err)
 	}
 	return nil
+}
+
+func (c selectedContractForkLocalRuntimeContainer) recoverSelectedPipeline(ctx context.Context) error {
+	bus := c.attachment.runtime.bus
+	if c.attachment.liveHandoff == nil {
+		return bus.RecoverSelectedRunPipelineToExhaustion(ctx, c.req.ForkRunID)
+	}
+	owed, err := c.ports.fork.ReadSelectedOwedAnchors(ctx, c.authority, c.selectedLiveOwedCut())
+	if err != nil {
+		return err
+	}
+	return bus.RecoverSelectedOwedPipelineToExhaustion(ctx, c.req.ForkRunID, owed)
 }
 
 type committedSelectedInput struct {
