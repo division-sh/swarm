@@ -1,0 +1,54 @@
+package runforkpersistence
+
+import (
+	"context"
+	"database/sql"
+
+	"github.com/division-sh/swarm/internal/runtime/effects"
+)
+
+// selectedOwedAnchorsTx reads positive fork-local anchors. The caller owns the
+// exact selected authority and supplies the admitted inputs and feed ordinals.
+func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, sourceIDs, feedIDs map[string]bool, predecessorID string) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, `
+		WITH executor AS (
+			SELECT execution_id, fork_run_id, source_run_id, binding_id, generation
+			FROM run_fork_selected_contract_runtime_executions
+			WHERE fork_run_id=$1 AND execution_id=$2 AND generation=$3
+		)
+		SELECT 'input', CAST(e.event_id AS TEXT), CAST(COALESCE(x.source_obligation_event_id,x.source_event_id) AS TEXT)
+		FROM executor c
+		JOIN run_fork_selected_contract_executions x ON x.fork_run_id=c.fork_run_id AND x.source_run_id=c.source_run_id
+		JOIN events e ON e.event_id=x.fork_event_id AND e.run_id=c.fork_run_id
+		UNION ALL
+		SELECT 'feed', CAST(e.event_id AS TEXT), CAST(o.deployment_feed_id AS TEXT)
+		FROM executor c
+		JOIN fan_out_intents i ON i.run_id=c.fork_run_id AND i.origin_kind='deployment'
+		JOIN fan_out_outcomes o ON o.run_id=i.run_id AND o.deployment_feed_id=i.deployment_feed_id
+		JOIN events e ON e.event_id=o.event_id AND e.run_id=c.fork_run_id
+		WHERE o.ordinal<i.cardinality AND o.outcome_kind IN ('committed','continued')
+		UNION ALL
+		SELECT 'receiver', CAST(e.event_id AS TEXT), ''
+		FROM executor c
+		JOIN run_fork_selected_contract_runtime_executions x ON x.fork_run_id=c.fork_run_id AND x.binding_id=c.binding_id
+		JOIN event_deliveries d ON d.run_id=x.fork_run_id AND d.selected_execution_id=x.execution_id AND d.selected_execution_generation=x.generation
+		JOIN events e ON e.event_id=d.event_id AND e.run_id=d.run_id
+		WHERE d.execution_authority_kind='selected_contract_fork'
+		AND (x.execution_id=c.execution_id OR (CAST(x.execution_id AS TEXT)=$4 AND x.state='closed' AND x.generation+1=c.generation))
+	`, authority.SelectedFork.ForkRunID, authority.ID, authority.SelectedFork.Generation, predecessorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	owed := make(map[string]bool)
+	for rows.Next() {
+		var kind, eventID, anchorID string
+		if err := rows.Scan(&kind, &eventID, &anchorID); err != nil {
+			return nil, err
+		}
+		if kind == "receiver" || (kind == "input" && sourceIDs[anchorID]) || (kind == "feed" && feedIDs[anchorID]) {
+			owed[eventID] = true
+		}
+	}
+	return owed, rows.Err()
+}

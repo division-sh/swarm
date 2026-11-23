@@ -208,6 +208,14 @@ func (eb *EventBus) SweepPipelineObligations(ctx context.Context, limit int) (ru
 // under one exact selected child authority before its delivery continuation
 // inventory is considered. It never scans another run's obligations.
 func (eb *EventBus) RecoverSelectedRunPipelineToExhaustion(ctx context.Context, runID string) (finalErr error) {
+	return eb.recoverSelectedPipeline(ctx, runID, runtimepipelineobligation.RunScanRequest(runID))
+}
+
+func (eb *EventBus) RecoverSelectedOwedPipelineToExhaustion(ctx context.Context, runID string, eventIDs []string) error {
+	return eb.recoverSelectedPipeline(ctx, runID, runtimepipelineobligation.SelectedOwedScanRequest(runID, eventIDs))
+}
+
+func (eb *EventBus) recoverSelectedPipeline(ctx context.Context, runID string, request runtimepipelineobligation.ScanRequest) (finalErr error) {
 	authority, err := eb.DeliveryAuthority()
 	if err != nil {
 		return err
@@ -215,7 +223,7 @@ func (eb *EventBus) RecoverSelectedRunPipelineToExhaustion(ctx context.Context, 
 	if authority.Kind() != runtimedelivery.ExecutionAuthoritySelectedContractFork || authority.ForkRunID() != runID {
 		return errors.New("selected pipeline recovery requires exact child authority")
 	}
-	request := runtimepipelineobligation.RunScanRequest(runID).WithExecutionPosture(eb.executionPosture)
+	request = request.WithExecutionPosture(eb.executionPosture)
 	defer func() { finalErr = errors.Join(finalErr, eb.closePipelineScan(context.WithoutCancel(ctx), request)) }()
 	for {
 		result, err := eb.sweepPipelineObligations(ctx, request, DefaultOutboxSweeperConfig().Limit)

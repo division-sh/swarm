@@ -875,6 +875,11 @@ func claimPipelineBatch(
 				return batch, err
 			}
 			candidate := candidates[i]
+			if !state.request.IncludesEvent(candidate.eventID) {
+				state.after = &candidate
+				batch.Examined++
+				continue
+			}
 			if err := state.request.Admit(candidate.executionMode); err != nil {
 				return batch, err
 			}
