@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/division-sh/swarm/internal/events"
+	"github.com/division-sh/swarm/internal/runtime/core/forkpoint"
 	"github.com/division-sh/swarm/internal/runtime/core/timeridentity"
 	"github.com/division-sh/swarm/internal/runtime/genericschedule"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
@@ -17,20 +18,21 @@ import (
 
 type selectedTimerActivationRead func(context.Context, *sql.Tx, string) (pipeline.WorkflowTimerActivation, bool, error)
 type selectedGenericOccurrenceRead func(context.Context, *sql.Tx, bool, string) ([]genericschedule.Activation, error)
+type selectedOccurrenceMembership func(string, string, forkpoint.Kind, int64, string) bool
 
-func selectedContractTimerLineage(ctx context.Context, tx *sql.Tx, runID string, postgres bool, load selectedTimerActivationRead) ([]string, error) {
-	ordinary, err := selectedContractWorkflowTimerLineage(ctx, tx, runID, postgres, load)
+func selectedContractTimerLineage(ctx context.Context, tx *sql.Tx, runID string, postgres bool, load selectedTimerActivationRead, include selectedOccurrenceMembership) ([]string, error) {
+	ordinary, err := selectedContractWorkflowTimerLineage(ctx, tx, runID, postgres, load, include)
 	if err != nil {
 		return nil, err
 	}
-	joins, err := selectedContractGenericScheduleLineage(ctx, tx, runID, postgres, storegenericschedule.ReadPublishedOccurrencesTx)
+	joins, err := selectedContractGenericScheduleLineage(ctx, tx, runID, postgres, storegenericschedule.ReadPublishedOccurrencesTx, include)
 	if err != nil {
 		return nil, err
 	}
 	return append(ordinary, joins...), nil
 }
 
-func selectedContractGenericScheduleLineage(ctx context.Context, tx *sql.Tx, runID string, postgres bool, load selectedGenericOccurrenceRead) ([]string, error) {
+func selectedContractGenericScheduleLineage(ctx context.Context, tx *sql.Tx, runID string, postgres bool, load selectedGenericOccurrenceRead, include selectedOccurrenceMembership) ([]string, error) {
 	activations, err := load(ctx, tx, postgres, runID)
 	if err != nil {
 		return nil, err
@@ -38,6 +40,9 @@ func selectedContractGenericScheduleLineage(ctx context.Context, tx *sql.Tx, run
 	ids := make([]string, 0, len(activations))
 	seen := make(map[string]struct{}, len(activations))
 	for _, activation := range activations {
+		if include != nil && !includesSelectedSchedule(activation, include) {
+			continue
+		}
 		if err := activation.Validate(); err != nil {
 			return nil, err
 		}
@@ -73,9 +78,19 @@ func selectedContractGenericScheduleLineage(ctx context.Context, tx *sql.Tx, run
 	return ids, nil
 }
 
+func includesSelectedSchedule(a genericschedule.Activation, include selectedOccurrenceMembership) bool {
+	if o := a.ForkJoinOrigin; o != nil {
+		return include(a.CurrentEventID, o.SourceRunID, o.PointKind, o.PointRevision, o.PointEventID)
+	}
+	if o := a.ForkOneShotOrigin; o != nil {
+		return include(a.CurrentEventID, o.SourceRunID, o.PointKind, o.PointRevision, o.PointEventID)
+	}
+	return include(a.CurrentEventID, "", "", 0, "")
+}
+
 // The caller already holds exact selected settlement authority. These are
 // canonical obligation publications, not input replay or permission to execute.
-func selectedContractWorkflowTimerLineage(ctx context.Context, tx *sql.Tx, runID string, postgres bool, load selectedTimerActivationRead) ([]string, error) {
+func selectedContractWorkflowTimerLineage(ctx context.Context, tx *sql.Tx, runID string, postgres bool, load selectedTimerActivationRead, include selectedOccurrenceMembership) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT event_id, task_id FROM events
 		WHERE run_id=$1 AND event_class='runtime_control' AND produced_by_type='platform'
 		AND produced_by='runtime.workflow_timer' ORDER BY event_id`, runID)
@@ -109,6 +124,9 @@ func selectedContractWorkflowTimerLineage(ctx context.Context, tx *sql.Tx, runID
 		}
 		if !found || activation.RunID != runID {
 			return nil, fmt.Errorf("selected timer publication has no exact child activation")
+		}
+		if include != nil && !include(ref.event, activation.ForkedFromRunID, activation.ForkedFromPointKind, activation.ForkedFromPointRevision, activation.ForkedFromEventID) {
+			continue
 		}
 		var record eventrecord.Record
 		if postgres {

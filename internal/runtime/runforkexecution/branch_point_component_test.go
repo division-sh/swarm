@@ -125,7 +125,7 @@ func proveSelectedLiveHandoff(t *testing.T, backend string, pending bool) {
 	finish := func(prepared *PreparedSelectedFork, container selectedContractForkLocalRuntimeContainer) error {
 		return prepared.owner.ports.fork.FinishActivatedSelectedFork(
 			startupownership.WithGenerationGrantEvidence(effects.WithAuthority(prepared.operation.Context(), container.authority), evidence),
-			container.authority, ordinary, container.req.SourceEvents, prepared.loadedSource.Source)
+			container.authority, ordinary, container.selectedLiveOwedCut(), prepared.loadedSource.Source)
 	}
 	if pending {
 		inputs, err = attachment.container.commitSelectedInputs()

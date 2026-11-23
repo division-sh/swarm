@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
@@ -13,7 +14,7 @@ import (
 
 // FinishActivatedSelectedFork transfers the selected executor only after its
 // initial owed work has settled. The immutable activation result is not changed.
-func (s *RunForkPostgresOwner) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, allowedSourceEventIDs []string, source semanticview.Source) error {
+func (s *RunForkPostgresOwner) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) error {
 	if s == nil || s.backend == nil || grant == nil {
 		return errors.New("final selected handoff requires its postgres owner and ordinary grant")
 	}
@@ -29,14 +30,14 @@ func (s *RunForkPostgresOwner) FinishActivatedSelectedFork(ctx context.Context, 
 		func(txctx context.Context, attempt *mutationprotocol.Attempt) (struct{}, error) {
 			return struct{}{}, attempt.WithSQL(txctx, func(txctx context.Context, tx *sql.Tx) error {
 				return finishSelectedLiveHandoffTx(txctx, tx, attempt, authority, evidence, grant,
-					s.EffectPostgresOwner, s, allowedSourceEventIDs, source,
+					s.EffectPostgresOwner, s, cut, source,
 					postgresDeliveryAdapter, s.RunLifecyclePostgresOwner, false)
 			})
 		})
 	return classifyRunForkNativeResult(result)
 }
 
-func (s *RunForkSQLiteOwner) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, allowedSourceEventIDs []string, source semanticview.Source) error {
+func (s *RunForkSQLiteOwner) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) error {
 	if s == nil || s.backend == nil || grant == nil {
 		return errors.New("final selected handoff requires its sqlite owner and ordinary grant")
 	}
@@ -55,7 +56,7 @@ func (s *RunForkSQLiteOwner) FinishActivatedSelectedFork(ctx context.Context, au
 		func(txctx context.Context, attempt *mutationprotocol.Attempt) (struct{}, error) {
 			return struct{}{}, attempt.WithSQL(txctx, func(txctx context.Context, tx *sql.Tx) error {
 				return finishSelectedLiveHandoffTx(txctx, tx, attempt, authority, evidence, grant,
-					s.EffectSQLiteOwner, s, allowedSourceEventIDs, source,
+					s.EffectSQLiteOwner, s, cut, source,
 					sqliteDeliveryAdapter, s.RunLifecycleSQLiteOwner, true)
 			})
 		})

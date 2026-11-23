@@ -1072,6 +1072,14 @@ func (c selectedContractForkLocalRuntimeContainer) admitSelectedDeploymentFeeds(
 	return nil
 }
 
+func (c selectedContractForkLocalRuntimeContainer) selectedLiveOwedCut() runfork.SelectedLiveOwedCut {
+	cut := runfork.SelectedLiveOwedCut{SourceEventIDs: c.req.SourceEvents, PredecessorID: c.req.Prepared.recoveryFromExecutionID}
+	for _, key := range c.attachment.initialFeedKeys {
+		cut.FeedIDs = append(cut.FeedIDs, key.DeploymentFeedID)
+	}
+	return cut
+}
+
 func (c selectedContractForkLocalRuntimeContainer) awaitInitialDeploymentFeeds(ctx context.Context) error {
 	if len(c.attachment.initialFeedKeys) == 0 {
 		return nil

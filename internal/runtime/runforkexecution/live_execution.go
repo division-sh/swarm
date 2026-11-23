@@ -535,7 +535,7 @@ func (c selectedContractForkLocalRuntimeContainer) finishLiveSelectedWork() (fin
 	}
 	ctx := effects.WithAuthority(startupownership.WithGenerationGrantEvidence(use.WorkContext(), evidence), c.authority)
 	ctx = correlation.WithRunID(ctx, c.req.ForkRunID)
-	if err := c.ports.fork.FinishActivatedSelectedFork(ctx, c.authority, grant, c.req.SourceEvents, c.req.LoadedSource.Source); err != nil {
+	if err := c.ports.fork.FinishActivatedSelectedFork(ctx, c.authority, grant, c.selectedLiveOwedCut(), c.req.LoadedSource.Source); err != nil {
 		return err
 	}
 	return target.ReconcileAcknowledgedLiveFork(use.WorkContext(), c.req.ForkRunID)

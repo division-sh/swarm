@@ -249,7 +249,7 @@ func insertSQLiteRunForkSelectedContractBranchDivergence(ctx context.Context, tx
 
 func (s *RunForkSQLiteOwner) ensureSQLiteRunForkSelectedContractExecutionForkState(ctx context.Context, tx *sql.Tx, forkRunID string, allowedSourceEventIDs []string, source semanticview.Source) error {
 	allowedEvents := uniqueNonEmptyStrings(allowedSourceEventIDs)
-	timerEvents, err := selectedContractTimerLineage(ctx, tx, forkRunID, false, s.PipelineSQLiteOwner.ReadWorkflowTimerActivationTx)
+	timerEvents, err := selectedContractTimerLineage(ctx, tx, forkRunID, false, s.PipelineSQLiteOwner.ReadWorkflowTimerActivationTx, nil)
 	if err != nil {
 		return err
 	}

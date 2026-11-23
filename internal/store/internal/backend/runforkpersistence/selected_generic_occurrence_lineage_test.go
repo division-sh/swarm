@@ -146,7 +146,7 @@ func TestSelectedGenericOccurrenceLineageRequiresExactPublicationBothDialects(t 
 									t.Fatal("lineage changed the exact native frame")
 								}
 								return inventory, inventoryErr
-							})
+							}, nil)
 						if fault == "exact" {
 							if err != nil || !reflect.DeepEqual(ids, []string{activation.CurrentEventID}) {
 								t.Fatalf("canonical publication lineage: ids=%v err=%v", ids, err)

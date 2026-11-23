@@ -41,7 +41,7 @@ func TestSelectedTimerLineageRejectsUnprovenPublicationBothDialects(t *testing.T
 							activation.RunID = uuid.NewString()
 						}
 						return activation, fault != "missing_activation", nil
-					})
+					}, nil)
 				if err == nil || len(ids) != 0 || loaded != (fault != "invalid_task" && fault != "wrong_event") {
 					t.Fatalf("unproven timer became a settlement root: ids=%v loaded=%t err=%v", ids, loaded, err)
 				}

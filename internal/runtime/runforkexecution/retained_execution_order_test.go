@@ -49,13 +49,13 @@ type retainedExecutionOrderProbe struct {
 	ordinaryOpen       func(context.Context) error
 }
 
-func (p *retainedExecutionOrderProbe) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, sourceEvents []string, source semanticview.Source) error {
+func (p *retainedExecutionOrderProbe) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) error {
 	if p.ordinaryOpen != nil {
 		if err := p.ordinaryOpen(ctx); err != nil {
 			return err
 		}
 	}
-	return p.SelectedContractForkLifecycle.FinishActivatedSelectedFork(ctx, authority, grant, sourceEvents, source)
+	return p.SelectedContractForkLifecycle.FinishActivatedSelectedFork(ctx, authority, grant, cut, source)
 }
 
 func (p *retainedExecutionOrderProbe) awaitFailure(ctx context.Context) error {

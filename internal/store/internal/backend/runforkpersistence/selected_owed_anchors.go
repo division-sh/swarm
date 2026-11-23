@@ -7,21 +7,23 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/division-sh/swarm/internal/runtime/core/forkpoint"
 	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/sourceadmission"
 )
 
-func (s *RunForkPostgresOwner) ReadSelectedOwedAnchors(ctx context.Context, authority effects.Authority, sourceIDs, feedIDs []string, predecessorID string) ([]string, error) {
-	return readSelectedOwedAnchors(ctx, s.backend.RunReadTransaction, s.ObserveCurrentExternalEffectAuthority, authority, sourceIDs, feedIDs, predecessorID)
+func (s *RunForkPostgresOwner) ReadSelectedOwedAnchors(ctx context.Context, authority effects.Authority, cut runfork.SelectedLiveOwedCut) ([]string, error) {
+	return readSelectedOwedAnchors(ctx, s.backend.RunReadTransaction, s.ObserveCurrentExternalEffectAuthority, authority, cut, true, s.PipelinePostgresOwner.ReadWorkflowTimerActivationTx)
 }
 
-func (s *RunForkSQLiteOwner) ReadSelectedOwedAnchors(ctx context.Context, authority effects.Authority, sourceIDs, feedIDs []string, predecessorID string) ([]string, error) {
-	return readSelectedOwedAnchors(ctx, s.backend.RunReadTransaction, s.ObserveCurrentExternalEffectAuthority, authority, sourceIDs, feedIDs, predecessorID)
+func (s *RunForkSQLiteOwner) ReadSelectedOwedAnchors(ctx context.Context, authority effects.Authority, cut runfork.SelectedLiveOwedCut) ([]string, error) {
+	return readSelectedOwedAnchors(ctx, s.backend.RunReadTransaction, s.ObserveCurrentExternalEffectAuthority, authority, cut, false, s.PipelineSQLiteOwner.ReadWorkflowTimerActivationTx)
 }
 
 func readSelectedOwedAnchors(ctx context.Context, read func(context.Context, func(context.Context, *sql.Tx) error) error,
 	current func(context.Context, sourceadmission.ExecutionQuery, effects.Authority) (bool, error),
-	authority effects.Authority, sourceIDs, feedIDs []string, predecessorID string,
+	authority effects.Authority, cut runfork.SelectedLiveOwedCut, postgres bool, load selectedTimerActivationRead,
 ) ([]string, error) {
 	if authority.Kind != effects.AuthoritySelectedContractFork || !authority.Valid() {
 		return nil, errors.New("read owed fork anchors requires exact selected authority")
@@ -35,7 +37,7 @@ func readSelectedOwedAnchors(ctx context.Context, read func(context.Context, fun
 		if !ok {
 			return errors.New("read owed fork anchors requires the current selected executor")
 		}
-		anchors, err := selectedOwedAnchorsTx(ctx, tx, authority, sourceIDs, feedIDs, predecessorID)
+		anchors, err := selectedOwedAnchorsTx(ctx, tx, authority, cut, postgres, load)
 		if err == nil {
 			ids = slices.Sorted(maps.Keys(anchors))
 		}
@@ -49,7 +51,27 @@ func readSelectedOwedAnchors(ctx context.Context, read func(context.Context, fun
 
 // selectedOwedAnchorsTx reads positive fork-local anchors. The caller owns the
 // exact selected authority and supplies the admitted inputs and feed ordinals.
-func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, sourceIDs, feedIDs []string, predecessorID string) (map[string]bool, error) {
+func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, cut runfork.SelectedLiveOwedCut, postgres bool, load selectedTimerActivationRead) (map[string]bool, error) {
+	owed, err := readSelectedOwedEventAnchorsTx(ctx, tx, authority, cut)
+	if err != nil {
+		return nil, err
+	}
+	runID := authority.SelectedFork.ForkRunID
+	binding, err := loadRunForkSelectedContractBinding(ctx, tx, runID)
+	if err != nil {
+		return nil, err
+	}
+	timers, err := selectedContractTimerLineage(ctx, tx, runID, postgres, load, func(eventID, sourceRunID string, kind forkpoint.Kind, revision int64, sourceEventID string) bool {
+		point := binding.ForkPoint
+		return owed[eventID] || (sourceRunID == binding.SourceRunID && kind == point.Kind && revision == point.Revision && sourceEventID == point.EventID)
+	})
+	for _, eventID := range timers {
+		owed[eventID] = true
+	}
+	return owed, err
+}
+
+func readSelectedOwedEventAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, cut runfork.SelectedLiveOwedCut) (map[string]bool, error) {
 	rows, err := tx.QueryContext(ctx, `
 		WITH executor AS (
 			SELECT execution_id, fork_run_id, source_run_id, binding_id, generation
@@ -75,7 +97,7 @@ func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Au
 		JOIN events e ON e.event_id=d.event_id AND e.run_id=d.run_id
 		WHERE d.execution_authority_kind='selected_contract_fork'
 		AND (x.execution_id=c.execution_id OR (CAST(x.execution_id AS TEXT)=$4 AND x.state='closed' AND x.generation+1=c.generation))
-	`, authority.SelectedFork.ForkRunID, authority.ID, authority.SelectedFork.Generation, predecessorID)
+	`, authority.SelectedFork.ForkRunID, authority.ID, authority.SelectedFork.Generation, cut.PredecessorID)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +108,7 @@ func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Au
 		if err := rows.Scan(&kind, &eventID, &anchorID); err != nil {
 			return nil, err
 		}
-		if kind == "receiver" || (kind == "input" && slices.Contains(sourceIDs, anchorID)) || (kind == "feed" && slices.Contains(feedIDs, anchorID)) {
+		if kind == "receiver" || (kind == "input" && slices.Contains(cut.SourceEventIDs, anchorID)) || (kind == "feed" && slices.Contains(cut.FeedIDs, anchorID)) {
 			owed[eventID] = true
 		}
 	}

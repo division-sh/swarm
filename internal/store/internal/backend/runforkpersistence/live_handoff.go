@@ -82,7 +82,7 @@ func finishSelectedLiveHandoffTx(ctx context.Context, tx *sql.Tx, attempt *mutat
 	grant startupownership.GrantEvidence, ordinaryGrant any,
 	effectOwner selectedHandoffEffectOwner, settlementOwner interface {
 		requireRunForkSelectedContractExecutionSettlementTx(context.Context, *sql.Tx, string, []string, semanticview.Source) error
-	}, allowedSourceEventIDs []string, source semanticview.Source,
+	}, cut runfork.SelectedLiveOwedCut, source semanticview.Source,
 	deliveries *storedelivery.Adapter, candidates mutationprotocol.CandidateWriter, sqlite bool,
 ) error {
 	if authority.Kind != effects.AuthoritySelectedContractFork || authority.SelectedFork.ForkRunID == "" {
@@ -101,7 +101,7 @@ func finishSelectedLiveHandoffTx(ctx context.Context, tx *sql.Tx, attempt *mutat
 	if err := agentpersistence.RequireSelectedSelfReleaseTx(ctx, tx, runID, authority.ID); err != nil {
 		return err
 	}
-	if err := settlementOwner.requireRunForkSelectedContractExecutionSettlementTx(ctx, tx, runID, allowedSourceEventIDs, source); err != nil {
+	if err := settlementOwner.requireRunForkSelectedContractExecutionSettlementTx(ctx, tx, runID, cut.SourceEventIDs, source); err != nil {
 		return err
 	}
 	var state string
