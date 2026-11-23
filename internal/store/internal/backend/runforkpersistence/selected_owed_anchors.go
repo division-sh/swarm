@@ -101,6 +101,12 @@ func readSelectedOwedEventAnchorsTx(ctx context.Context, tx *sql.Tx, authority e
 		JOIN events e ON e.event_id=o.event_id AND e.run_id=c.fork_run_id
 		WHERE o.ordinal<i.cardinality AND o.outcome_kind IN ('committed','continued')
 		UNION ALL
+		SELECT 'decision', CAST(e.event_id AS TEXT), CAST(card.card_id AS TEXT)
+		FROM executor c
+		JOIN decision_card_route_obligations route ON route.run_id=c.fork_run_id AND route.status='pending'
+		JOIN decision_cards card ON card.run_id=route.run_id AND card.card_id=route.card_id AND card.decision_event_id=route.event_id
+		JOIN events e ON e.run_id=route.run_id AND e.event_id=route.event_id AND e.event_name='mailbox.card_decided'
+		UNION ALL
 		SELECT 'receiver', CAST(d.event_id AS TEXT), COALESCE(CAST(e.event_id AS TEXT),'')
 		FROM executor c
 		JOIN run_fork_selected_contract_runtime_executions x ON x.fork_run_id=c.fork_run_id AND x.binding_id=c.binding_id
@@ -123,7 +129,11 @@ func readSelectedOwedEventAnchorsTx(ctx context.Context, tx *sql.Tx, authority e
 		if kind == "receiver" && anchorID == "" {
 			return nil, runForkReplayResumeError("fork_deliveries_not_selected_contract_lineage", runfork.RunForkReplayResumeFactForkReplayState, "fork activation blocked: fork_deliveries_not_selected_contract_lineage")
 		}
-		if kind == "receiver" || (kind == "input" && slices.Contains(cut.SourceEventIDs, anchorID)) || (kind == "feed" && slices.Contains(cut.FeedIDs, anchorID)) {
+		// A pending route is unfinished even when the canonical receipt already exists.
+		if requireInputs && kind == "decision" {
+			return nil, errors.New("live handoff awaits canonical decision-route settlement")
+		}
+		if kind == "receiver" || kind == "decision" || (kind == "input" && slices.Contains(cut.SourceEventIDs, anchorID)) || (kind == "feed" && slices.Contains(cut.FeedIDs, anchorID)) {
 			owed[eventID] = true
 		}
 		if kind == "input" {
