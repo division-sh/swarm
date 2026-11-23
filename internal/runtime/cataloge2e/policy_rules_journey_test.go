@@ -114,7 +114,7 @@ func TestR3RulesSelectedActorMachineBothStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !result.Activation.Activated || result.ExecutedEventCount != 1 || len(result.ForkEvents) != 1 {
-				t.Fatalf("selected chronology=%+v", result)
+				t.Errorf("selected chronology: activated=%t immediate count=%d first events=%v", result.Activation.Activated, result.ExecutedEventCount, result.ForkEvents)
 			}
 			wait, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
@@ -126,7 +126,7 @@ func TestR3RulesSelectedActorMachineBothStores(t *testing.T) {
 			case <-wait.Done():
 				t.Fatal("selected rules fork never reached the native handoff")
 			}
-			if observed, err := observeCatalogSelectedExecution(t, h, result.Materialization.ForkRunID); err != nil || observed.ExecutedEventCount != 1 || len(observed.ForkEvents) != 1 || observed.ForkEvents[0] != result.ForkEvents[0] {
+			if observed, err := observeCatalogSelectedExecution(t, h, result.Materialization.ForkRunID); err != nil || observed.ExecutedEventCount != 1 || len(observed.ForkEvents) != 1 || !slices.Equal(observed.ForkEvents, result.ForkEvents) {
 				t.Fatalf("retained chronology=%+v error=%v", observed, err)
 			}
 			assertR3RuntimeOutput(t, h, result.Materialization.ForkRunID, "work.accepted", 1)
