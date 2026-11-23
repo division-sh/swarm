@@ -3,13 +3,53 @@ package runforkpersistence
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"maps"
+	"slices"
 
 	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/sourceadmission"
 )
+
+func (s *RunForkPostgresOwner) ReadSelectedOwedAnchors(ctx context.Context, authority effects.Authority, sourceIDs, feedIDs []string, predecessorID string) ([]string, error) {
+	return readSelectedOwedAnchors(ctx, s.backend.RunReadTransaction, s.ObserveCurrentExternalEffectAuthority, authority, sourceIDs, feedIDs, predecessorID)
+}
+
+func (s *RunForkSQLiteOwner) ReadSelectedOwedAnchors(ctx context.Context, authority effects.Authority, sourceIDs, feedIDs []string, predecessorID string) ([]string, error) {
+	return readSelectedOwedAnchors(ctx, s.backend.RunReadTransaction, s.ObserveCurrentExternalEffectAuthority, authority, sourceIDs, feedIDs, predecessorID)
+}
+
+func readSelectedOwedAnchors(ctx context.Context, read func(context.Context, func(context.Context, *sql.Tx) error) error,
+	current func(context.Context, sourceadmission.ExecutionQuery, effects.Authority) (bool, error),
+	authority effects.Authority, sourceIDs, feedIDs []string, predecessorID string,
+) ([]string, error) {
+	if authority.Kind != effects.AuthoritySelectedContractFork || !authority.Valid() {
+		return nil, errors.New("read owed fork anchors requires exact selected authority")
+	}
+	var ids []string
+	err := read(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		ok, err := current(ctx, tx, authority)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("read owed fork anchors requires the current selected executor")
+		}
+		anchors, err := selectedOwedAnchorsTx(ctx, tx, authority, sourceIDs, feedIDs, predecessorID)
+		if err == nil {
+			ids = slices.Sorted(maps.Keys(anchors))
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
 
 // selectedOwedAnchorsTx reads positive fork-local anchors. The caller owns the
 // exact selected authority and supplies the admitted inputs and feed ordinals.
-func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, sourceIDs, feedIDs map[string]bool, predecessorID string) (map[string]bool, error) {
+func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, sourceIDs, feedIDs []string, predecessorID string) (map[string]bool, error) {
 	rows, err := tx.QueryContext(ctx, `
 		WITH executor AS (
 			SELECT execution_id, fork_run_id, source_run_id, binding_id, generation
@@ -46,7 +86,7 @@ func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Au
 		if err := rows.Scan(&kind, &eventID, &anchorID); err != nil {
 			return nil, err
 		}
-		if kind == "receiver" || (kind == "input" && sourceIDs[anchorID]) || (kind == "feed" && feedIDs[anchorID]) {
+		if kind == "receiver" || (kind == "input" && slices.Contains(sourceIDs, anchorID)) || (kind == "feed" && slices.Contains(feedIDs, anchorID)) {
 			owed[eventID] = true
 		}
 	}
