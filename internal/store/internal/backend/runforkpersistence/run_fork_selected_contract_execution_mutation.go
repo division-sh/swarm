@@ -1300,7 +1300,7 @@ func (s *RunForkPostgresOwner) ensureRunForkSelectedContractExecutionForkState(c
 		}
 	}
 
-	activityIDs, err := selectedContractActivityLineage(ctx, tx, true, forkRunID, allowedEvents, source)
+	activityIDs, err := selectedContractActivityLineage(ctx, tx, true, forkRunID, allowedEvents, source, nil)
 	if err != nil {
 		return err
 	}

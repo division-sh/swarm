@@ -1408,6 +1408,7 @@ type SelectedLiveOwedCut struct {
 	SourceEventIDs []string
 	FeedIDs        []string
 	PredecessorID  string
+	Source         semanticview.Source
 }
 
 type RunForkSelectedContractExecutionActivateRequest struct {

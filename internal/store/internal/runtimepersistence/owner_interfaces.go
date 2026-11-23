@@ -418,6 +418,7 @@ type replyOwnerMethods interface {
 type runForkOwnerMethods interface {
 	ActivateRunForkForSelectedContractExecution(ctx context.Context, req runfork.RunForkSelectedContractExecutionActivateRequest) (runfork.RunForkActivation, error)
 	FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) error
+	ReadSelectedOwedAnchors(ctx context.Context, authority effects.Authority, cut runfork.SelectedLiveOwedCut) ([]string, error)
 	AdmitOperatorConversationForkChat(ctx context.Context, forkID string, posture executionposture.Posture) error
 	ClaimRunForkSelectedContractRuntimeExecution(ctx context.Context, issued runfork.SelectedContractRuntimeExecution, owner string, lease time.Duration) (effects.Authority, error)
 	CloseRunForkSelectedContractRuntimeExecution(ctx context.Context, executionID string) (bool, error)

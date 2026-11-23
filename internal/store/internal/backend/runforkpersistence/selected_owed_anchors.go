@@ -37,7 +37,7 @@ func readSelectedOwedAnchors(ctx context.Context, read func(context.Context, fun
 		if !ok {
 			return errors.New("read owed fork anchors requires the current selected executor")
 		}
-		anchors, err := selectedOwedAnchorsTx(ctx, tx, authority, cut, postgres, load)
+		anchors, err := selectedOwedAnchorsTx(ctx, tx, authority, cut, postgres, load, false)
 		if err == nil {
 			ids = slices.Sorted(maps.Keys(anchors))
 		}
@@ -51,7 +51,7 @@ func readSelectedOwedAnchors(ctx context.Context, read func(context.Context, fun
 
 // selectedOwedAnchorsTx reads positive fork-local anchors. The caller owns the
 // exact selected authority and supplies the admitted inputs and feed ordinals.
-func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, cut runfork.SelectedLiveOwedCut, postgres bool, load selectedTimerActivationRead) (map[string]bool, error) {
+func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, cut runfork.SelectedLiveOwedCut, postgres bool, load selectedTimerActivationRead, fenced bool) (map[string]bool, error) {
 	owed, err := readSelectedOwedEventAnchorsTx(ctx, tx, authority, cut)
 	if err != nil {
 		return nil, err
@@ -65,9 +65,14 @@ func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Au
 		point := binding.ForkPoint
 		return owed[eventID] || (sourceRunID == binding.SourceRunID && kind == point.Kind && revision == point.Revision && sourceEventID == point.EventID)
 	})
+	if err != nil {
+		return nil, err
+	}
 	for _, eventID := range timers {
 		owed[eventID] = true
 	}
+	proof := selectedActivityOwedProof{events: owed, authority: authority, predecessor: cut.PredecessorID, readOnly: !fenced}
+	_, err = selectedContractActivityLineage(ctx, tx, postgres, runID, cut.SourceEventIDs, cut.Source, &proof)
 	return owed, err
 }
 

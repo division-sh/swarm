@@ -1073,7 +1073,7 @@ func (c selectedContractForkLocalRuntimeContainer) admitSelectedDeploymentFeeds(
 }
 
 func (c selectedContractForkLocalRuntimeContainer) selectedLiveOwedCut() runfork.SelectedLiveOwedCut {
-	cut := runfork.SelectedLiveOwedCut{SourceEventIDs: c.req.SourceEvents, PredecessorID: c.req.Prepared.recoveryFromExecutionID}
+	cut := runfork.SelectedLiveOwedCut{SourceEventIDs: c.req.SourceEvents, PredecessorID: c.req.Prepared.recoveryFromExecutionID, Source: c.req.LoadedSource.Source}
 	for _, key := range c.attachment.initialFeedKeys {
 		cut.FeedIDs = append(cut.FeedIDs, key.DeploymentFeedID)
 	}

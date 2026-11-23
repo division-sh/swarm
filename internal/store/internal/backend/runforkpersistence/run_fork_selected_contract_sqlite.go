@@ -318,7 +318,7 @@ func (s *RunForkSQLiteOwner) ensureSQLiteRunForkSelectedContractExecutionForkSta
 	allowedJSON, _ := json.Marshal(allowedEvents)
 	platformJSON, _ := json.Marshal(runForkSelectedContractForkLocalRuntimePlatformEventNames())
 	agentsJSON, _ := json.Marshal(selectedAgents)
-	activityIDs, err := selectedContractActivityLineage(ctx, tx, false, forkRunID, allowedEvents, source)
+	activityIDs, err := selectedContractActivityLineage(ctx, tx, false, forkRunID, allowedEvents, source, nil)
 	if err != nil {
 		return err
 	}
