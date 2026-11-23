@@ -20,6 +20,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
+	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	"github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
@@ -85,13 +86,14 @@ func (p retainedStartupProbe) RequireActiveRunSource(ctx context.Context, runID 
 
 type retainedFailureSettlementProbe struct {
 	SelectedContractRuntimeExecutionLifecycle
-	mu           sync.Mutex
-	calls        int
-	refuseOnce   bool
-	staleOnce    bool
-	staleRefused bool
-	selected     any
-	cleanup      error
+	mu                  sync.Mutex
+	calls               int
+	refuseOnce          bool
+	staleOnce           bool
+	staleRefused        bool
+	selected            any
+	cleanup             error
+	acknowledgedFailure json.RawMessage
 }
 
 type retainedContinuationProbe struct {
@@ -129,6 +131,9 @@ func (p *retainedFailureSettlementProbe) FailActivatedRunForkSelectedContractRun
 	}
 	acknowledged, err := p.SelectedContractRuntimeExecutionLifecycle.FailActivatedRunForkSelectedContractRuntimeExecution(ctx, authority, raw)
 	if acknowledged {
+		p.mu.Lock()
+		p.acknowledgedFailure = append(json.RawMessage(nil), raw...)
+		p.mu.Unlock()
 		err = errors.Join(err, p.cleanup)
 	}
 	return acknowledged, err
@@ -432,7 +437,7 @@ func ordinaryChildDeliveriesSettled(t *testing.T, ctx context.Context, delivery 
 }
 
 func TestReviewerSelectedAsyncFailureDisposesResources(t *testing.T) {
-	for _, fault := range []string{"publication", "execution-scope", "panic", "cancellation", "startup", "continuation", "settlement-retry", "settlement-cleanup", "stale-settlement", "cleanup-retry", "cleanup-panic", "operator-stop"} {
+	for _, fault := range []string{"publication", "execution-scope", "panic", "cancellation", "startup", "continuation", "settlement-retry", "settlement-cleanup", "stale-settlement", "cleanup-retry", "cleanup-panic", "operator-stop", "classified", "nonverbose"} {
 		t.Run(fault, func(t *testing.T) { proveRetainedAcknowledgment(t, fault) })
 	}
 }
@@ -452,7 +457,11 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 				SelectedContractForkLifecycle: owner.ports.fork, SelectedContractReplayPersistence: owner.ports.replay,
 				started: make(chan struct{}), release: make(chan struct{}),
 			}
-			if fault == "publication" || fault == "execution-scope" || strings.HasPrefix(fault, "settlement-") || strings.HasPrefix(fault, "cleanup-") || fault == "stale-settlement" {
+			quiet := fault == "classified" || fault == "nonverbose"
+			if fault == "classified" {
+				probe.publicationError = runtimefailures.New(runtimefailures.ClassDependencyUnavailable,
+					"dependency_unavailable", "test", "selected_publication", nil)
+			} else if fault == "publication" || fault == "nonverbose" || fault == "execution-scope" || strings.HasPrefix(fault, "settlement-") || strings.HasPrefix(fault, "cleanup-") || fault == "stale-settlement" {
 				probe.publicationError = errors.New("reviewer injected publication failure")
 			} else if fault == "cancellation" {
 				probe.publicationError = context.Canceled
@@ -463,7 +472,7 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 			if fault == "continuation" {
 				owner.ports.busDurable.DeliveryLifecycle = retainedContinuationProbe{Store: owner.ports.busDurable.DeliveryLifecycle, probe: probe}
 			}
-			settlement := &retainedFailureSettlementProbe{SelectedContractRuntimeExecutionLifecycle: owner.ports.runtimeExecution, selected: selected, refuseOnce: fault == "settlement-retry", staleOnce: fault == "stale-settlement"}
+			settlement := &retainedFailureSettlementProbe{SelectedContractRuntimeExecutionLifecycle: owner.ports.runtimeExecution, selected: selected, refuseOnce: fault == "settlement-retry" || quiet, staleOnce: fault == "stale-settlement"}
 			if fault == "settlement-cleanup" {
 				settlement.cleanup = errors.New("acknowledged failure disposition cleanup")
 			}
@@ -480,6 +489,8 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 					<-logRelease
 					panic("diagnostic sink failure must not alter settlement")
 				}
+			} else if fault == "classified" {
+				request.AgentRuntime.FailureDiagnostic = func(report SelectedForkFailureDiagnostic) { reports <- report }
 			}
 			owner.ports.fork, owner.ports.replay = probe, probe
 			request.Owner = owner
@@ -591,7 +602,7 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 			} else {
 				release()
 			}
-			if fault == "settlement-retry" || fault == "stale-settlement" || strings.HasPrefix(fault, "cleanup-") {
+			if fault == "settlement-retry" || quiet || fault == "stale-settlement" || strings.HasPrefix(fault, "cleanup-") {
 				deadline := time.Now().Add(5 * time.Second)
 				for {
 					owner.ports.contexts.mu.Lock()
@@ -603,6 +614,17 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 					}
 					owner.ports.contexts.mu.Unlock()
 					if retained != nil {
+						if quiet {
+							retained.failureMu.Lock()
+							pending := retained.pendingExecutionFailure
+							retained.failureMu.Unlock()
+							wantCapture := fault == "classified"
+							if pending == nil || !errors.Is(pending.cause, probe.publicationError) ||
+								(pending.diagnostic != nil) != wantCapture ||
+								(wantCapture && len(pending.diagnostic.ReportingPCs()) == 0) {
+								t.Fatalf("%s did not reach the expected capture boundary before acknowledgment", fault)
+							}
+						}
 						if err := retained.Close(); err != nil {
 							t.Fatalf("retry exact failure disposition: %v", err)
 						}
@@ -637,7 +659,7 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 			if err != nil || found || !reflect.DeepEqual(record, after) {
 				t.Fatalf("private failure fabricated an acknowledged creation: %+v %v", after, err)
 			}
-			if request.AgentRuntime.FailureDiagnostic != nil {
+			if request.AgentRuntime.FailureDiagnostic != nil && !quiet {
 				select {
 				case report := <-reports:
 					if report.RunID != result.Materialization.ForkRunID || report.ExecutionID == "" || report.Cause == nil || len(report.ReportingPCs()) == 0 {
@@ -755,7 +777,26 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 			settlement.mu.Lock()
 			calls := settlement.calls
 			staleRefused := settlement.staleRefused
+			rawFailure := settlement.acknowledgedFailure
 			settlement.mu.Unlock()
+			if quiet {
+				wantClass, wantCode := runtimefailures.ClassInternalFailure, "unclassified_runtime_error"
+				if fault == "classified" {
+					wantClass, wantCode = runtimefailures.ClassDependencyUnavailable, "dependency_unavailable"
+				}
+				var failure runtimefailures.Envelope
+				if err := json.Unmarshal(rawFailure, &failure); err != nil || failure.Class != wantClass || failure.Detail.Code != wantCode {
+					t.Fatalf("acknowledged failure class/code = %s/%s, want %s/%s: %v", failure.Class, failure.Detail.Code, wantClass, wantCode, err)
+				}
+				if fault == "classified" {
+					// A detached reporter must have a chance to run after the owner joins.
+					select {
+					case report := <-reports:
+						t.Fatalf("classified failure reached the verbose sink: run=%s event=%s", report.RunID, report.EventID)
+					case <-time.After(100 * time.Millisecond):
+					}
+				}
+			}
 			if fault == "stale-settlement" && !staleRefused {
 				t.Fatal("stale failure fence mutated the child or historical facts")
 			}
@@ -763,7 +804,7 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 			if fault == "operator-stop" {
 				want = 0
 			}
-			if fault == "settlement-retry" || fault == "stale-settlement" {
+			if fault == "settlement-retry" || quiet || fault == "stale-settlement" {
 				want = 2
 			}
 			if calls != want {
