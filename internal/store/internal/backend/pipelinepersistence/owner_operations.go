@@ -452,13 +452,36 @@ func SelectedDeploymentPipelineDrainCountsTx(ctx context.Context, tx *sql.Tx, ru
 // receipt, not receiver terminality or successful execution. Deferred work
 // leaves the platform/pipeline receipt absent.
 func UnacknowledgedRunPipelineCountTx(ctx context.Context, tx *sql.Tx, runID string) (int, error) {
+	return unacknowledgedPipelineCountTx(ctx, tx, runID, "")
+}
+
+// UnacknowledgedSelectedOwedPipelineCountTx checks only the fork owner's exact
+// positive membership. No owed events is valid even in a nonempty child.
+func UnacknowledgedSelectedOwedPipelineCountTx(ctx context.Context, tx *sql.Tx, runID string, owed []string, sqlite bool) (int, error) {
+	if tx == nil || runID == "" {
+		return 0, fmt.Errorf("pipeline acknowledgement observation requires transaction and run")
+	}
+	if len(owed) == 0 {
+		return 0, nil
+	}
+	if !sqlite {
+		return unacknowledgedPipelineCountTx(ctx, tx, runID, " AND s.event_id=ANY($2::uuid[])", pq.Array(owed))
+	}
+	ids, err := json.Marshal(owed)
+	if err != nil {
+		return 0, err
+	}
+	return unacknowledgedPipelineCountTx(ctx, tx, runID, " AND s.event_id IN (SELECT value FROM json_each($2))", string(ids))
+}
+
+func unacknowledgedPipelineCountTx(ctx context.Context, tx *sql.Tx, runID, filter string, args ...any) (int, error) {
 	if tx == nil || runID == "" {
 		return 0, fmt.Errorf("pipeline acknowledgement observation requires transaction and run")
 	}
 	var unfinished int
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM committed_replay_scopes s
 		LEFT JOIN event_receipts r ON r.event_id=s.event_id AND r.subscriber_type='platform' AND r.subscriber_id='pipeline'
-		WHERE s.run_id=$1 AND r.event_id IS NULL`, runID).Scan(&unfinished)
+		WHERE s.run_id=$1 AND r.event_id IS NULL`+filter, append([]any{runID}, args...)...).Scan(&unfinished)
 	if err != nil {
 		return 0, fmt.Errorf("read run pipeline acknowledgements: %w", err)
 	}
