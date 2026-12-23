@@ -669,7 +669,7 @@ func (p InboundAdmissionPlan) admitManifestProjection(req Request, original mani
 	}
 	admitted.projectionContentDigest, admitted.semanticContentDigest = digest, digest
 	if p.manifest.value.definition.PayloadSource == "form" {
-		// Form owns retry identity; Payload independently owns normalization.
+		// Form owns retry identity; the decoded request wrapper stays independently sealed.
 		admitted.semanticContentDigest, err = semanticContentDigest(formValuesPayload(req.Form))
 		if err != nil {
 			return AdmittedRequest{}, err

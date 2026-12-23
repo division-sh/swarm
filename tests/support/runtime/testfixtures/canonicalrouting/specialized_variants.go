@@ -152,6 +152,7 @@ inputs:
   - inbound.intercom.raw
   - inbound.stripe.raw
   - inbound.twilio.raw
+  - inbound.twilio.message
   - inbound.shopify.raw
   - inbound.typeform.raw
   - inbound.acme_public.raw
@@ -165,6 +166,31 @@ inputs:
 	}
 	for _, provider := range []string{"telegram", "intercom", "stripe", "twilio", "shopify", "typeform"} {
 		copyTree(t, filepath.Join(RepoRoot(t), "packs", "providers", provider), filepath.Join(root, "matrix", provider))
+	}
+	for _, file := range []string{"manifest.yaml", "trigger.yaml"} {
+		name := "matrix/twilio/" + file
+		body, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch file {
+		case "manifest.yaml":
+			body = []byte(strings.Replace(string(body), "emit_events: [raw]", "emit_events: [raw, message]", 1))
+		case "trigger.yaml":
+			body = append(body, `
+redact_keys: [Masked]
+normalized_events:
+  - event: message
+    fields:
+      text:
+        from: Body
+        schema: {type: string}
+      masked: {from: Masked, schema: {type: string}, optional: true}
+    when:
+      equals: {Mode: typed}
+`...)
+		}
+		writeClosedVariantFile(t, root, name, string(body))
 	}
 	for _, provider := range []struct{ name, policy, capabilities string }{
 		{"acme_public", "delivery_id: {json_path: $.id, required: true}\n", ""},
@@ -182,7 +208,7 @@ inputs:
 }
 
 func inboundAdmissionNodes() string {
-	events := []string{"inbound.telegram.raw", "inbound.telegram.text_message", "inbound.intercom.raw", "inbound.stripe.raw", "inbound.twilio.raw", "inbound.shopify.raw", "inbound.typeform.raw", "inbound.acme_public.raw", "inbound.partner_auth.raw", "inbound.partner_open.raw", "inbound.partner_ack.raw"}
+	events := []string{"inbound.telegram.raw", "inbound.telegram.text_message", "inbound.intercom.raw", "inbound.stripe.raw", "inbound.twilio.raw", "inbound.twilio.message", "inbound.shopify.raw", "inbound.typeform.raw", "inbound.acme_public.raw", "inbound.partner_auth.raw", "inbound.partner_open.raw", "inbound.partner_ack.raw"}
 	var out strings.Builder
 	out.WriteString("matrix-sink:\n")
 	for _, event := range events {

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/division-sh/swarm/internal/events"
+	"github.com/division-sh/swarm/internal/packs"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	runtimeidentity "github.com/division-sh/swarm/internal/runtime/core/identity"
 	runtimepaths "github.com/division-sh/swarm/internal/runtime/core/paths"
@@ -73,6 +74,7 @@ type OutputManifest struct {
 	Fields        map[string]NormalizedEventFieldProjection
 	When          NormalizedEventWhen
 	AuthorSubject AuthorSubjectManifest
+	authoredWhen  NormalizedEventWhen
 }
 
 type NormalizationError struct {
@@ -106,6 +108,7 @@ func (m manifestDefinition) OutputManifest() []OutputManifest {
 		out = append(out, OutputManifest{
 			Kind: OutputKindNormalized, Event: strings.TrimSpace(item.Event),
 			Fields: fields, When: item.When.normalized(fields), AuthorSubject: item.AuthorSubject.normalized(),
+			authoredWhen: cloneWhen(item.When),
 		})
 	}
 	return out
@@ -357,10 +360,16 @@ func pathIsSameOrDescendant(candidate, ancestor string) bool {
 	return candidate == ancestor || strings.HasPrefix(candidate, ancestor+".")
 }
 
-func (m manifestDefinition) normalizedDeliveryEvents(payload any) ([]DeliveryEvent, error) {
+func (m manifestDefinition) normalizedDeliveryEvents(payload any, omissions *[]RequiredFieldOmission) ([]DeliveryEvent, error) {
 	var matched []OutputManifest
 	for _, output := range m.outputs {
-		if output.Kind != OutputKindNormalized || !normalizedWhenMatches(payload, output.When) {
+		if output.Kind != OutputKindNormalized {
+			continue
+		}
+		if !normalizedWhenMatches(payload, output.When) {
+			if omissions != nil && m.Transport != packs.ChannelTransportSession {
+				*omissions = appendRequiredFieldOmissions(*omissions, payload, output)
+			}
 			continue
 		}
 		matched = append(matched, output)
@@ -414,6 +423,24 @@ func (m manifestDefinition) normalizedDeliveryEvents(payload any) ([]DeliveryEve
 		}
 	}
 	return []DeliveryEvent{result}, nil
+}
+
+func appendRequiredFieldOmissions(omissions []RequiredFieldOmission, payload any, output OutputManifest) []RequiredFieldOmission {
+	when := output.authoredWhen
+	if len(when.Exists)+len(when.Absent)+len(when.Equals)+len(when.OneOf) == 0 || !normalizedWhenMatches(payload, when) {
+		return omissions
+	}
+	var missing []string
+	for name, field := range output.Fields {
+		if _, exists := valueFromRelativePath(payload, field.From); !field.Optional && !exists {
+			missing = append(missing, name)
+		}
+	}
+	sort.Strings(missing)
+	for _, field := range missing {
+		omissions = append(omissions, RequiredFieldOmission{Event: output.Event, Field: field})
+	}
+	return omissions
 }
 
 func (m AuthorSubjectManifest) normalized() AuthorSubjectManifest {

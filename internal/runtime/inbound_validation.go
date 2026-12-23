@@ -30,6 +30,16 @@ func logInboundPayloadRejection(logger *RuntimeLogger, ctx context.Context, prov
 	}
 }
 
+func logInboundRequiredFieldOmissions(logger *RuntimeLogger, ctx context.Context, provider string, delivery providertriggers.Delivery) {
+	const action = "normalized_required_field_missing"
+	for _, missing := range delivery.RequiredFieldOmissions() {
+		diaglog.ProcessLog(diaglog.LevelWarn, "inbound-gateway", "normalized provider event omitted: required field missing",
+			"provider", provider, "event", missing.Event, "field", missing.Field)
+		handleRuntimeLogPersistenceError("inbound-gateway", action, logger.Warn(ctx, "inbound-gateway", action,
+			map[string]any{"provider": provider, "event": missing.Event, "field": missing.Field}, nil))
+	}
+}
+
 func writeInboundPublicationError(w http.ResponseWriter, logger *RuntimeLogger, ctx context.Context, provider, serviceID, providerEventID string, err error) {
 	logInboundPublicationFailure(logger, ctx, provider, serviceID, providerEventID, err)
 	status, message := inboundPublicationErrorResponse(err)

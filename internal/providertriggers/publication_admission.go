@@ -27,12 +27,13 @@ func (s *CatalogSnapshot) IssuePrivateTestPublication(ctx context.Context, bundl
 		return Delivery{}, PublicationAdmission{}, false, nil
 	}
 	for provider, entry := range s.byProvider {
+		providerEventType := strings.TrimPrefix(eventName, "inbound."+provider+".")
 		var rawName string
 		matched := false
 		for _, output := range entry.manifest.OutputManifest() {
 			switch output.Kind {
 			case OutputKindRaw:
-				rawName = strings.TrimSpace(output.EventName.Literal)
+				rawName = entry.manifest.value.definition.resolveEventName(providerEventType)
 			case OutputKindNormalized:
 				matched = matched || output.Event == eventName
 			}
@@ -40,7 +41,7 @@ func (s *CatalogSnapshot) IssuePrivateTestPublication(ctx context.Context, bundl
 		if !matched {
 			continue
 		}
-		if rawName == "" || providerEventID == "" || bundleHash == "" || flowID == "" {
+		if rawName == "" || rawName == eventName || providerEventID == "" || bundleHash == "" || flowID == "" {
 			return Delivery{}, PublicationAdmission{}, true, fmt.Errorf("private provider output requires its exact raw declaration, receipt, source and flow")
 		}
 		authorization, err := provideroutput.NewAuthorization(provider, eventName, entry.identity.ID(), entry.identity.Version(), entry.identity.ManifestHash(), s.generation)
@@ -50,7 +51,6 @@ func (s *CatalogSnapshot) IssuePrivateTestPublication(ctx context.Context, bundl
 		if err := s.VerifyProviderOutputAuthorization(authorization); err != nil {
 			return Delivery{}, PublicationAdmission{}, true, err
 		}
-		providerEventType := strings.TrimPrefix(eventName, "inbound."+provider+".")
 		raw := DeliveryEvent{Name: events.EventType(rawName), Kind: OutputKindRaw, Payload: map[string]any{
 			"provider": provider, "event_type": providerEventType, "provider_event_type": providerEventType,
 			"provider_event_id": providerEventID, "provider_delivery_id": providerEventID,
