@@ -45,21 +45,27 @@ func InspectSelectedForkRecoveries(ctx context.Context, reader SelectedForkRecov
 		if err != nil {
 			return nil, err
 		}
-		if mutationlog.StartupHeld(ctx, entry.Binding.ForkRunID) {
-			continue
-		}
 		evidence, err := reader.InspectSelectedForkRecovery(ctx, entry)
 		if err != nil {
 			return nil, fmt.Errorf("inspect selected fork %s: %w", entry.Binding.ForkRunID, err)
-		}
-		action, err := selectedRecoveryActionFor(evidence.Plan, entry)
-		if err != nil {
-			return nil, err
 		}
 		selected, err := loader.InspectRunForkSelectedContractSourceForRequest(ctx, SelectedContractSourceLoadRequest{
 			Responsibility: RetainedForkSource(entry.Binding.ForkRunID), BundleHash: entry.BundleHash,
 			SourceArtifactFact: fact, Selection: entry.Binding.ContractSelection,
 		})
+		if err != nil {
+			return nil, err
+		}
+		if mutationlog.StartupHeld(ctx, entry.Binding.ForkRunID) {
+			if evidence.Plan.RunID != entry.Binding.ForkRunID {
+				return nil, fmt.Errorf("selected recovery result differs from its fork binding")
+			}
+			if err := validateSelectedRecoveryOperation(evidence.Plan, entry); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		action, err := selectedRecoveryActionFor(evidence.Plan, entry)
 		if err != nil {
 			return nil, err
 		}

@@ -439,12 +439,12 @@ func partitionDeliveryRecoveryInventory(
 	blocking := runtimedelivery.RecoveryInventory{}
 	standing := 0
 	for _, run := range inventory.Runs {
-		if mutationlog.StartupHeld(ctx, run.RunID) {
-			continue
-		}
 		scope, err := flows.LoadRunLiveScope(ctx, run.RunID)
 		if err != nil {
 			return runtimedelivery.RecoveryInventory{}, 0, fmt.Errorf("classify flow delivery obligations for run %s: %w", run.RunID, err)
+		}
+		if mutationlog.StartupHeld(ctx, run.RunID) {
+			continue
 		}
 		if scope.Empty() {
 			blocking.Runs = append(blocking.Runs, run)
