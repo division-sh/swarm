@@ -58,6 +58,7 @@ type RuntimeIdentityHandlerOptions struct {
 type RunReadHandlerOptions struct {
 	Runs             RunReadStore
 	RuntimeReadiness func(context.Context, string) (*RunRuntimeReadiness, error)
+	StartupHeld      func(string) bool
 	// Optional process-local enrichment. Store-only readers remain explicitly unavailable.
 	FanOutRuntime func(context.Context, fanoutobligation.ListPage) (fanoutobligation.ListPage, error)
 }

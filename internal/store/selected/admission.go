@@ -220,7 +220,7 @@ func (s *AdmissionSnapshot) readContext(caller context.Context) (context.Context
 		ctx, cancel = context.WithCancel(s.ctx)
 	}
 	stop := context.AfterFunc(caller, cancel)
-	return ctx, func() { stop(); cancel() }, nil
+	return mutationlog.WithStartupHeldRuns(ctx, mutationlog.StartupHeldRuns(caller)), func() { stop(); cancel() }, nil
 }
 
 func (s *AdmissionSnapshot) InspectAuthority(ctx context.Context) (startupownership.AuthorityInspection, error) {

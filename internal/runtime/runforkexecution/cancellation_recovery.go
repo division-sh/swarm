@@ -74,6 +74,15 @@ func (o SelectedContractExecutionOwner) settleRecoveredSelectedCancellations(ctx
 	if validationErr := validateRecoveredSelectedCancellationCommits(commands, committed); validationErr != nil {
 		return result, errors.Join(err, validationErr)
 	}
+	if request.ControlOnly {
+		for _, next := range committed.PendingCancellations {
+			for _, settled := range committed.CanceledTurns {
+				if next.Cancellation.Origin.Same(settled.Origin) {
+					return result, errors.Join(err, fmt.Errorf("selected timeout recovery did not advance past the acknowledged origin"))
+				}
+			}
+		}
+	}
 	result.Effects.PrelaunchTerminal += pending.Effects.PrelaunchTerminal
 	result.Effects.OutcomeUncertain += pending.Effects.OutcomeUncertain
 	result.CanceledTurns = append(append([]effects.CanceledTurnCommit(nil), pending.CanceledTurns...), committed.CanceledTurns...)

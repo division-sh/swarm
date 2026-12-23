@@ -176,16 +176,24 @@ func TestVerifyRunPublicAdmissionBothStores(t *testing.T) {
 							continue
 						}
 						observed = true
-						if state == runlifecycle.StateCancelled {
-							if observation.Status != "passed" {
-								t.Fatalf("terminal history entered active boot checks: %+v", observation)
-							}
-						} else if observation.Status != "failed" || !strings.Contains(observation.Reason, runID) || !strings.Contains(observation.Reason, "verdict") || !strings.Contains(observation.Reason, "hostile-drift") || !strings.Contains(observation.Reason, "original") {
-							t.Fatalf("%s stage lost exact hostile drift refusal: %+v", state, observation)
+						if observation.Status != "passed" {
+							t.Fatalf("%s drift read should complete without refusing the deployment: %+v", state, observation)
 						}
 					}
 					if !observed {
 						t.Fatal("stage omitted active-run drift predicate")
+					}
+					var holds int
+					for _, obligation := range stage.Validation.BootReport.ExecutionObligations {
+						if obligation.ID == "hold_drifted_run" {
+							holds++
+							if obligation.Subject != "run:"+runID {
+								t.Fatalf("unrelated run held: %+v", obligation)
+							}
+						}
+					}
+					if (state == runlifecycle.StateCancelled && holds != 0) || (state != runlifecycle.StateCancelled && holds != 1) {
+						t.Fatalf("%s stage reported %d startup holds", state, holds)
 					}
 					if after := storetest.ObserveEntityMutationHistory(t, ctx, selected, runID); !reflect.DeepEqual(history, after) {
 						t.Fatal("read-only stage changed mutation history")
