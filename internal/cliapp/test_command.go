@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -471,11 +472,11 @@ func refuseAmbiguousScenarioDirectory(invocation, operand string) error {
 }
 
 func requireUnambiguousScenarioDirectory(operand, label string, artifact *sourceartifact.AdmittedSourceArtifact) error {
-	files, err := scenarioTestFilesByLabel(artifact)
+	_, found, err := scenarioTestFileByLabel(artifact, label)
 	if err != nil {
 		return err
 	}
-	if _, found := files[label]; found {
+	if found {
 		return fmt.Errorf("argument %q is ambiguous between a source directory and scenario %q; use an explicit absolute directory, or swarm test . %s", operand, label, label)
 	}
 	return nil
@@ -485,10 +486,6 @@ func discoverScenarioTestFiles(bundle *runtimecontracts.WorkflowContractBundle, 
 	if bundle == nil || bundle.SourceArtifact == nil {
 		return nil, fmt.Errorf("scenario discovery requires an admitted source artifact")
 	}
-	byLabel, err := scenarioTestFilesByLabel(bundle.SourceArtifact)
-	if err != nil {
-		return nil, err
-	}
 	if len(args) > 0 {
 		out := make([]scenarioTestFile, 0, len(args))
 		for _, arg := range args {
@@ -496,7 +493,10 @@ func discoverScenarioTestFiles(bundle *runtimecontracts.WorkflowContractBundle, 
 			if err != nil {
 				return nil, err
 			}
-			file, ok := byLabel[label]
+			file, ok, err := scenarioTestFileByLabel(bundle.SourceArtifact, label)
+			if err != nil {
+				return nil, err
+			}
 			if !ok {
 				return nil, fmt.Errorf("scenario file %q is not an admitted YAML member of a tests/ resource branch", arg)
 			}
@@ -504,6 +504,10 @@ func discoverScenarioTestFiles(bundle *runtimecontracts.WorkflowContractBundle, 
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 		return out, nil
+	}
+	byLabel, err := scenarioTestFilesByLabel(bundle.SourceArtifact)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]scenarioTestFile, 0, len(byLabel))
 	for _, file := range byLabel {
@@ -518,6 +522,38 @@ func discoverScenarioTestFiles(bundle *runtimecontracts.WorkflowContractBundle, 
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
+}
+
+func scenarioTestFileByLabel(artifact *sourceartifact.AdmittedSourceArtifact, label string) (scenarioTestFile, bool, error) {
+	ext := strings.ToLower(path.Ext(label))
+	if ext != ".yaml" && ext != ".yml" {
+		return scenarioTestFile{}, false, nil
+	}
+	root := artifact.Root()
+	if root == nil {
+		return scenarioTestFile{}, false, fmt.Errorf("scenario discovery requires an admitted flow tree")
+	}
+	owner := scenarioTestResourceOwner(root, label)
+	if owner == nil {
+		return scenarioTestFile{}, false, nil
+	}
+	entry, ok := artifact.Entry(label)
+	if !ok {
+		return scenarioTestFile{}, false, fmt.Errorf("scenario resource %q is missing from its admitted source artifact", label)
+	}
+	return scenarioTestFile{Path: label, FlowID: owner.Path(), Raw: entry.Bytes()}, true, nil
+}
+
+func scenarioTestResourceOwner(flow *sourceartifact.FlowNode, label string) *sourceartifact.FlowNode {
+	if slices.Contains(flow.Resources("tests"), label) {
+		return flow
+	}
+	for _, child := range flow.Children() {
+		if strings.HasPrefix(label, child.Path()+"/") {
+			return scenarioTestResourceOwner(child, label)
+		}
+	}
+	return nil
 }
 
 func scenarioTestFilesByLabel(artifact *sourceartifact.AdmittedSourceArtifact) (map[string]scenarioTestFile, error) {
