@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -13,8 +14,10 @@ import (
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/google/uuid"
 )
@@ -55,8 +58,55 @@ func TestScenarioConstructionNativeCommitBothStores(t *testing.T) {
 				command := runtimebus.ScenarioSetupCommand{Setup: pipeline.ScenarioSetupRequest{
 					RunID: runID, CreatedAt: at, Entities: []pipeline.ScenarioSetupEntityRequest{seed},
 				}, Activations: []runtimebus.FlowInstanceActivationCommand{{Plan: plan}}}
+				command.RunPrice = runlifecycle.SourcePricesFromContext(ctx).ForRun(runID, ".")
 				owner := selected.(runtimebus.ScenarioSetupCommitOwner)
 				unchanged := snapshotForkHistoricalExecutionTables(t, db, backend == "postgres")
+				if !commit {
+					root, ok, err := correlation.RootAdmissionFromContext(ctx)
+					if err != nil || !ok {
+						t.Fatalf("no exact scenario root: %v", err)
+					}
+					prices, err := runlifecycle.NewSourcePriceFact(root.Reference(), map[string][]runlifecycle.MissingModelPrice{
+						".": {{Flow: ".", Provider: "openai", Model: "unlisted", Cap: "budget.system_monthly_cap"}},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					denied := command
+					denied.RunPrice = runlifecycle.RunPriceDecision{}
+					writes := connector.writeCommits.Load()
+					if result, err := owner.CommitScenarioSetup(ctx, denied); !errors.Is(err, runlifecycle.ErrSourcePriceFactMissing) || result.Acknowledged {
+						t.Fatalf("missing price authority returned %+v (%v)", result, err)
+					}
+					denied.RunPrice = prices.ForRun(runID, ".")
+					requests := 1
+					if backend == "postgres" {
+						requests = 2
+					}
+					start := make(chan struct{})
+					results := make(chan error, requests)
+					for range requests {
+						go func() {
+							<-start
+							result, err := owner.CommitScenarioSetup(ctx, denied)
+							failure, ok := failures.As(err)
+							if result.Acknowledged || len(result.Activations) != 0 || !ok || failure.Failure.Detail.Code != "run_model_price_missing" {
+								results <- fmt.Errorf("denied setup returned %+v (%v)", result, err)
+								return
+							}
+							results <- nil
+						}()
+					}
+					close(start)
+					for range requests {
+						if err := <-results; err != nil {
+							t.Error(err)
+						}
+					}
+					if connector.writeCommits.Load() != writes || !reflect.DeepEqual(unchanged, snapshotForkHistoricalExecutionTables(t, db, backend == "postgres")) {
+						t.Fatal("price refusal committed a write or changed application evidence")
+					}
+				}
 				for _, mismatch := range []string{"fields", "stage", "run"} {
 					hostile := command
 					hostile.Setup.Entities = append([]pipeline.ScenarioSetupEntityRequest(nil), command.Setup.Entities...)

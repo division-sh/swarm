@@ -13674,6 +13674,63 @@
             ],
             "type": "object"
           }
+        },
+        {
+          "code": -32069,
+          "message": "Application error: WORKFLOW_RUN_MODEL_PRICE_MISSING",
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "const": "WORKFLOW_RUN_MODEL_PRICE_MISSING",
+                "type": "string"
+              },
+              "correlation_id": {
+                "type": "string"
+              },
+              "details": {
+                "additionalProperties": false,
+                "properties": {
+                  "caps": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "flow": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "setting": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "model",
+                  "provider",
+                  "flow",
+                  "caps",
+                  "setting"
+                ],
+                "type": "object"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "details",
+              "retryable",
+              "correlation_id"
+            ],
+            "type": "object"
+          }
         }
       ]
     }
@@ -27569,6 +27626,63 @@
                   "type": "string"
                 }
               },
+              "type": "object"
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "details",
+            "retryable",
+            "correlation_id"
+          ],
+          "type": "object"
+        }
+      },
+      "WORKFLOW_RUN_MODEL_PRICE_MISSING": {
+        "code": -32069,
+        "message": "Application error: WORKFLOW_RUN_MODEL_PRICE_MISSING",
+        "data": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "const": "WORKFLOW_RUN_MODEL_PRICE_MISSING",
+              "type": "string"
+            },
+            "correlation_id": {
+              "type": "string"
+            },
+            "details": {
+              "additionalProperties": false,
+              "properties": {
+                "caps": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "flow": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "setting": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "model",
+                "provider",
+                "flow",
+                "caps",
+                "setting"
+              ],
               "type": "object"
             },
             "retryable": {
