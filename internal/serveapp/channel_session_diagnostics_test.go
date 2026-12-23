@@ -15,9 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorchannel"
+	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	runtimechanneldelivery "github.com/division-sh/swarm/internal/runtime/channeldelivery"
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
@@ -75,7 +77,14 @@ func TestRegisteredChannelStatusNamesFailedLandingBothStores(t *testing.T) {
 				t.Fatalf("expected one healthy, unmarked landing: %+v", before)
 			}
 			ctx := servedRuntimeProofAuthorActivityContext(t, rt, rt.Options.SourceArtifactFact.BundleHash())
-			run := before.Holders[0].RunID
+			original := before.Holders[0].RunID
+			var fork apiv1.RunForkExecutionResult
+			requireServedJSONRPCResult(t, endpoint, "run.fork", map[string]any{"source_run_id": original, "idempotency_key": "status-replacement-fork"}, &fork)
+			run := fork.ForkRunID
+			if run == "" || run == original || fork.ForkRunStatus != "live" {
+				t.Fatalf("expected a distinct live fork with a paused source: %+v", fork)
+			}
+			waitRegisteredForkTransfer(t, ctx, rt, run)
 			owner := rt.Bus.Store().(runlifecycle.OperationOwner)
 			failure := failures.FromError(errors.New("fixture failed landing"), "channel_status", "fail_landing").Failure
 			if _, _, err := owner.MarkTerminalRun(ctx, runlifecycle.TerminalRequest{RunID: run, State: runlifecycle.StateFailed, Failure: &failure, EndedAt: time.Now().UTC()}); err != nil {
@@ -85,7 +94,66 @@ func TestRegisteredChannelStatusNamesFailedLandingBothStores(t *testing.T) {
 			if after.FailedLandingRunID != run || len(after.Holders) != 0 || !after.Linked || after.Health != before.Health || after.State != before.State || !reflect.DeepEqual(after.Unclaimed, before.Unclaimed) {
 				t.Fatalf("status did not name the exact failed landing independently of the transport: before=%+v after=%+v", before, after)
 			}
+			registration := map[string]any{"scope": "deployment", "provider": account.Provider, "operation_id": account.OperationID}
+			var current, logout channelonboarding.Result
+			requireServedJSONRPCResult(t, endpoint, "channel.onboarding_get", registration, &current)
+			registration["expected_revision"] = current.Operation.Revision
+			requireServedJSONRPCResult(t, endpoint, "channel.logout", registration, &logout)
+			if !logout.Operation.LogoutCompleted || logout.Operation.OperationID != account.OperationID {
+				t.Fatalf("exact deployment registration did not log out: %+v", logout.Operation)
+			}
+			requireServedNativeDisconnect(t, peer)
+			unlinked := status()
+			if unlinked.Linked || unlinked.FailedLandingRunID != run || len(unlinked.Holders) != 0 {
+				t.Fatalf("unlinked status lost or changed its failed landing: %+v", unlinked)
+			}
+			requireServedOKJSONRPC(t, endpoint, "run.continue", map[string]any{"run_id": original, "idempotency_key": "clear-failed-landing"})
+			replacement := waitRegisteredStatusLanding(t, status, original)
+			if replacement.Linked || replacement.FailedLandingRunID != "" {
+				t.Fatalf("live replacement did not clear the failed landing without re-linking: %+v", replacement)
+			}
 		})
+	}
+}
+
+func waitRegisteredForkTransfer(t *testing.T, ctx context.Context, rt *runtimepkg.Runtime, child string) {
+	t.Helper()
+	grant, err := rt.CurrentStartupGrant()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := grant.(interface {
+		InspectLiveForkReconciliation(context.Context, string) (bool, error)
+	})
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		ready, err := reader.InspectLiveForkReconciliation(wait, child)
+		if ready && err == nil {
+			return
+		}
+		select {
+		case <-wait.Done():
+			t.Fatalf("no ordinary transfer of %s: %v", child, err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func waitRegisteredStatusLanding(t *testing.T, status func() channelonboarding.AccountStatus, runID string) channelonboarding.AccountStatus {
+	t.Helper()
+	wait, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		current := status()
+		if len(current.Holders) == 1 && current.Holders[0].RunID == runID {
+			return current
+		}
+		select {
+		case <-wait.Done():
+			t.Fatalf("no exact status holder %s: %+v", runID, current)
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 

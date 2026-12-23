@@ -216,7 +216,7 @@ func observeDeploymentAccountHolder(ctx context.Context, manager *runtime.Runtim
 	status.Holders = holders
 	if err != nil {
 		status.State, status.Reason = "refused", "competing_holders"
-	} else if status.Linked && len(holders) == 0 {
+	} else if len(holders) == 0 {
 		status.FailedLandingRunID, err = manager.FailedAccountLanding(ctx, ref)
 		return err
 	}
