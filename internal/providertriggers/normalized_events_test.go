@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -169,6 +170,31 @@ func TestNormalizedEventManifestUnmatchedPayloadPublishesRawOnly(t *testing.T) {
 				t.Fatalf("omissions = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestNormalizedEventTypePredicateRequiresAndUsesAdmittedHeader(t *testing.T) {
+	fixture := normalizedEventTestManifest()
+	fixture.NormalizedEvents[0].When.EventType = "orders_create"
+	for _, source := range []ValueSource{{Literal: "orders_create", Required: true}, {JSONPath: "$.event_type", Required: true}} {
+		fixture.EventType = source
+		if err := fixture.Validate(); err == nil || !strings.Contains(err.Error(), "event_type.header source") {
+			t.Fatalf("non-header event_type source admitted: %v", err)
+		}
+	}
+	fixture.EventType = ValueSource{Header: "X-Event-Type", Required: true}
+	manifest := fixture.mustAdmit()
+	for _, tc := range []struct {
+		header string
+		want   int
+	}{{"orders/create", 3}, {"orders/updated", 0}} {
+		delivery, err := manifest.Accept(Request{
+			Headers: http.Header{"X-Event-Type": {tc.header}},
+			Payload: map[string]any{"event_type": "orders_create"},
+		})
+		if err != nil || len(delivery.Events) != 1 || len(delivery.RequiredFieldOmissions()) != tc.want {
+			t.Fatalf("header %s: outputs=%v omissions=%v err=%v, want one raw and %d omissions", tc.header, delivery.Events, delivery.RequiredFieldOmissions(), err, tc.want)
+		}
 	}
 }
 

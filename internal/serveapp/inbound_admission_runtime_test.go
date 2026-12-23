@@ -52,7 +52,7 @@ normalized_events:
   - event: order_received
     fields:
       order_id: {from: event.id, schema: {type: integer}}
-`)
+`, "")
 }
 
 func TestInboundShopifyDisjointValueRulesVerifyThroughCLI(t *testing.T) {
@@ -72,12 +72,35 @@ normalized_events:
   - event: order_pending
     fields: {order_id: {from: id, schema: {type: integer}}}
     when: {%s}
-`, tc.paid, tc.other))
+`, tc.paid, tc.other), "")
 		})
 	}
 }
 
-func verifyShopifyMappingThroughCLI(t *testing.T, events []string, mapping string) {
+func TestInboundShopifyHeaderEventTypeRulesVerifyThroughCLI(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, second, wantError string
+	}{
+		{"noncanonical", "event_type: orders/create", "event_type: orders_updated", `stored form "orders_create"`},
+		{"distinct", "event_type: orders_create", "event_type: orders_updated", ""},
+		{"same", "event_type: orders_create", "event_type: orders_create", "can match the same payload"},
+		{"omitted", "event_type: orders_create", "exists: [id]", "can match the same payload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verifyShopifyMappingThroughCLI(t, []string{"order_created", "order_updated"}, fmt.Sprintf(`
+normalized_events:
+  - event: order_created
+    fields: {order_id: {from: id, schema: {type: integer}}}
+    when: {%s}
+  - event: order_updated
+    fields: {order_id: {from: id, schema: {type: integer}}}
+    when: {%s}
+`, tc.first, tc.second), tc.wantError)
+		})
+	}
+}
+
+func verifyShopifyMappingThroughCLI(t *testing.T, events []string, mapping, wantError string) {
 	t.Helper()
 	isolateCLIAPIConfigEnv(t)
 	root := filepath.Join(t.TempDir(), "shopify-mapping")
@@ -107,7 +130,12 @@ func verifyShopifyMappingThroughCLI(t *testing.T, events []string, mapping strin
 	}
 	writeWorkflowValidationFixtureFile(t, trigger, string(body)+mapping)
 	var stdout, stderr bytes.Buffer
-	if code := executeCLIFrom(t.Context(), repoRootForTest(), []string{"verify", root, "--portable"}, &stdout, &stderr, nil); code != 0 {
+	code := executeCLIFrom(t.Context(), repoRootForTest(), []string{"verify", root, "--portable"}, &stdout, &stderr, nil)
+	if wantError != "" {
+		if code == 0 || !strings.Contains(stdout.String()+stderr.String(), wantError) {
+			t.Fatalf("Shopify mapping verify exit=%d, want refusal naming %q: %s%s", code, wantError, &stdout, &stderr)
+		}
+	} else if code != 0 {
 		t.Fatalf("Shopify provider-body mapping verify exit=%d: %s%s", code, &stdout, &stderr)
 	}
 }
@@ -366,15 +394,18 @@ func runInboundAdmissionSupportedSurfacePolicyMatrix(t *testing.T, backend strin
 		}
 	})
 	t.Run("shopify_literal_and_disjoint_values", func(t *testing.T) {
-		for i, tc := range []struct{ status, typed string }{
-			{"paid", "inbound.shopify.order_paid"},
-			{"pending", "inbound.shopify.order_pending"},
-			{"unknown", ""},
+		for i, tc := range []struct {
+			status, topic, typed string
+			id                   int
+		}{
+			{"paid", "orders/create", "inbound.shopify.order_paid", 41},
+			{"paid", "orders/updated", "", 41},
+			{"pending", "orders/updated", "inbound.shopify.order_pending", 42},
+			{"unknown", "orders/create", "", 43},
 		} {
-			id := 41 + i
-			body := []byte(fmt.Sprintf(`{"id":999,"status":"opposite","event":{"id":%d,"status":%q}}`, id, tc.status))
+			body := []byte(fmt.Sprintf(`{"id":999,"status":"opposite","event_type":"body_label","event":{"id":%d,"status":%q}}`, tc.id, tc.status))
 			headers := signedInboundAdmissionProviderHeaders(t, "shopify", "shopify-secret", baseURL+"/webhooks/"+alias+"/shopify", body,
-				map[string]string{"X-Shopify-Webhook-Id": "shopify-typed-" + strconv.Itoa(id), "X-Shopify-Topic": "orders/create"})
+				map[string]string{"X-Shopify-Webhook-Id": "shopify-typed-" + strconv.Itoa(i), "X-Shopify-Topic": tc.topic})
 			status, response := sendInboundAdmissionSupportedRequest(t, baseURL, alias, "shopify", body, headers)
 			if status != http.StatusAccepted {
 				t.Fatalf("Shopify %s status=%d response=%s, want 202", tc.status, status, response)
@@ -385,15 +416,15 @@ func runInboundAdmissionSupportedSurfacePolicyMatrix(t *testing.T, backend strin
 				want = append(want, tc.typed)
 			}
 			if !slices.Equal(accepted.EventNames, want) || len(accepted.EventIDs) != len(want) {
-				t.Fatalf("Shopify %s published %v, want %v", tc.status, accepted.EventNames, want)
+				t.Fatalf("Shopify %s/%s published %v, want %v", tc.status, tc.topic, accepted.EventNames, want)
 			}
 			if tc.typed != "" {
 				var typed struct {
 					Payload map[string]any `json:"payload"`
 				}
 				requireServedJSONRPCResult(t, baseURL+"/v1/rpc", "event.get", map[string]any{"event_id": accepted.EventIDs[1]}, &typed)
-				if got := typed.Payload["order_id"]; got != float64(id) {
-					t.Fatalf("Shopify %s order_id=%v, want event.id=%d", tc.status, got, id)
+				if got := typed.Payload["order_id"]; got != float64(tc.id) {
+					t.Fatalf("Shopify %s order_id=%v, want event.id=%d", tc.status, got, tc.id)
 				}
 			}
 		}
@@ -641,7 +672,7 @@ func runInboundAdmissionSupportedSurfacePolicyMatrix(t *testing.T, backend strin
 			} else if test.provider == "twilio" {
 				want++
 			} else if test.provider == "shopify" {
-				want += 3
+				want += 4
 			}
 			if err != nil || count != want {
 				t.Fatalf("%s persisted count=%d err=%v, want %d", eventName, count, err, want)

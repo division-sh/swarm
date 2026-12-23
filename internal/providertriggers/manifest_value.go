@@ -135,7 +135,7 @@ func (m Manifest) ProjectNormalizedPayload(body []byte) ([]DeliveryEvent, error)
 	if err := m.value.definition.validatePayloadObject(payload); err != nil {
 		return nil, err
 	}
-	return m.value.definition.normalizedDeliveryEvents(payload, nil)
+	return m.value.definition.normalizedDeliveryEvents(payload, "", nil)
 }
 
 func (m Manifest) admitRequest(req Request) (manifestAdmission, error) {
@@ -175,7 +175,8 @@ func cloneOutputs(in []OutputManifest) []OutputManifest {
 
 func cloneWhen(in NormalizedEventWhen) NormalizedEventWhen {
 	out := NormalizedEventWhen{
-		Exists: append([]string(nil), in.Exists...), Absent: append([]string(nil), in.Absent...),
+		EventType: in.EventType,
+		Exists:    append([]string(nil), in.Exists...), Absent: append([]string(nil), in.Absent...),
 		Equals: cloneTextMap(in.Equals),
 	}
 	if in.OneOf != nil {
