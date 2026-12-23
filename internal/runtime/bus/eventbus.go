@@ -83,6 +83,7 @@ type EventBus struct {
 	runDispatchGate             RunDispatchGate
 	sourceArtifactFact          runtimecorrelation.SourceArtifactFact
 	rootAdmission               sourceartifact.RootAdmission
+	sourcePrices                *runtimerunlifecycle.SourcePriceFact
 	runtimeInstanceID           string
 	mutationContext             func(context.Context) (context.Context, error)
 	carryMutationContext        func(context.Context, context.Context) context.Context
@@ -299,6 +300,7 @@ type EventBusOptions struct {
 	RuntimeIngressDispatchGate  RuntimeIngressDispatchGate
 	RunDispatchGate             RunDispatchGate
 	SourceArtifactFact          runtimecorrelation.SourceArtifactFact
+	SourcePrices                *runtimerunlifecycle.SourcePriceFact
 	RuntimeInstanceID           string
 	MutationContext             func(context.Context) (context.Context, error)
 	CarryMutationContext        func(context.Context, context.Context) context.Context
@@ -555,6 +557,7 @@ func newEventBusWithOptions(store EventStore, opts EventBusOptions) (*EventBus, 
 		runDispatchGate:             opts.RunDispatchGate,
 		sourceArtifactFact:          opts.SourceArtifactFact,
 		rootAdmission:               rootAdmission,
+		sourcePrices:                opts.SourcePrices,
 		runtimeInstanceID:           strings.TrimSpace(opts.RuntimeInstanceID),
 		mutationContext:             opts.MutationContext,
 		carryMutationContext:        opts.CarryMutationContext,

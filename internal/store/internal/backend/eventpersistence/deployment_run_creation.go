@@ -77,6 +77,7 @@ func commitDeploymentRunCreationTx(
 	owner *storedurabledata.Owner,
 	writer deploymentRunCreationWriter,
 	command runtimedata.RunCreationCommand,
+	prices runtimerunlifecycle.RunPriceDecision,
 	root runtimebus.FlowInstanceActivationCommand,
 	fact runtimecorrelation.SourceArtifactFact,
 	requireReplay bool,
@@ -84,7 +85,7 @@ func commitDeploymentRunCreationTx(
 ) (runtimebus.CommittedDeploymentRunCreation, error) {
 	var result runtimebus.CommittedDeploymentRunCreation
 	err := attempt.WithSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		plan, err := storedurabledata.PrepareRunCreationTx(owner, ctx, tx, command)
+		plan, err := storedurabledata.PrepareRunCreationTx(owner, ctx, tx, command, prices)
 		if err != nil {
 			return err
 		}
@@ -291,7 +292,7 @@ func validateDeploymentFeedCommand(input runtimebus.DeploymentRunCreationCommand
 
 func commitDeploymentFeedsTx(ctx context.Context, attempt *mutationprotocol.Attempt, owner *storedurabledata.Owner, writer deploymentRunCreationWriter, command runtimedata.RunCreationCommand, input runtimebus.DeploymentRunCreationCommand, fact runtimecorrelation.SourceArtifactFact, replay, postgres bool, ensureScenario func(context.Context, *sql.Tx, string, time.Time) error) (runtimebus.CommittedDeploymentRunCreation, error) {
 	if input.PublicationID == "" {
-		return commitDeploymentRunCreationTx(ctx, attempt, owner, writer, command, input.Root, fact, replay, ensureScenario)
+		return commitDeploymentRunCreationTx(ctx, attempt, owner, writer, command, input.RunPrice, input.Root, fact, replay, ensureScenario)
 	}
 	var result runtimebus.CommittedDeploymentRunCreation
 	err := attempt.WithSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {

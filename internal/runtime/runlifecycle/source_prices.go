@@ -51,11 +51,13 @@ func (f *SourcePriceFact) Check(root sourceartifact.RootAdmissionReference, flow
 		return nil
 	}
 	gap := gaps[0]
-	return runtimefailures.New(runtimefailures.ClassBudgetExhausted, "run_model_price_missing", "run-lifecycle", "create_run", map[string]any{
+	setting := fmt.Sprintf("budget.model_prices.%s.%s", gap.Provider, gap.Model)
+	refusal := runtimefailures.New(runtimefailures.ClassSchemaInvalid, "run_model_price_missing", "run-lifecycle", "create_run", map[string]any{
 		"model":   gap.Model,
 		"cap":     gap.Cap,
-		"setting": fmt.Sprintf("budget.model_prices.%s.%s", gap.Provider, gap.Model),
+		"setting": setting,
 	})
+	return fmt.Errorf("model %s has no price under %s; set %s: %w", gap.Model, gap.Cap, setting, refusal)
 }
 
 // RunPriceDecision is process-local carriage for a single would-create run.
