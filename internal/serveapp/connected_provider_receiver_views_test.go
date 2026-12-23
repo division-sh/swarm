@@ -9,8 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/servedparity"
+	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 )
 
@@ -102,5 +105,133 @@ func TestServedCompatibleProviderFanOutWithSeparateReceiverDescriptionsBothStore
 				t.Fatalf("normalized update failed to reach %v", want)
 			}
 		})
+	}
+}
+
+func TestServedEqualProducerDescriptionsFeedOneInputBothStores(t *testing.T) {
+	const telegram = "inbound.telegram.text_message"
+	const sales = "inbound.telegram_sales.text_message"
+	const authored = "author.message"
+	const receiver = "notice.received"
+	for _, backend := range servedparity.RequiredBackends {
+		for _, shape := range []string{"copies", "same_flow", "authored"} {
+			t.Run(string(backend)+"/"+shape, func(t *testing.T) {
+				isolateCLIAPIConfigEnv(t)
+				configureStandingLifecycleCredentials(t)
+				root := writeProviderAliasAuthorityFixture(t, providerAliasScenario{noLocalConsumers: true})
+				write := func(p, body string) { writeWorkflowValidationFixtureFile(t, filepath.Join(root, p), body) }
+				read := func(p string) string {
+					body, err := os.ReadFile(filepath.Join(root, p))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return string(body)
+				}
+				firstEvent, secondFlow, secondEvent, secondFile, inputs := telegram, "beta", telegram, "beta/telegram/trigger.yaml", ""
+				switch shape {
+				case "same_flow":
+					secondFlow, secondEvent, secondFile = "alpha", sales, "alpha/telegram_sales/trigger.yaml"
+					for _, p := range []string{"manifest.yaml", "trigger.yaml", "connector.yaml"} {
+						write("alpha/telegram_sales/"+p, read("alpha/telegram/"+p))
+					}
+					write("alpha/schema.yaml", strings.ReplaceAll(read("alpha/schema.yaml"), telegram, telegram+", "+sales))
+				case "authored":
+					firstEvent = "inbound.telegram.plain_message"
+					secondFlow, secondEvent, secondFile = ".", authored, "events.yaml"
+					inputs = "inputs: [" + authored + "]\n"
+					plain := "  - event: plain_message\n    fields:\n      operator_account: {from: operator_account, schema: {type: string}, optional: true}\n      text: {from: message.text, schema: {type: string}}\n      external_account: {from: message.from.id, schema: {type: string}, convert: number_to_text}\n      conversation_reference: {from: message.chat.id, schema: {type: string}, convert: number_to_text}\n    when: {exists: [message.sender_chat], absent: [callback_query]}\n"
+					write("alpha/telegram/trigger.yaml", strings.Replace(read("alpha/telegram/trigger.yaml"), "\nack:", "\n"+plain+"ack:", 1))
+					write("alpha/telegram/manifest.yaml", strings.Replace(read("alpha/telegram/manifest.yaml"), "callback_action, text_message]", "callback_action, text_message, plain_message]", 1))
+					write("alpha/schema.yaml", strings.ReplaceAll(read("alpha/schema.yaml"), telegram, telegram+", "+firstEvent))
+					write(secondFile, authored+": {text: text, external_account: text, conversation_reference: text, operator_account: 'text?'}\n")
+				}
+				edge := "  - {event: %s, from: %s, to: beta-receiver, rename: " + receiver + ", resolution: create, key_from: payload.%s}\n"
+				connections := inputs + "connect:\n" + fmt.Sprintf(edge, firstEvent, "alpha", "external_account") + fmt.Sprintf(edge, secondEvent, secondFlow, "conversation_reference")
+				write("schema.yaml", connections)
+				write("beta-receiver/schema.yaml", "instance: id\nstages: {ready: {}}\ninputs: ["+receiver+"]\n")
+				write("beta-receiver/state.yaml", "id: text\nseen: text?\n")
+				write("beta-receiver/nodes.yaml", "observer:\n  "+receiver+":\n    data_accumulation:\n      writes: [{source_field: text, target_field: seen}]\n")
+				config := writeTestVerifyRuntimeConfig(t)
+				verify := func(want ...string) {
+					var output bytes.Buffer
+					if code := executeCLIFrom(t.Context(), root, []string{"verify", ".", "--config", config, "--portable", "--json"}, &output, &output, nil); (code != 0) != (len(want) != 0) {
+						t.Fatalf("verify exit=%d, expected findings %v: %s", code, want, &output)
+					}
+					for _, field := range want {
+						if !strings.Contains(output.String(), field) {
+							t.Fatalf("verify did not name %s: %s", field, &output)
+						}
+					}
+				}
+				verify()
+				if shape != "same_flow" {
+					var deliveries servedRunDeliveryReader
+					captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { deliveries = p.deps.DeliveryStore.SummarizeRun })
+					rt := startWorkspaceLiveGatewayProofRuntime(t, backend, root, "", nil, "127.0.0.1:0")
+					bundle, _ := semanticview.Bundle(rt.Runtime.Options.WorkflowModule.SemanticSource())
+					if _, err := bundle.BindConnectedProviderInputPins(nil); err == nil || !strings.Contains(err.Error(), "their descriptions are not both bound") {
+						t.Fatalf("empty provider catalog admitted a pending pair: %v", err)
+					}
+					check := func(ids []string, source, name, message string, update, key int) {
+						matches := 0
+						for _, id := range ids {
+							var event operatorread.OperatorEventFull
+							requireServedJSONRPCResult(t, rt.Endpoint, "event.get", map[string]any{"event_id": id}, &event)
+							if event.EventName != name {
+								continue
+							}
+							matches++
+							waitServedRunDeliveryQuiescence(t, deliveries, event.RunID)
+							requireServedJSONRPCResult(t, rt.Endpoint, "event.get", map[string]any{"event_id": id}, &event)
+							origin := storetest.LoadCanonicalEventRecord(t, t.Context(), rt.Events, id).RoutingSource()
+							exactOrigin := (source == "." && origin.Kind() == events.RoutingSourceRoot) || (origin.Authority() == events.RoutingSourceAuthorityProviderAdmissionPlan && origin.Route().FlowID == source)
+							if !exactOrigin || event.Payload["text"] != message || event.Payload["external_account"] != fmt.Sprint(update+1) || event.Payload["conversation_reference"] != fmt.Sprint(update+2) || len(event.Deliveries) != 1 {
+								t.Fatalf("original sender and one delivery required: %+v", event)
+							}
+							delivery := event.Deliveries[0]
+							var entity operatorread.OperatorEntityFull
+							requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": event.RunID, "entity_id": delivery.Target.EntityID}, &entity)
+							if delivery.Target.FlowID != "beta-receiver" || delivery.Status != "delivered" || entity.Fields["seen"] != message || entity.Fields["id"] != fmt.Sprint(key) || delivery.Target.FlowInstance != entity.Entity.FlowInstance {
+								t.Fatalf("receiver route/key/readback: delivery=%+v entity=%+v", delivery, entity)
+							}
+						}
+						if matches != 1 {
+							t.Fatalf("%s:%s matched %d times in %v", source, name, matches, ids)
+						}
+					}
+					post := func(token, source, name, message string, update, key int) {
+						callback, secret, registrations := rt.Telegram.RegistrationForCredential(token)
+						if callback == "" || secret == "" || registrations == 0 {
+							t.Fatal("mock Telegram registration missing")
+						}
+						updateBody := fmt.Sprintf(`{"update_id":%d,"message":{"message_id":7,"from":{"id":%d},"chat":{"id":%d,"type":"private"},"text":%q}}`, update, update+1, update+2, message)
+						if name != telegram {
+							updateBody = strings.Replace(updateBody, `"message_id":7`, `"message_id":7,"sender_chat":{"id":19}`, 1)
+						}
+						status, body := postProviderAliasUpdate(t, callback, "", secret, updateBody)
+						if status != http.StatusAccepted {
+							t.Fatalf("provider post status=%d receipt=%s", status, body)
+						}
+						check(decodeInboundAdmissionPublicationResponse(t, string(body)).EventIDs, source, name, message, update, key)
+					}
+					post("fixture-token-420079", "alpha", firstEvent, "from alpha", 9110, 9111)
+					if shape == "copies" {
+						post("fixture-token-420080", "beta", telegram, "from beta", 9120, 9122)
+					} else {
+						result := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{"bundle_hash": rt.BundleHash, "event_name": authored, "payload": map[string]any{"text": "from author", "external_account": "9121", "conversation_reference": "9122"}, "idempotency_key": "author-message"})
+						check([]string{result.EventID}, ".", authored, "from author", 9120, 9122)
+					}
+				}
+				write("beta-receiver/events.yaml", receiver+": {text: text}\n")
+				verify()
+				changed := strings.Replace(read(secondFile), "maxLength: 4096", "maxLength: 4095", 1)
+				if shape == "authored" {
+					changed = authored + ": {text: text}\n"
+					write("schema.yaml", inputs+"connect:\n"+fmt.Sprintf(edge, telegram, "alpha", "external_account")+fmt.Sprintf(edge, authored, ".", "text"))
+				}
+				write(secondFile, changed)
+				verify("alpha/telegram/trigger.yaml", secondFile, "payload.text")
+			})
+		}
 	}
 }
