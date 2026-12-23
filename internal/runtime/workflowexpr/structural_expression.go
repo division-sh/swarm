@@ -620,9 +620,10 @@ func disjointStateWriteType(checked *celast.AST, expr celast.Expr, actual *cel.T
 	if !known {
 		return false
 	}
+	if disjointStateWriteCarriers(source, target) {
+		return true
+	}
 	switch {
-	case target.Kind == runtimecontracts.CatalogTypeInteger || target.Kind == runtimecontracts.CatalogTypeNumber:
-		return source.Kind != runtimecontracts.CatalogTypeInteger && source.Kind != runtimecontracts.CatalogTypeNumber
 	case target.Kind == runtimecontracts.CatalogTypeList && target.Element != nil && expr.Kind() == celast.ListKind:
 		for i, item := range expr.AsList().Elements() {
 			if !expr.AsList().IsOptional(int32(i)) && disjointStateWriteType(checked, item, checked.GetType(item.ID()), provider, *target.Element) {
@@ -630,8 +631,24 @@ func disjointStateWriteType(checked *celast.AST, expr celast.Expr, actual *cel.T
 			}
 		}
 	case target.Kind == runtimecontracts.CatalogTypeObject || target.Kind == runtimecontracts.CatalogTypeMap:
-		return source.Kind != runtimecontracts.CatalogTypeObject && source.Kind != runtimecontracts.CatalogTypeMap ||
-			disjointStateWriteMap(checked, expr, provider, target)
+		return disjointStateWriteMap(checked, expr, provider, target)
+	}
+	return false
+}
+
+func disjointStateWriteCarriers(source, target runtimecontracts.ResolvedCatalogType) bool {
+	switch {
+	case source.Kind == runtimecontracts.CatalogTypeDynamic || target.Kind == runtimecontracts.CatalogTypeDynamic:
+		return false
+	case target.Kind == runtimecontracts.CatalogTypeInteger || target.Kind == runtimecontracts.CatalogTypeNumber:
+		return source.Kind != runtimecontracts.CatalogTypeInteger && source.Kind != runtimecontracts.CatalogTypeNumber
+	case target.Kind == runtimecontracts.CatalogTypeObject || target.Kind == runtimecontracts.CatalogTypeMap:
+		for _, member := range source.Fields {
+			if field, ok := target.Field(member.Name); ok && !member.IsOptional && disjointStateWriteCarriers(member.Type, field.Type) {
+				return true
+			}
+		}
+		return source.Kind != runtimecontracts.CatalogTypeObject && source.Kind != runtimecontracts.CatalogTypeMap
 	}
 	return source.Kind != target.Kind
 }

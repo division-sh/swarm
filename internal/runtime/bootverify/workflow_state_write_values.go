@@ -1,6 +1,7 @@
 package bootverify
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -32,9 +33,13 @@ func (c *checkerContext) literalStateWriteFindings(target wave1WriteTarget) []Fi
 	if !ok {
 		return nil
 	}
-	if _, err := entityruntime.NormalizeFieldValue(contract, path, target.Value.Literal); err != nil {
+	normalize := func(value any) error {
+		_, err := entityruntime.NormalizeFieldValue(contract, path, value)
+		return err
+	}
+	if err := normalize(target.Value.Literal); err != nil {
 		return []Finding{{CheckID: "entity_write_target_compliance", Severity: SeverityHardInvalidity, Location: target.nodeID(),
-			Message: fmt.Sprintf("%s: %s handler %s %s write[%d] field %s: %v", target.SourceFile, executableNodeDiagnostic(target.Node), target.EventType, target.Kind, target.WriteIndex, path, literalStateWriteError(target.Value.Literal, expected, err))}}
+			Message: fmt.Sprintf("%s: %s handler %s %s write[%d] field %s: %v", target.SourceFile, executableNodeDiagnostic(target.Node), target.EventType, target.Kind, target.WriteIndex, path, literalStateWriteError(target.Value.Literal, expected, err, normalize))}}
 	}
 	return nil
 }
@@ -68,12 +73,16 @@ func stateWriteExpressionError(node, path, expected string, err error) error {
 	return fmt.Errorf("%s field %s expects declared type %s; write a value that fits %s: %w", node, path, expected, expected, err)
 }
 
-func literalStateWriteError(value any, expected string, err error) error {
+func literalStateWriteError(value any, expected string, err error, normalize func(any) error) error {
 	advice := fmt.Sprintf("write a value that fits %s", expected)
 	if text, ok := value.(string); ok {
-		resolved, _ := (contracts.CatalogTypeReference{Type: expected}).Resolve()
-		if _, numberErr := strconv.ParseFloat(text, 64); (numberErr == nil && (resolved.Kind == contracts.CatalogTypeInteger || resolved.Kind == contracts.CatalogTypeNumber)) ||
-			(resolved.Kind == contracts.CatalogTypeBoolean && (text == "true" || text == "false")) {
+		var unquoted any
+		if text == "true" || text == "false" {
+			unquoted = text == "true"
+		} else if _, err := strconv.ParseFloat(text, 64); err == nil {
+			unquoted = json.Number(text)
+		}
+		if unquoted != nil && normalize(unquoted) == nil {
 			advice = fmt.Sprintf("remove the quotes: use %s", text)
 		}
 	}

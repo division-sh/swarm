@@ -30,6 +30,20 @@ func TestRun_ValidatesTypedContainedStateOperations(t *testing.T) {
 	if reportContains(report.Errors(), "contained_state_operation_compliance", "") {
 		t.Fatalf("unexpected contained_state_operation_compliance error: %#v", report.Errors())
 	}
+
+	bundle := containedStateOperationBundle(runtimecontracts.WorkflowDataWrite{
+		Operation: runtimecontracts.WorkflowDataOperationMerge, TargetRef: "state.verticals",
+		Key: runtimecontracts.LiteralExpression("north"), Value: runtimecontracts.RefExpression("payload.patch"),
+	})
+	bundle.RootTypes.Types["StatusPatch"] = runtimecontracts.NamedTypeDecl{Fields: map[string]runtimecontracts.TypeFieldSpec{"status": {Type: "text"}}}
+	event := bundle.Events["job.received"]
+	event.Payload.Properties["patch"] = runtimecontracts.EventFieldSpec{Type: "StatusPatch"}
+	event.Payload.Required = []string{"patch"}
+	bundle.Events["job.received"] = event
+	report = Run(context.Background(), compileBootverifyRootSource(bundle), Options{})
+	if reportContains(report.Errors(), "data_accumulation_expression_validation", "") {
+		t.Fatalf("partial merge should not require omitted record members: %#v", report.Errors())
+	}
 }
 
 func TestRun_FailsClosedOnInvalidContainedStateOperationValue(t *testing.T) {
