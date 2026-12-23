@@ -58,7 +58,7 @@ type SelectedContractForkLifecycle interface {
 	RequireMaterializedRunForkForSelectedContractExecution(context.Context, string, runforkreadiness.MaterializeRequest) (runfork.RunForkMaterialization, error)
 	DiscardMaterializedSelectedContractExecutionFork(context.Context, string) error
 	ActivateRunForkForSelectedContractExecution(context.Context, runfork.RunForkSelectedContractExecutionActivateRequest) (runfork.RunForkActivation, error)
-	FinishActivatedSelectedFork(context.Context, runtimeeffects.Authority, startupownership.GenerationGrant, runfork.SelectedLiveOwedCut, semanticview.Source) error
+	FinishActivatedSelectedFork(context.Context, runtimeeffects.Authority, startupownership.GenerationGrant, runfork.SelectedLiveOwedCut, semanticview.Source) (bool, error)
 	ReadSelectedOwedAnchors(context.Context, runtimeeffects.Authority, runfork.SelectedLiveOwedCut) ([]string, error)
 	LoadRunForkSelectedContractBinding(context.Context, string) (runfork.RunForkSelectedContractBinding, bool, error)
 	RequireRunForkSelectedContractBinding(context.Context, string) (runfork.RunForkSelectedContractBinding, error)

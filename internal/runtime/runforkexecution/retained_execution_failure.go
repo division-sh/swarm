@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"runtime"
+
+	"github.com/division-sh/swarm/internal/runtime/diaglog"
 )
 
 type SelectedForkFailureDiagnostic struct {
@@ -14,6 +16,10 @@ type SelectedForkFailureDiagnostic struct {
 }
 
 func (d SelectedForkFailureDiagnostic) ReportingPCs() []uintptr { return d.pcs[:d.n] }
+
+func (d SelectedForkFailureDiagnostic) Summary() string {
+	return "Fork landing " + d.RunID + " failed."
+}
 
 func (d *SelectedForkFailureDiagnostic) capture(eventID, eventType string) {
 	if d != nil && d.n == 0 {
@@ -48,11 +54,12 @@ func (p *PreparedSelectedFork) retainExecutionFailure(container selectedContract
 func (p *PreparedSelectedFork) settleExecutionFailure() error {
 	p.failureMu.Lock()
 	var report *SelectedForkFailureDiagnostic
+	var sink func(SelectedForkFailureDiagnostic)
 	pending := p.pendingExecutionFailure
 	defer func() {
 		p.failureMu.Unlock()
 		if report != nil {
-			go reportSelectedForkFailure(pending.container.req.AgentRuntime.Options.FailureDiagnostic, *report)
+			go reportSelectedForkFailure(sink, *report)
 		}
 	}()
 	if pending == nil {
@@ -71,8 +78,10 @@ func (p *PreparedSelectedFork) settleExecutionFailure() error {
 			return errors.Join(errors.New("selected execution failure disposition remains unacknowledged"), err)
 		}
 		pending.container.diagnostics.add(err)
-		if unclassified {
+		report = &SelectedForkFailureDiagnostic{RunID: pending.container.req.ForkRunID}
+		if unclassified && pending.diagnostic != nil {
 			report = pending.diagnostic
+			sink = pending.container.req.AgentRuntime.Options.FailureDiagnostic
 		}
 	}
 	p.pendingExecutionFailure = nil
@@ -81,5 +90,9 @@ func (p *PreparedSelectedFork) settleExecutionFailure() error {
 
 func reportSelectedForkFailure(sink func(SelectedForkFailureDiagnostic), diagnostic SelectedForkFailureDiagnostic) {
 	defer func() { _ = recover() }()
+	if sink == nil {
+		diaglog.ProcessLog(diaglog.LevelError, "run_fork", diagnostic.Summary())
+		return
+	}
 	sink(diagnostic)
 }

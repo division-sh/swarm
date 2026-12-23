@@ -499,7 +499,7 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 	return out, err
 }
 
-func (c selectedContractForkLocalRuntimeContainer) finishLiveSelectedWork() (finalErr error) {
+func (c selectedContractForkLocalRuntimeContainer) finishLiveSelectedWork(transferred *bool) (finalErr error) {
 	contexts, prepared := c.attachment.liveHandoff, c.req.Prepared
 	if prepared == nil || contexts == nil {
 		return errors.New("activated selected work lacks its ordinary handoff owner")
@@ -535,10 +535,14 @@ func (c selectedContractForkLocalRuntimeContainer) finishLiveSelectedWork() (fin
 	}
 	ctx := effects.WithAuthority(startupownership.WithGenerationGrantEvidence(use.WorkContext(), evidence), c.authority)
 	ctx = correlation.WithRunID(ctx, c.req.ForkRunID)
-	if err := c.ports.fork.FinishActivatedSelectedFork(ctx, c.authority, grant, c.selectedLiveOwedCut(), c.req.LoadedSource.Source); err != nil {
-		return err
+	*transferred, err = c.ports.fork.FinishActivatedSelectedFork(ctx, c.authority, grant, c.selectedLiveOwedCut(), c.req.LoadedSource.Source)
+	if !*transferred {
+		if err != nil {
+			return err
+		}
+		return errors.New("live handoff was not acknowledged")
 	}
-	return target.ReconcileAcknowledgedLiveFork(use.WorkContext(), c.req.ForkRunID)
+	return errors.Join(err, target.ReconcileAcknowledgedLiveFork(use.WorkContext(), c.req.ForkRunID))
 }
 
 func activatedForkOperationObserved(record runfork.ForkOperationRecord, found bool, err error) bool {

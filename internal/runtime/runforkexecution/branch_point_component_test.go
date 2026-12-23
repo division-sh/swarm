@@ -123,9 +123,13 @@ func proveSelectedLiveHandoff(t *testing.T, backend string, pending bool) {
 		t.Fatalf("exact selected-to-live handoff failed: %+v err=%v", activation, err)
 	}
 	finish := func(prepared *PreparedSelectedFork, container selectedContractForkLocalRuntimeContainer) error {
-		return prepared.owner.ports.fork.FinishActivatedSelectedFork(
+		acknowledged, err := prepared.owner.ports.fork.FinishActivatedSelectedFork(
 			startupownership.WithGenerationGrantEvidence(effects.WithAuthority(prepared.operation.Context(), container.authority), evidence),
 			container.authority, ordinary, container.selectedLiveOwedCut(), prepared.loadedSource.Source)
+		if err == nil && !acknowledged {
+			t.Fatal("final selected handoff returned without acknowledgement or error")
+		}
+		return err
 	}
 	if pending {
 		inputs, err = attachment.container.commitSelectedInputs()

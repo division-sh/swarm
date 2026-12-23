@@ -44,7 +44,7 @@ func LogSelectedForkFailureDiagnostic(capture runforkexecution.SelectedForkFailu
 		fields = append(fields, "event_id", capture.EventID, "event_type", capture.EventType)
 	}
 	fields = append(fields, "error_diagnostics", renderInternalFailureDiagnosticsAt(capture.Cause, capture.ReportingPCs()))
-	diaglog.ProcessLog(diaglog.LevelError, "run_fork", "selected fork execution failed", fields...)
+	diaglog.ProcessLog(diaglog.LevelError, "run_fork", capture.Summary(), fields...)
 }
 
 func renderInternalFailureDiagnosticsAt(err error, pcs []uintptr) internalFailureDiagnostics {

@@ -18,15 +18,16 @@ type AccountHolder struct {
 }
 
 type AccountStatus struct {
-	Unclaimed *int64          `json:"account_unclaimed,omitempty"`
-	Provider  string          `json:"provider"`
-	Account   string          `json:"account"`
-	State     string          `json:"state"`
-	Reason    string          `json:"reason,omitempty"`
-	Cause     string          `json:"cause,omitempty"`
-	Linked    bool            `json:"linked"`
-	Health    string          `json:"health"`
-	Holders   []AccountHolder `json:"holders"`
+	Unclaimed          *int64          `json:"account_unclaimed,omitempty"`
+	Provider           string          `json:"provider"`
+	Account            string          `json:"account"`
+	State              string          `json:"state"`
+	Reason             string          `json:"reason,omitempty"`
+	Cause              string          `json:"cause,omitempty"`
+	Linked             bool            `json:"linked"`
+	Health             string          `json:"health"`
+	Holders            []AccountHolder `json:"holders"`
+	FailedLandingRunID string          `json:"failed_landing_run_id,omitempty"`
 }
 
 // DeploymentOperatorBinding observes the exact confirmed operator for one

@@ -53,7 +53,8 @@ func readSelectedOwedAnchors(ctx context.Context, read func(context.Context, fun
 // selectedOwedAnchorsTx reads positive fork-local anchors. The caller owns the
 // exact selected authority and supplies the admitted inputs and feed ordinals.
 func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, cut runfork.SelectedLiveOwedCut, postgres bool, load selectedTimerActivationRead, fenced bool) (map[string]bool, error) {
-	owed, err := readSelectedOwedEventAnchorsTx(ctx, tx, authority, cut, fenced)
+	decisionParents := make(map[string]bool)
+	owed, err := readSelectedOwedEventAnchorsTx(ctx, tx, authority, cut, fenced, decisionParents)
 	if err != nil {
 		return nil, err
 	}
@@ -77,12 +78,12 @@ func selectedOwedAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Au
 	for _, eventID := range timers {
 		owed[eventID] = true
 	}
-	proof := selectedActivityOwedProof{events: owed, authority: authority, predecessor: cut.PredecessorID, readOnly: !fenced}
+	proof := selectedActivityOwedProof{events: owed, decisionParents: decisionParents, authority: authority, predecessor: cut.PredecessorID, readOnly: !fenced}
 	_, err = selectedContractActivityLineage(ctx, tx, postgres, runID, cut.SourceEventIDs, cut.Source, &proof)
 	return owed, err
 }
 
-func readSelectedOwedEventAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, cut runfork.SelectedLiveOwedCut, requireInputs bool) (map[string]bool, error) {
+func readSelectedOwedEventAnchorsTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, cut runfork.SelectedLiveOwedCut, requireInputs bool, decisionParents map[string]bool) (map[string]bool, error) {
 	rows, err := tx.QueryContext(ctx, `
 		WITH executor AS (
 			SELECT execution_id, fork_run_id, source_run_id, binding_id, generation
@@ -129,11 +130,12 @@ func readSelectedOwedEventAnchorsTx(ctx context.Context, tx *sql.Tx, authority e
 		if kind == "receiver" && anchorID == "" {
 			return nil, runForkReplayResumeError("fork_deliveries_not_selected_contract_lineage", runfork.RunForkReplayResumeFactForkReplayState, "fork activation blocked: fork_deliveries_not_selected_contract_lineage")
 		}
-		// A pending route is unfinished even when the canonical receipt already exists.
-		if requireInputs && kind == "decision" {
-			return nil, errors.New("live handoff awaits canonical decision-route settlement")
+		// An ordinary pending route is not owed solely because it is a decision.
+		// It can still prove the ancestry of a committed selected child.
+		if kind == "decision" {
+			decisionParents[eventID] = true
 		}
-		if kind == "receiver" || kind == "decision" || (kind == "input" && slices.Contains(cut.SourceEventIDs, anchorID)) || (kind == "feed" && slices.Contains(cut.FeedIDs, anchorID)) {
+		if kind == "receiver" || (kind == "input" && slices.Contains(cut.SourceEventIDs, anchorID)) || (kind == "feed" && slices.Contains(cut.FeedIDs, anchorID)) {
 			owed[eventID] = true
 		}
 		if kind == "input" {

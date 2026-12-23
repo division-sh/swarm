@@ -14,16 +14,16 @@ import (
 
 // FinishActivatedSelectedFork transfers the selected executor only after its
 // initial owed work has settled. The immutable activation result is not changed.
-func (s *RunForkPostgresOwner) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) error {
+func (s *RunForkPostgresOwner) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) (bool, error) {
 	if s == nil || s.backend == nil || grant == nil {
-		return errors.New("final selected handoff requires its postgres owner and ordinary grant")
+		return false, errors.New("final selected handoff requires its postgres owner and ordinary grant")
 	}
 	if err := s.requireRunForkSelectedContractExecutionAccess(); err != nil {
-		return err
+		return false, err
 	}
 	evidence, err := grant.Evidence()
 	if err != nil {
-		return err
+		return false, err
 	}
 	result := mutationprotocol.RunPostgresWithOptions(ctx, s.backend, &sql.TxOptions{Isolation: sql.LevelReadCommitted},
 		mutationprotocol.Story, mutationprotocol.Ordinary, nil, s.candidates,
@@ -34,22 +34,22 @@ func (s *RunForkPostgresOwner) FinishActivatedSelectedFork(ctx context.Context, 
 					postgresDeliveryAdapter, s.RunLifecyclePostgresOwner, false)
 			})
 		})
-	return classifyRunForkNativeResult(result)
+	return result.Acknowledged(), classifyRunForkNativeResult(result)
 }
 
-func (s *RunForkSQLiteOwner) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) error {
+func (s *RunForkSQLiteOwner) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) (bool, error) {
 	if s == nil || s.backend == nil || grant == nil {
-		return errors.New("final selected handoff requires its sqlite owner and ordinary grant")
+		return false, errors.New("final selected handoff requires its sqlite owner and ordinary grant")
 	}
 	if err := s.requireCurrentSchema(); err != nil {
-		return err
+		return false, err
 	}
 	if err := s.requireRunForkSelectedContractExecutionAccess(); err != nil {
-		return err
+		return false, err
 	}
 	evidence, err := grant.Evidence()
 	if err != nil {
-		return err
+		return false, err
 	}
 	result := mutationprotocol.RunSQLite(ctx, s.backend, "finish activated selected fork", mutationprotocol.Story,
 		mutationprotocol.Ordinary, nil, s.candidates,
@@ -60,5 +60,5 @@ func (s *RunForkSQLiteOwner) FinishActivatedSelectedFork(ctx context.Context, au
 					sqliteDeliveryAdapter, s.RunLifecycleSQLiteOwner, true)
 			})
 		})
-	return classifyRunForkNativeResult(result)
+	return result.Acknowledged(), classifyRunForkNativeResult(result)
 }

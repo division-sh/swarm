@@ -923,13 +923,11 @@ func claimPipelineBatch(
 				return batch, err
 			}
 			candidate := candidates[i]
-			if !state.request.IncludesEvent(candidate.eventID) {
-				state.after = &candidate
-				batch.Examined++
-				continue
-			}
-			if err := state.request.Admit(candidate.executionMode); err != nil {
-				return batch, err
+			included := state.request.IncludesEvent(candidate.eventID)
+			if included {
+				if err := state.request.Admit(candidate.executionMode); err != nil {
+					return batch, err
+				}
 			}
 			// Continuation advances before a claim can be released or retained.
 			state.after = &candidate
@@ -940,6 +938,9 @@ func claimPipelineBatch(
 				state.examined[candidate.insertionSequence] = struct{}{}
 			}
 			batch.Examined++
+			if !included {
+				continue
+			}
 			parked, err := backend.parked(ctx, candidate.runID)
 			if err != nil {
 				return batch, err

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -48,15 +50,20 @@ type retainedExecutionOrderProbe struct {
 	eventID            string
 	firstPublication   bus.CommitSelectedForkEventRequest
 	ordinaryOpen       func(context.Context) error
+	transferCleanup    error
 }
 
-func (p *retainedExecutionOrderProbe) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) error {
+func (p *retainedExecutionOrderProbe) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) (bool, error) {
 	if p.ordinaryOpen != nil {
 		if err := p.ordinaryOpen(ctx); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return p.SelectedContractForkLifecycle.FinishActivatedSelectedFork(ctx, authority, grant, cut, source)
+	acknowledged, err := p.SelectedContractForkLifecycle.FinishActivatedSelectedFork(ctx, authority, grant, cut, source)
+	if acknowledged {
+		err = errors.Join(err, p.transferCleanup)
+	}
+	return acknowledged, err
 }
 
 func (p *retainedExecutionOrderProbe) awaitFailure(ctx context.Context) error {
@@ -210,7 +217,9 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			ordinary, contexts := liveForkRuntimeFixture(t, ctx, selected, owner, loaded, request.SourceRunID, executionposture.Live,
 				SelectedContractAgentRuntimeOptions{Credentials: credentials})
 			probe := &retainedExecutionOrderProbe{SelectedContractForkLifecycle: owner.ports.fork, SelectedContractReplayPersistence: owner.ports.replay,
-				started: make(chan struct{}), release: make(chan struct{})}
+				started: make(chan struct{}), release: make(chan struct{}), transferCleanup: errors.New("test cleanup error after committed transfer")}
+			settlement := &retainedFailureSettlementProbe{SelectedContractRuntimeExecutionLifecycle: owner.ports.runtimeExecution, selected: selected}
+			owner.ports.runtimeExecution = settlement
 			owner.ports.fork, owner.ports.replay = probe, probe
 			request.Owner, request.LiveRuntime, request.LiveContexts, request.LiveRuns = owner, ordinary, contexts, selected.(runlifecycle.LiveRunReader)
 			callerCtx, cancelCaller := context.WithCancel(ctx)
@@ -331,13 +340,16 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			deadline := time.After(5 * time.Second)
 			for {
 				storage, err = storetest.ReadSelectedExecutionStorage(ctx, selected, beforeACK.ForkRunID)
+				owner.ports.contexts.mu.Lock()
+				retained := len(owner.ports.contexts.entries)
+				owner.ports.contexts.mu.Unlock()
 				receipt := storetest.ObservePipelineReceipt(t, ctx, selected, eventID)
 				openReceipt := storetest.ObservePipelineReceipt(t, ctx, selected, openEvent.ID())
 				rows, rowsErr := storetest.ReadEventDeliveryDiagnosticRows(ctx, selected, freshID)
 				if rowsErr != nil || len(rows) != 1 || rows[0].SubscriberType != "node" || (rows[0].Status != "pending" && rows[0].Status != "in_progress" && rows[0].Status != "delivered") {
 					t.Fatalf("fresh child ingress changed its single delivery: rows=%+v err=%v", rows, rowsErr)
 				}
-				if err == nil && storage.State == "closed" && receipt.Count == 1 && receipt.Outcome == "success" && rows[0].Status == "delivered" &&
+				if err == nil && storage.State == "closed" && storage.RunStatus == "live" && retained == 0 && receipt.Count == 1 && receipt.Outcome == "success" && rows[0].Status == "delivered" &&
 					openReceipt.Count == 1 && openReceipt.Outcome == "success" && ordinaryChildDeliveriesSettled(t, ctx, delivery, pending) {
 					break
 				}
@@ -349,6 +361,12 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 					t.Fatalf("settled publication or fresh ingress did not transfer ownership: storage=%+v receipt=%+v rows=%+v err=%v", storage, receipt, rows, err)
 				case <-time.After(10 * time.Millisecond):
 				}
+			}
+			settlement.mu.Lock()
+			attempts := settlement.calls
+			settlement.mu.Unlock()
+			if attempts != 0 {
+				t.Fatalf("acknowledged transfer cleanup error invoked selected failure %d times", attempts)
 			}
 			if nativeCut != nil {
 				counts, err := storetest.ReadSelectedReplyReturnPublicationCounts(ctx, selected, selectedRequest)
@@ -442,6 +460,18 @@ func TestReviewerSelectedAsyncFailureDisposesResources(t *testing.T) {
 	}
 }
 
+type retainedFailureLog chan string
+
+func (l retainedFailureLog) Write(p []byte) (int, error) {
+	if _, line, ok := strings.Cut(string(p), "component=run_fork message="); ok {
+		select {
+		case l <- strings.TrimSuffix(line, "\n"):
+		default:
+		}
+	}
+	return len(p), nil
+}
+
 func proveRetainedAcknowledgment(t *testing.T, fault string) {
 	t.Helper()
 	for _, backend := range []string{"sqlite", "postgres"} {
@@ -458,6 +488,12 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 				started: make(chan struct{}), release: make(chan struct{}),
 			}
 			quiet := fault == "classified" || fault == "nonverbose"
+			plain := make(retainedFailureLog, 2)
+			if quiet {
+				previous := log.Writer()
+				log.SetOutput(io.MultiWriter(previous, plain))
+				t.Cleanup(func() { log.SetOutput(previous) })
+			}
 			if fault == "classified" {
 				probe.publicationError = runtimefailures.New(runtimefailures.ClassDependencyUnavailable,
 					"dependency_unavailable", "test", "selected_publication", nil)
@@ -615,6 +651,9 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 					owner.ports.contexts.mu.Unlock()
 					if retained != nil {
 						if quiet {
+							if len(plain) != 0 {
+								t.Fatal("non-acknowledged failure emitted its summary")
+							}
 							retained.failureMu.Lock()
 							pending := retained.pendingExecutionFailure
 							retained.failureMu.Unlock()
@@ -638,6 +677,16 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 			}
 			wait, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
+			if quiet {
+				select {
+				case line := <-plain:
+					if line != "Fork landing "+result.Materialization.ForkRunID+" failed." || len(plain) != 0 || len(reports) != 0 {
+						t.Fatalf("expected just one plain failure summary, got %q; remaining lines=%d detail=%d", line, len(plain), len(reports))
+					}
+				case <-wait.Done():
+					t.Fatal("acknowledged failure did not emit its summary")
+				}
+			}
 			for {
 				storage, err = storetest.ReadSelectedExecutionStorage(wait, selected, result.Materialization.ForkRunID)
 				if err != nil {

@@ -546,6 +546,7 @@ func (c selectedContractForkLocalRuntimeContainer) serveRetained(done chan<- err
 		c.failureDiagnostic = &SelectedForkFailureDiagnostic{}
 	}
 	var err error
+	var transferred bool
 	defer func() {
 		if panicked := recover(); panicked != nil {
 			err = errors.Join(err, fmt.Errorf("selected execution panicked: %v", panicked))
@@ -554,7 +555,10 @@ func (c selectedContractForkLocalRuntimeContainer) serveRetained(done chan<- err
 		if cause != nil && !errors.Is(cause, worklifetime.ErrRetired) {
 			err = errors.Join(err, cause)
 		}
-		if errors.Is(cause, worklifetime.ErrRetired) {
+		if transferred {
+			// The ordinary owner now owns the run, including reconciliation failures.
+			c.diagnostics.add(err)
+		} else if errors.Is(cause, worklifetime.ErrRetired) {
 			err = nil
 			if selectedStopOwnsDisposition(c.attachment.ctx) {
 				c.req.Prepared.retainExecutionFailure(c, context.Canceled)
@@ -575,7 +579,7 @@ func (c selectedContractForkLocalRuntimeContainer) serveRetained(done chan<- err
 		close(stopHeartbeat)
 		err = errors.Join(err, <-heartbeatDone)
 	}()
-	err = c.serveCommittedAttachment()
+	err = c.serveCommittedAttachment(&transferred)
 }
 
 func (c selectedContractForkLocalRuntimeContainer) retireServedPreparation() {
@@ -630,7 +634,7 @@ func (c selectedContractForkLocalRuntimeContainer) heartbeatRetained(stop <-chan
 	}
 }
 
-func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment() (finalErr error) {
+func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment(transferred *bool) (finalErr error) {
 	req, attachment := c.req, c.attachment
 	runCtx, agentRuntime := attachment.ctx, attachment.runtime
 	if _, err := c.ports.busDurable.RunLifecycle.RequireActiveRunSource(runCtx, req.ForkRunID); err != nil {
@@ -741,7 +745,7 @@ func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment() (f
 	if err := c.recoverSelectedPipeline(runCtx); err != nil {
 		return err
 	}
-	return c.finishLiveSelectedWork()
+	return c.finishLiveSelectedWork(transferred)
 }
 
 func (c selectedContractForkLocalRuntimeContainer) selectedBarrierReconciler() (func(context.Context) error, error) {

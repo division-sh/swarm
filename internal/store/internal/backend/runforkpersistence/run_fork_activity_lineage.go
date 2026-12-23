@@ -18,10 +18,11 @@ import (
 )
 
 type selectedActivityOwedProof struct {
-	events      map[string]bool
-	authority   effects.Authority
-	predecessor string
-	readOnly    bool
+	events          map[string]bool
+	decisionParents map[string]bool
+	authority       effects.Authority
+	predecessor     string
+	readOnly        bool
 }
 
 func (p *selectedActivityOwedProof) ownsDelivery(a runtimedelivery.ExecutionAuthority) bool {
@@ -106,7 +107,7 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 		if event.Type() != "platform.activity_requested" {
 			continue
 		}
-		if owed != nil && !owed.events[id] && !owed.events[event.ParentEventID()] {
+		if owed != nil && !owed.events[id] && !owed.events[event.ParentEventID()] && !owed.decisionParents[event.ParentEventID()] {
 			continue
 		}
 		var lineage pipeline.ActivityRequestLineage

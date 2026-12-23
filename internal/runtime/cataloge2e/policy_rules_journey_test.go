@@ -148,11 +148,11 @@ type rulesOwedDescendantCut struct {
 	cut      chan error
 }
 
-func (p *rulesOwedDescendantCut) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) error {
+func (p *rulesOwedDescendantCut) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) (bool, error) {
 	observation := p.observe(ctx, authority, cut)
-	err := p.SelectedContractForkLifecycle.FinishActivatedSelectedFork(ctx, authority, grant, cut, source)
+	acknowledged, err := p.SelectedContractForkLifecycle.FinishActivatedSelectedFork(ctx, authority, grant, cut, source)
 	p.cut <- errors.Join(observation, err)
-	return err
+	return acknowledged, err
 }
 
 func (p *rulesOwedDescendantCut) observe(ctx context.Context, authority effects.Authority, cut runfork.SelectedLiveOwedCut) error {
