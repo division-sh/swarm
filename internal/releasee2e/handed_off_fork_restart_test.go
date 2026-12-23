@@ -15,9 +15,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
+
+type handedOffRestartEvent struct {
+	RunID      string `json:"run_id"`
+	Deliveries []struct {
+		DeliveryID string     `json:"delivery_id"`
+		Status     string     `json:"status"`
+		StartedAt  *time.Time `json:"started_at"`
+		RetryCount int        `json:"retry_count"`
+		Terminal   bool       `json:"terminal"`
+	} `json:"deliveries"`
+}
 
 type handedOffRestartCut struct {
 	name, source               string
@@ -95,7 +105,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		case <-ctx.Done():
 			t.Fatal("model call did not enter before the kill")
 		}
-		var event operatorread.OperatorEventFull
+		var event handedOffRestartEvent
 		if err := p.rpc.call(ctx, "event.get", map[string]any{"event_id": heldEvent}, &event); err != nil ||
 			event.RunID != child || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "in_progress" ||
 			event.Deliveries[0].DeliveryID == "" || event.Deliveries[0].RetryCount != 0 {
@@ -262,7 +272,7 @@ func sendHandedOffRestartMessage(t *testing.T, ctx context.Context, p *releaseSe
 
 func requireRestartMessageParked(t *testing.T, ctx context.Context, p *releaseServeProcess, runID, eventID string) string {
 	t.Helper()
-	var event operatorread.OperatorEventFull
+	var event handedOffRestartEvent
 	if err := p.rpc.call(ctx, "event.get", map[string]any{"event_id": eventID}, &event); err != nil || event.RunID != runID || len(event.Deliveries) != 1 ||
 		event.Deliveries[0].Status != "pending" || event.Deliveries[0].StartedAt != nil || event.Deliveries[0].DeliveryID == "" {
 		t.Fatalf("queued message did not stay unstarted in the exact fork: %+v err=%v", event, err)
@@ -272,10 +282,10 @@ func requireRestartMessageParked(t *testing.T, ctx context.Context, p *releaseSe
 
 func requireHandedOffRestartAnswer(t *testing.T, ctx context.Context, p *releaseServeProcess, runID, eventID, deliveryID string) {
 	t.Helper()
-	var last operatorread.OperatorEventFull
+	var last handedOffRestartEvent
 	answers := 0
 	if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
-		var event operatorread.OperatorEventFull
+		var event handedOffRestartEvent
 		if err := p.rpc.call(ctx, "event.get", map[string]any{"event_id": eventID}, &event); err != nil {
 			return false, err
 		}
@@ -306,7 +316,7 @@ func requireHandedOffRestartAnswer(t *testing.T, ctx context.Context, p *release
 func requireRestartAgentAnswer(t *testing.T, ctx context.Context, p *releaseServeProcess, model *llmapi.Server, runID, eventID, deliveryID, marker string, wantCalls int) {
 	t.Helper()
 	if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
-		var event operatorread.OperatorEventFull
+		var event handedOffRestartEvent
 		if err := p.rpc.call(ctx, "event.get", map[string]any{"event_id": eventID}, &event); err != nil {
 			return false, err
 		}
