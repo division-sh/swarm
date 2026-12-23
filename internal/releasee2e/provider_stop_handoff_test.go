@@ -812,13 +812,24 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
-				proveOrdinaryHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut)
+				proveHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut, false)
 			})
 		}
 	}
 }
 
-func proveOrdinaryHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary func() string, backend, cut string) {
+func TestApprovedHTTPActivityStartupRecoveryBothStores(t *testing.T) {
+	binary := buildReleaseBinary(t, goldenReleaseRoot(t))
+	for _, backend := range []string{"sqlite", "postgres"} {
+		for _, cut := range []string{"kill", "shutdown", "unpublished_result", "foreign_decision"} {
+			t.Run(backend+"/"+cut, func(t *testing.T) {
+				proveHTTPActivityStartupRecovery(t, binary, nil, backend, cut, true)
+			})
+		}
+	}
+}
+
+func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary func() string, backend, cut string, approved bool) {
 	t.Helper()
 	var nativeCutBinary string
 	if cut == "recovery_kill" {
@@ -837,11 +848,15 @@ func proveOrdinaryHTTPActivityStartupRecovery(t *testing.T, binary string, cutBi
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	entered, release := make(chan struct{}), make(chan struct{})
+	wantCalls := int32(1)
+	if cut == "foreign_decision" {
+		wantCalls = 2
+	}
+	entered, release := make(chan struct{}, wantCalls), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	var calls atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) != 1 {
+		if calls.Add(1) > wantCalls {
 			t.Error("startup recovery repeated the external request")
 			http.Error(w, "unexpected retry", http.StatusBadRequest)
 			return
@@ -852,7 +867,7 @@ func proveOrdinaryHTTPActivityStartupRecovery(t *testing.T, binary string, cutBi
 			http.Error(w, "wrong request", http.StatusBadRequest)
 			return
 		}
-		close(entered)
+		entered <- struct{}{}
 		select {
 		case <-release:
 			w.Header().Set("Content-Type", "application/json")
@@ -863,14 +878,15 @@ func proveOrdinaryHTTPActivityStartupRecovery(t *testing.T, binary string, cutBi
 	defer func() { unblock(); provider.Close() }()
 
 	source := filepath.Join(root, "activity")
-	copyReleaseTree(t, canonicalrouting.CopyPublicationActivity(t, "root", provider.URL, false), source)
+	copyReleaseTree(t, canonicalrouting.CopyPublicationActivity(t, "root", provider.URL, approved), source)
 	nodes := filepath.Join(source, "nodes.yaml")
 	events := filepath.Join(source, "events.yaml")
 	original, err := os.ReadFile(nodes)
-	if err != nil || !strings.HasSuffix(string(original), "  send.failed:\n    guard: payload.activity_id == 'send'\n") {
-		t.Fatalf("ordinary failure-handler fixture changed: %v", err)
+	const failureHandler = "  send.failed:\n    guard: payload.activity_id == 'send'\n"
+	if err != nil || strings.Count(string(original), failureHandler) != 1 {
+		t.Fatalf("failure-handler fixture changed: %v", err)
 	}
-	writeReleaseFile(t, nodes, string(original)+"    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n")
+	writeReleaseFile(t, nodes, strings.Replace(string(original), failureHandler, failureHandler+"    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", 1))
 	declarations, err := os.ReadFile(events)
 	if err != nil {
 		t.Fatal(err)
@@ -958,17 +974,61 @@ event_name: {literal: raw}
 			t.Fatalf("run.%s: %v", action, err)
 		}
 	}
-	seed := publish(p, run, "activity.requested", "activity-seed", map[string]string{"case_id": "alpha", "message": "exact-provider-input"})
-	select {
-	case <-entered:
-	case <-ctx.Done():
-		t.Fatal("the actual provider did not enter")
+	var approvedCardID string
+	startCall := func(key string) string {
+		t.Helper()
+		parent := publish(p, run, "activity.requested", "activity-"+key, map[string]string{"case_id": key, "message": "exact-provider-input"})
+		var cardID string
+		if approved {
+			card := waitForFullLifecycleCard(t, p.rpc, run, "approve_send")
+			cardID = card.CardID
+			done := make(chan error, 1)
+			go func() {
+				done <- p.rpc.call(ctx, "mailbox.decide", map[string]any{
+					"card_id": card.CardID, "verdict": "approve", "fields": map[string]any{},
+					"observed_content_hash": card.CardContentHash, "idempotency_key": "approve-" + key,
+				}, new(map[string]any))
+			}()
+			t.Cleanup(func() { <-done })
+		}
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("the actual provider did not enter")
+		}
+		if approved {
+			for _, event := range eventsOf(p, run, "mailbox.card_decided") {
+				if event.Payload["card_id"] == cardID {
+					if key == "alpha" {
+						approvedCardID = cardID
+					}
+					return event.EventID
+				}
+			}
+			t.Fatal("held request has no exact stored decision")
+		}
+		return parent
 	}
+	parent := startCall("alpha")
 	requests := eventsOf(p, run, "platform.activity_requested")
-	if len(requests) != 1 || requests[0].SourceEventID != seed || requests[0].Payload["bundle_hash"] != nil || requests[0].Payload["workflow_version"] != nil {
-		t.Fatalf("writer did not save its ordinary unpinned request: %+v", requests)
+	if len(requests) != 1 || requests[0].SourceEventID != parent {
+		t.Fatalf("writer did not save the exact request parent: %+v", requests)
 	}
 	request := requests[0]
+	if approved {
+		if version, ok := request.Payload["workflow_version"].(string); request.Payload["bundle_hash"] != hash || !ok || version == "" {
+			t.Fatalf("approved request lost its two original pins: %+v", request)
+		}
+	} else if request.Payload["bundle_hash"] != nil || request.Payload["workflow_version"] != nil {
+		t.Fatalf("ordinary request unexpectedly gained source pins: %+v", request)
+	}
+	var foreignParent string
+	if cut == "foreign_decision" {
+		foreignParent = startCall("beta")
+		if foreignParent == parent || len(eventsOf(p, run, "platform.activity_requested")) != 2 {
+			t.Fatal("foreign decision must have released its own different activity")
+		}
+	}
 	inspection, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
 	if err != nil {
 		t.Fatal(err)
@@ -980,7 +1040,7 @@ event_name: {literal: raw}
 	}()
 	readAttempt := bindActivityRecoverySnapshot(inspection, request.EventID, storetest.ReadServedActivityAttempt)
 	started, found, err := readAttempt(ctx)
-	if err != nil || !found || started.Status != "started" || started.ExecutionBinding.IsZero() || started.ResultEventID != "" || calls.Load() != 1 {
+	if err != nil || !found || started.Status != "started" || started.ExecutionBinding.IsZero() || started.ResultEventID != "" || calls.Load() != wantCalls {
 		t.Fatalf("original journal not at its open cut: %+v found=%t err=%v", started, found, err)
 	}
 	prior := started
@@ -989,6 +1049,8 @@ event_name: {literal: raw}
 	case "paused_shutdown":
 		control(p, "pause")
 		waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
+		stopHeldActivityProcess(t, p)
+	case "shutdown":
 		stopHeldActivityProcess(t, p)
 	case "unpublished_result":
 		resultName = "send.succeeded"
@@ -1013,12 +1075,27 @@ event_name: {literal: raw}
 		}
 	}
 	afterShutdown, found, err := readAttempt(ctx)
-	if err != nil || !found || !reflect.DeepEqual(prior, afterShutdown) || calls.Load() != 1 {
+	if err != nil || !found || !reflect.DeepEqual(prior, afterShutdown) || calls.Load() != wantCalls {
 		t.Fatalf("shutdown changed the intended recovery cut: %+v found=%t err=%v", afterShutdown, found, err)
 	}
 	t.Logf("original writer cut: request=%s case=%s status=%s calls=%d", request.EventID, cut, prior.Status, calls.Load())
 	unblock()
 
+	if cut == "foreign_decision" {
+		if err := storetest.ReplaceServedActivityFixtureDecision(ctx, backend, location, run, request.EventID, parent, foreignParent); err != nil {
+			t.Fatalf("replace one fixture parent: %v", err)
+		}
+		failed := startReleaseServe(t, options)
+		err := failed.waitReady(ctx)
+		if err == nil || !strings.Contains(err.Error(), "activity recovery request differs from canonical construction") || calls.Load() != wantCalls {
+			t.Fatalf("a different approval did not refuse startup without another call: %v calls=%d", err, calls.Load())
+		}
+		unchanged, found, err := readAttempt(ctx)
+		if err != nil || !found || !reflect.DeepEqual(unchanged, started) {
+			t.Fatalf("foreign approval altered the original attempt: %+v %v", unchanged, err)
+		}
+		return
+	}
 	if cut == "recovery_kill" {
 		cutOptions := options
 		cutOptions.InternalMockLifecycleBinary = nativeCutBinary
@@ -1089,8 +1166,20 @@ event_name: {literal: raw}
 		retained, found, err := readAttempt(ctx)
 		if len(result) != 1 || err != nil || !found || retained.CompletedAt == nil || retained.ResultEventID != result[0].EventID ||
 			!retained.CompletedAt.Equal(result[0].CreatedAt) || !reflect.DeepEqual(retained.ResultPayload, result[0].Payload) ||
-			retained.ExecutionBinding != started.ExecutionBinding || retained.StartedAt != started.StartedAt || calls.Load() != 1 {
+			retained.ExecutionBinding != started.ExecutionBinding || retained.StartedAt != started.StartedAt || calls.Load() != wantCalls {
 			t.Fatalf("restart %d did not publish the exact journal result: %+v journal=%+v found=%t err=%v calls=%d", restart, result, retained, found, err, calls.Load())
+		}
+		if approved {
+			if decisions := eventsOf(p, run, "mailbox.card_decided"); result[0].SourceEventID != parent || len(decisions) != 1 || decisions[0].EventID != parent {
+				t.Fatalf("recovered result did not retain its single approved decision: %+v", result[0])
+			}
+			assertFullLifecycleCardDecided(t, p.rpc, approvedCardID)
+			var pending struct {
+				Items []fullLifecycleCardProjection `json:"items"`
+			}
+			if err := p.rpc.call(ctx, "mailbox.list", map[string]any{"run_id": run, "status": "pending", "limit": 25}, &pending); err != nil || len(pending.Items) != 0 {
+				t.Fatalf("recovery asked for another decision: %+v %v", pending, err)
+			}
 		}
 		if prior.Status != "started" {
 			if !reflect.DeepEqual(retained, prior) {

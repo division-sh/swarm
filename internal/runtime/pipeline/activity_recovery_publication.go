@@ -16,6 +16,7 @@ type RecoveredHTTPActivity struct {
 	ActivityAttemptRecord
 	Request    events.Event
 	BundleHash string
+	Approval   *ActivityRecoveryApproval
 }
 
 // PublishRecoveredHTTPActivity consumes acknowledged recovery through the
@@ -33,7 +34,7 @@ func (pc *PipelineCoordinator) PublishRecoveredHTTPActivity(ctx context.Context,
 	if recovered.Status == ActivityAttemptStatusStarted {
 		return errors.New("activity recovery publication requires an acknowledged terminal result")
 	}
-	if _, err := DisplacedHTTPActivityResult(recovered.Request, recovered.ActivityAttemptRecord, recovered.BundleHash); err != nil {
+	if _, err := recovered.PrepareResult(); err != nil {
 		return err
 	}
 	stored, found, err := pc.workflowStore.LoadActivityAttempt(ctx, recovered.RequestEventID)
@@ -57,7 +58,11 @@ func (pc *PipelineCoordinator) PublishRecoveredHTTPActivity(ctx context.Context,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return (pipelineActivityDispatcher{coordinator: pc}).publishExistingActivityAttempt(ctx, intent, stored)
+	dispatcher := pipelineActivityDispatcher{coordinator: pc}
+	if recovered.Approval != nil {
+		dispatcher.publicationParentEventID = recovered.Approval.request.ParentEventID()
+	}
+	return dispatcher.publishExistingActivityAttempt(ctx, intent, stored)
 }
 
 func requireRecoveredHTTPActivityReadback(stored, expected ActivityAttemptRecord) error {
