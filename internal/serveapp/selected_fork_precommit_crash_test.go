@@ -38,7 +38,7 @@ func TestSelectedForkPrecommitCrashChoosesNewCutBothStores(t *testing.T) {
 				config, store = writeChannelOnboardingPostgresRuntimeConfig(t, dsn), "postgres"
 			}
 			env := []string{"SWARM_TEST_FORK_CRASH_CONFIG=" + config, "SWARM_TEST_FORK_CRASH_SOURCE=" + source,
-				"SWARM_TEST_FORK_CRASH_STORE=" + store, "TMPDIR=" + t.TempDir()}
+				"SWARM_TEST_FORK_CRASH_STORE=" + store, "TMPDIR=" + ownedMockLifecycleRoot(t)}
 			first := startServedCrashProcess(t, "TestSelectedForkPrecommitServeProcessHelper", append(env[:len(env):len(env)], "SWARM_TEST_FORK_CRASH_BEFORE_COMMIT=1"))
 			endpoint := first.endpoint(t) + "/v1/rpc"
 			publish := func(endpoint, runID, key string) servedEventPublishRPCResult {
@@ -99,6 +99,7 @@ func TestSelectedForkPrecommitCrashChoosesNewCutBothStores(t *testing.T) {
 			if repeat.ForkRunID != retry.ForkRunID || repeat.ForkPointKind != retry.ForkPointKind || repeat.ForkRevision != retry.ForkRevision {
 				t.Fatalf("postcommit repeat changed the cut: retry=%+v repeat=%+v", retry, repeat)
 			}
+			t.Logf("no child at precommit revision %d; same-key retry chose revision %d; postcommit repeat kept it", before, retry.ForkRevision)
 		})
 	}
 }
