@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -216,7 +217,7 @@ func TestDeploymentConstructionNativeCommitBothStores(t *testing.T) {
 				if err != nil || firstSource.VersionID == imported.Candidate.VersionID {
 					t.Fatalf("new rows did not retain their own version: %+v err=%v", firstSource, err)
 				}
-				served, err := selected.(runlifecycle.FlowRunOwner).ReconcileFlowRun(f.ctx,
+				served, err := selected.(runlifecycle.FlowRunOwner).ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, f.ctx, "nested"),
 					runlifecycle.LiveRunScope{FlowPath: "nested"}, mustStoreTestSourceArtifactFact(catalog.BundleHash))
 				if err != nil || !served.Created {
 					t.Fatalf("reconcile served run at publication head: %+v err=%v", served, err)

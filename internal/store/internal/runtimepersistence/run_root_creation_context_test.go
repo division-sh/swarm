@@ -3,6 +3,7 @@ package runtimepersistence
 import (
 	"context"
 	"errors"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"strings"
 	"testing"
 
@@ -137,11 +138,28 @@ func TestS1RunCreationChecksSuppliedRootContextBothStores(t *testing.T) {
 					}
 				})
 			}
-			reconciled, err := live.ReconcileFlowRun(correct, runlifecycle.LiveRunScope{FlowPath: "."}, request.Source)
+			scope := runlifecycle.LiveRunScope{FlowPath: "."}
+			unpriced, err := runlifecycle.NewSourcePriceFact(sourceB.Admission().Reference(), map[string][]runlifecycle.MissingModelPrice{
+				".": {{Provider: "anthropic", Model: "unlisted", Cap: "budget.system_monthly_cap", Flow: "."}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			denied := runlifecycle.WithSourcePrices(correct, unpriced)
+			if result, err := live.ReconcileFlowRun(denied, scope, request.Source); err == nil || result.RunID != "" {
+				t.Fatalf("unpriced standing creation accepted: %+v, %v", result, err)
+			}
+			if _, found, err := selected.(runlifecycle.LandingRunReader).LoadLandingRun(correct, scope); found || err != nil {
+				t.Fatalf("refusal left a standing landing: found=%t err=%v", found, err)
+			}
+			reconciled, err := live.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, correct, "."), scope, request.Source)
 			if err != nil || !reconciled.Created {
 				t.Fatalf("genuine caller root could not reconcile its live run: %+v, %v", reconciled, err)
 			}
 			requireRunRoot(t, correct, selected, reconciled.RunID, sourceB)
+			if retained, err := live.ReconcileFlowRun(denied, scope, request.Source); err != nil || retained.Created || retained.RunID != reconciled.RunID {
+				t.Fatalf("unpriced decision was applied to an existing landing: %+v, %v", retained, err)
+			}
 			incomingArtifact, err := sourceartifact.AdmitMembers(map[string][]byte{
 				"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\n"),
 				"nodes.yaml":    []byte("incoming: {type: procedure}\n"),

@@ -102,6 +102,13 @@ func (s *processLifecycleSupervisor) acquireLiveTargetRuntimeLocked(ctx context.
 	if err != nil {
 		return nil, err
 	}
+	landings := request.Stores.deps.EventBusDurable.LandingRuns
+	if landings == nil {
+		return nil, errors.New("live target price admission requires its native landing-run reader")
+	}
+	if err := candidate.checkLandingPrices(ctx, landings); err != nil {
+		return nil, err
+	}
 	grant, err := s.replaceLiveSourceSet(ctx, manager, current, plan, bundleHash, request.RuntimeInstanceID)
 	if err != nil {
 		return nil, err

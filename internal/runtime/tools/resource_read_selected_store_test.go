@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -145,7 +146,7 @@ func TestResourceReadSelectedStore(t *testing.T) {
 				}
 				liveContext := runtimecorrelation.WithRootAdmission(runtimecorrelation.WithSourceArtifactFact(ctx, fact), rooted.Admission())
 				liveContext = runtimeauthoractivity.WithScope(liveContext, runtimeauthoractivity.BundleScope(authorActivityTestRuntimeInstanceID, fact.BundleHash()))
-				live, err := selected.(runlifecycle.FlowRunOwner).ReconcileFlowRun(liveContext, runlifecycle.LiveRunScope{FlowPath: "support"}, fact)
+				live, err := selected.(runlifecycle.FlowRunOwner).ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, liveContext, "support"), runlifecycle.LiveRunScope{FlowPath: "support"}, fact)
 				if err != nil || !live.Created {
 					t.Fatalf("create served live run with current head: %+v err=%v", live, err)
 				}

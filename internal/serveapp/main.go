@@ -2332,6 +2332,7 @@ func reconcileServeFlowRuns(ctx context.Context, owner runtimerunlifecycle.FlowR
 		}
 		sourceCtx := runtimecorrelation.WithSourceArtifactFact(ctx, contextDef.sourceArtifactFact)
 		sourceCtx = runtimecorrelation.WithRootAdmission(sourceCtx, rooted.Admission())
+		sourceCtx = runtimerunlifecycle.WithSourcePrices(sourceCtx, contextDef.runtime.SourcePrices())
 		for _, scope := range scopes {
 			if _, err := owner.ReconcileFlowRun(sourceCtx, scope, contextDef.sourceArtifactFact); err != nil {
 				return err

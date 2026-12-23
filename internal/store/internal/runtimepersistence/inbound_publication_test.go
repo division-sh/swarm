@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -240,7 +241,7 @@ func runInboundPublicationOperationProof(t *testing.T, db *sql.DB, sqlite bool, 
 	if _, err := store.(selectedSourceArtifactStore).EnsureRootedSource(ctx, rooted); err != nil {
 		t.Fatal(err)
 	}
-	standing, err := workflowStore.ReconcileFlowRun(ctx, candidate, source)
+	standing, err := workflowStore.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, ctx, candidate.FlowPath), candidate, source)
 	if err != nil {
 		t.Fatalf("ReconcileFlowRun: %v", err)
 	}
