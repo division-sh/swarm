@@ -523,6 +523,10 @@ func (c *Config) prepareTypedExtensions() error {
 		c.extensionsErr = errors.New("sharding extension is unsupported: no runtime path consumes it")
 		return c.extensionsErr
 	}
+	if err := ext.Budget.validateModelPrices(); err != nil {
+		c.extensionsErr = err
+		return err
+	}
 	ext.ApplyDefaults()
 	c.typedExtensions = ext
 	c.extensionsReady = true

@@ -28,17 +28,14 @@ func projectConversationTokenCost(turn operatorread.OperatorPublicConversationTu
 		(model.CacheCreationInputTokens != nil && *model.CacheCreationInputTokens != 0) {
 		return nil
 	}
-	var inputRate, outputRate float64
-	switch model.Model {
-	case "claude-haiku-4-5-20251001":
-		inputRate, outputRate = 1, 5
-	case "claude-sonnet-4-6":
-		inputRate, outputRate = 3, 15
-	default:
+	price, known := selection.PublishedTokenPrice(selection.Profile{
+		ID: request.BackendProfile, Provider: request.Provider, Transport: request.Transport,
+	}, model.Model)
+	if !known {
 		return nil
 	}
 	return &operatorread.OperatorTokenCostEstimate{
-		USD:         (float64(tokens.Input)*inputRate + float64(tokens.Output)*outputRate) / 1_000_000,
+		USD:         price.USD(tokens.Input, tokens.Output),
 		RateVersion: conversationTokenRateVersion,
 	}
 }

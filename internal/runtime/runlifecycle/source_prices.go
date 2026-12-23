@@ -1,0 +1,78 @@
+package runlifecycle
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/sourceartifact"
+)
+
+var ErrSourcePriceFactMissing = errors.New("run creation requires the price fact of its selected source")
+
+// MissingModelPrice is a safe operator diagnostic, not tariff or attempt evidence.
+type MissingModelPrice struct {
+	Provider string
+	Model    string
+	Cap      string
+}
+
+// SourcePriceFact belongs to one source/config occurrence. A present entry with
+// no gaps explicitly allows that flow; an absent entry never stands for no cap.
+type SourcePriceFact struct {
+	root sourceartifact.RootAdmissionReference
+	gaps map[string][]MissingModelPrice
+}
+
+func NewSourcePriceFact(root sourceartifact.RootAdmissionReference, gaps map[string][]MissingModelPrice) (*SourcePriceFact, error) {
+	if err := root.Validate(); err != nil {
+		return nil, err
+	}
+	fact := &SourcePriceFact{root: root, gaps: make(map[string][]MissingModelPrice, len(gaps))}
+	for flow, prices := range gaps {
+		if err := (LiveRunScope{FlowPath: flow}).Validate(); err != nil {
+			return nil, err
+		}
+		fact.gaps[flow] = slices.Clone(prices)
+	}
+	return fact, nil
+}
+
+func (f *SourcePriceFact) Check(root sourceartifact.RootAdmissionReference, flow string) error {
+	if f == nil || f.root != root {
+		return ErrSourcePriceFactMissing
+	}
+	gaps, known := f.gaps[flow]
+	if !known {
+		return ErrSourcePriceFactMissing
+	}
+	if len(gaps) == 0 {
+		return nil
+	}
+	gap := gaps[0]
+	return runtimefailures.New(runtimefailures.ClassBudgetExhausted, "run_model_price_missing", "run-lifecycle", "create_run", map[string]any{
+		"model":   gap.Model,
+		"cap":     gap.Cap,
+		"setting": fmt.Sprintf("budget.model_prices.%s.%s", gap.Provider, gap.Model),
+	})
+}
+
+// RunPriceDecision is process-local carriage for a single would-create run.
+// Native replay and existing-run results take precedence over reading it.
+type RunPriceDecision struct {
+	fact *SourcePriceFact
+	run  string
+	flow string
+}
+
+func (f *SourcePriceFact) ForRun(run, flow string) RunPriceDecision {
+	return RunPriceDecision{fact: f, run: run, flow: flow}
+}
+
+func (d RunPriceDecision) Check(run string, root sourceartifact.RootAdmissionReference, flow string) error {
+	if d.run != run || (flow != "" && d.flow != flow) {
+		return ErrSourcePriceFactMissing
+	}
+	return d.fact.Check(root, d.flow)
+}
