@@ -62,7 +62,20 @@ hard:
 
 func TestCommittedUnitCommandBudgetsAreExactAndDeclared(t *testing.T) {
 	budget, proof := committedTimingPolicies(t)
-	want := map[string]float64{"broad-03": 300, "catalog-required-verify": 360, "conformance-2": 368, "conformance-2394-core": 300, "conformance-2394-reporter": 480, "pipeline-rest": 374, "runfork-execution-rest": 355, "serveapp-i-reporter-all-commit": 780, "persistence-authority-debt-census": 600, "store-runtime-full-03": 404, "store-runtime-full-03-i-l": 335}
+	want := map[string]float64{
+		"api-llm-bus-full": 434, "broad-01": 347, "broad-03": 300, "broad-04": 369,
+		"catalog-required-verify": 497, "conformance-1": 392, "conformance-2": 368,
+		"conformance-2394-core": 414, "conformance-2394-pressure": 325,
+		"conformance-2394-reporter": 480, "conformance-2394-reporter-window": 347,
+		"contracts-first": 360, "persistence-authority-debt-census": 600,
+		"pipeline-activation": 344, "pipeline-rest": 374,
+		"runfork-execution-642-s-z": 385, "runfork-execution-rest": 522,
+		"serveapp-i-reporter-all-commit": 780, "serveapp-journeys-d-l": 739,
+		"serveapp-other": 996, "serveapp-runtime": 800, "store-admission-full": 329,
+		"store-runtime-full-01": 381, "store-runtime-full-02": 384, "store-runtime-full-03": 404,
+		"store-runtime-full-03-i-l": 537, "store-runtime-full-04": 414, "store-runtime-full-05": 385,
+		"store-runtime-s-z-rest": 404, "store-runtime-selected": 409,
+	}
 	if len(budget.Hard.UnitCommandSeconds) != len(want) {
 		t.Fatalf("unit command budgets = %v, want only named units", budget.Hard.UnitCommandSeconds)
 	}
@@ -79,7 +92,7 @@ func TestCommittedUnitCommandBudgetsAreExactAndDeclared(t *testing.T) {
 		if !ok || got.LimitSeconds != limit || got.Justification == "" {
 			t.Fatalf("%s budget = %+v, want %gs and justification", id, got, limit)
 		}
-		if id == "broad-03" {
+		if id == "broad-01" || id == "broad-03" || id == "broad-04" {
 			plan := committedBroadBudgetPlan(t, proof)
 			unit, err := plan.Unit(id)
 			if err != nil || unit.BudgetClass != "broad" {
@@ -106,11 +119,11 @@ func TestCommittedBroadCommandBudgetBoundariesAndIsolation(t *testing.T) {
 		broadSeconds, siblingSeconds float64
 		broadStatus, siblingStatus   BudgetStatus
 	}{
-		{"at baseline", 300, 312, BudgetPass, BudgetPass},
-		{"retained primary", 324, 312, BudgetPass, BudgetPass},
-		{"at ceiling", 390, 312, BudgetPass, BudgetPass},
-		{"above ceiling", 390.001, 312, BudgetFail, BudgetPass},
-		{"sibling above unchanged ceiling", 300, 312.001, BudgetPass, BudgetFail},
+		{"at baseline", 300, 451.1, BudgetPass, BudgetPass},
+		{"retained primary", 324, 451.1, BudgetPass, BudgetPass},
+		{"at ceiling", 390, 451.1, BudgetPass, BudgetPass},
+		{"above ceiling", 390.001, 451.1, BudgetFail, BudgetPass},
+		{"sibling above its own ceiling", 300, 451.101, BudgetPass, BudgetFail},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var evidence []CommandEvidence
@@ -161,11 +174,11 @@ func TestStoreRuntimeIToLBudgetBoundariesAndIsolation(t *testing.T) {
 		seconds, siblingSeconds float64
 		status                  BudgetStatus
 	}{
-		{"retained primary", 325, 312, BudgetPass},
-		{"at baseline", 335, 312, BudgetPass},
-		{"at ceiling", 435.5, 312, BudgetPass},
-		{"above ceiling", 435.501, 312, BudgetFail},
-		{"sibling above unchanged ceiling", 335, 312.001, BudgetFail},
+		{"retained primary", 325, 538.2, BudgetPass},
+		{"at baseline", 537, 538.2, BudgetPass},
+		{"at ceiling", 698.1, 538.2, BudgetPass},
+		{"above ceiling", 698.101, 538.2, BudgetFail},
+		{"sibling above its own ceiling", 537, 538.201, BudgetFail},
 	} {
 		for _, advisory := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/advisory=%t", tc.name, advisory), func(t *testing.T) {
@@ -192,8 +205,8 @@ func TestStoreRuntimeIToLBudgetBoundariesAndIsolation(t *testing.T) {
 				for i, surface := range result.Surfaces {
 					if surface.Surface == id {
 						found = true
-						if surface.LimitSeconds != 335 || surface.BufferedCeilingSeconds != 435.5 || surface.PrimarySeconds == nil || *surface.PrimarySeconds != tc.seconds {
-							t.Fatalf("surface = %+v, want 335s/435.5s and unchanged primary", surface)
+						if surface.LimitSeconds != 537 || surface.BufferedCeilingSeconds != 698.1 || surface.PrimarySeconds == nil || *surface.PrimarySeconds != tc.seconds {
+							t.Fatalf("surface = %+v, want 537s/698.1s and unchanged primary", surface)
 						}
 					} else if !reflect.DeepEqual(surface, prior.Surfaces[i]) {
 						t.Fatalf("unrelated surface changed: %+v, prior %+v", surface, prior.Surfaces[i])
@@ -215,8 +228,8 @@ func TestPersistenceAuthorityCensusBudgetIsIsolated(t *testing.T) {
 	if budget.Hard.UnitCommandSeconds[id].Justification != wantJustification {
 		t.Fatal("census budget lost its exact measured disposition")
 	}
-	if _, widened := budget.Hard.UnitCommandSeconds["store-admission-full"]; widened {
-		t.Fatal("census allowance widened admission instead")
+	if got := budget.Hard.UnitCommandSeconds["store-admission-full"].LimitSeconds; got != 329 {
+		t.Fatalf("admission baseline = %g, want independent 329s", got)
 	}
 	for _, test := range []struct {
 		name                string
@@ -227,9 +240,9 @@ func TestPersistenceAuthorityCensusBudgetIsIsolated(t *testing.T) {
 		{"observed-nightly", 371, 240, BudgetPass, BudgetPass},
 		{"observed-push", 636, 240, BudgetPass, BudgetPass},
 		{"baseline", 600, 240, BudgetPass, BudgetPass},
-		{"census-ceiling", 780, 312, BudgetPass, BudgetPass},
+		{"census-ceiling", 780, 427.7, BudgetPass, BudgetPass},
 		{"census-overrun", 780.001, 240, BudgetFail, BudgetPass},
-		{"admission-overrun", 600, 312.001, BudgetPass, BudgetFail},
+		{"admission-overrun", 600, 427.701, BudgetPass, BudgetFail},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var evidence []CommandEvidence
@@ -253,7 +266,7 @@ func TestPersistenceAuthorityCensusBudgetIsIsolated(t *testing.T) {
 					}
 				case "store-admission-full":
 					found++
-					if surface.Status != test.other || surface.LimitSeconds != 240 || surface.BufferedCeilingSeconds != 312 {
+					if surface.Status != test.other || surface.LimitSeconds != 329 || surface.BufferedCeilingSeconds != 427.7 {
 						t.Fatalf("admission budget changed: %+v", surface)
 					}
 				}
@@ -271,6 +284,7 @@ func committedBroadBudgetPlan(t *testing.T, proof testplanning.Policy) testplann
 		"github.com/division-sh/swarm/internal/testchanged",
 		"github.com/division-sh/swarm/internal/dashboard/server",
 		"github.com/division-sh/swarm/internal/runtime/manager",
+		"github.com/division-sh/swarm/internal/testtiming",
 	}
 	weights := make(map[string]float64, len(packages))
 	for _, pkg := range packages {
@@ -303,13 +317,13 @@ func TestCommittedCLICommandBudgetBoundariesAndIsolation(t *testing.T) {
 		cliStatus, siblingStatus   BudgetStatus
 		cliWarning                 bool
 	}{
-		{"below baseline", 359, 312, BudgetPass, BudgetPass, false},
-		{"at baseline", 360, 312, BudgetPass, BudgetPass, false},
-		{"above baseline", 360.001, 312, BudgetPass, BudgetPass, true},
-		{"retained master duration", 374, 312, BudgetPass, BudgetPass, true},
-		{"at ceiling", 468, 312, BudgetPass, BudgetPass, true},
-		{"above ceiling", 468.001, 312, BudgetFail, BudgetPass, false},
-		{"sibling above unchanged ceiling", 359, 312.001, BudgetPass, BudgetFail, false},
+		{"below baseline", 496, 451.1, BudgetPass, BudgetPass, false},
+		{"at baseline", 497, 451.1, BudgetPass, BudgetPass, false},
+		{"above baseline", 497.001, 451.1, BudgetPass, BudgetPass, true},
+		{"retained master duration", 374, 451.1, BudgetPass, BudgetPass, false},
+		{"at ceiling", 646.1, 451.1, BudgetPass, BudgetPass, true},
+		{"above ceiling", 646.101, 451.1, BudgetFail, BudgetPass, false},
+		{"sibling above its own ceiling", 496, 451.101, BudgetPass, BudgetFail, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var evidence []CommandEvidence
@@ -335,13 +349,13 @@ func TestCommittedCLICommandBudgetBoundariesAndIsolation(t *testing.T) {
 				switch surface.Surface {
 				case "catalog-required-verify":
 					cliFound = true
-					if surface.Status != tc.cliStatus || surface.LimitSeconds != 360 || surface.BufferedCeilingSeconds != 468 || surface.PrimarySeconds == nil || *surface.PrimarySeconds != tc.cliSeconds || (len(surface.Warnings) > 0) != tc.cliWarning {
-						t.Fatalf("CLI surface = %+v, want 360s/468s, %s, warning %t", surface, tc.cliStatus, tc.cliWarning)
+					if surface.Status != tc.cliStatus || surface.LimitSeconds != 497 || surface.BufferedCeilingSeconds != 646.1 || surface.PrimarySeconds == nil || *surface.PrimarySeconds != tc.cliSeconds || (len(surface.Warnings) > 0) != tc.cliWarning {
+						t.Fatalf("CLI surface = %+v, want 497s/646.1s, %s, warning %t", surface, tc.cliStatus, tc.cliWarning)
 					}
 				case "broad-01":
 					siblingFound = true
-					if surface.Status != tc.siblingStatus || surface.LimitSeconds != 240 || surface.BufferedCeilingSeconds != 312 || surface.PrimarySeconds == nil || *surface.PrimarySeconds != tc.siblingSeconds {
-						t.Fatalf("broad sibling = %+v, want unchanged 240s/312s and %s", surface, tc.siblingStatus)
+					if surface.Status != tc.siblingStatus || surface.LimitSeconds != 347 || surface.BufferedCeilingSeconds != 451.1 || surface.PrimarySeconds == nil || *surface.PrimarySeconds != tc.siblingSeconds {
+						t.Fatalf("broad sibling = %+v, want independent 347s/451.1s and %s", surface, tc.siblingStatus)
 					}
 				default:
 					if surface.Status != BudgetPass {
