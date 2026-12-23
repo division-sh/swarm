@@ -92,7 +92,7 @@ func TestDeploymentConstructionNativeCommitBothStores(t *testing.T) {
 					t.Fatal(err)
 				}
 				deny, err := runlifecycle.NewSourcePriceFact(rootRef, map[string][]runlifecycle.MissingModelPrice{
-					".": {{Provider: "openai", Model: "unpriced", Cap: "budget.system_monthly_cap"}},
+					".": {{Provider: "openai", Model: "unpriced", Cap: "budget.system_monthly_cap", Flow: "."}},
 				})
 				if err != nil {
 					t.Fatal(err)
