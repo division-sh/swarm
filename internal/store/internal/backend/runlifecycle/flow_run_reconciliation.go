@@ -79,6 +79,9 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 		}
 		return out, nil
 	}
+	if err := runtimerunlifecycle.SourcePricesFromContext(ctx).Check(root.Reference(), scope.FlowPath); err != nil {
+		return runtimerunlifecycle.FlowRunReconciliation{}, err
+	}
 	request := runtimerunlifecycle.CreateRequest{RunID: uuid.NewString(), Origin: runtimerunlifecycle.DeploymentRunOrigin(), Source: source, RootAdmission: root, StartedAt: time.Now().UTC(), LiveScope: scope}
 	out.CommittedMutation, err = mutation.Create(ctx, request)
 	if err != nil {

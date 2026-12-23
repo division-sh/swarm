@@ -88,7 +88,8 @@ func (pc *PipelineCoordinator) prepareLiveTargets(ctx context.Context, req LiveT
 		if !ok {
 			return nil, nil, fmt.Errorf("live target requires its admitted source")
 		}
-		reconciled, err := pc.ReconcileFlowRun(ctx, runlifecycle.LiveRunScope{FlowPath: target.FlowPath}, source)
+		priceCtx := runlifecycle.WithSourcePrices(ctx, pc.sourcePrices)
+		reconciled, err := pc.ReconcileFlowRun(priceCtx, runlifecycle.LiveRunScope{FlowPath: target.FlowPath}, source)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"os"
 	"path/filepath"
 	"sync"
@@ -447,7 +448,7 @@ func (f *activeInputFixture) activate(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := sourceartifactfixture.FactFor(f.rooted.Artifact())
-	f.standing, err = f.selected.ReconcileFlowRun(ctx, runlifecycle.LiveRunScope{FlowPath: "."}, source)
+	f.standing, err = f.selected.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, ctx, "."), runlifecycle.LiveRunScope{FlowPath: "."}, source)
 	if err != nil {
 		t.Fatal(err)
 	}

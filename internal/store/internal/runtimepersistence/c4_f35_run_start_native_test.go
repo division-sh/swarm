@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1159,6 +1160,7 @@ func TestC4F35StandingStartNativeCommitAccountingBothStores(t *testing.T) {
 				workflow := newWorkflowTestCoordinator(t, db, pipeline.NewWorkflowPersistence(selected.(workflowTestSelectedStore)), selected.(workflowTestSelectedStore))
 				flowPath := "c4-standing/" + backend
 				candidate := runlifecycle.LiveRunScope{FlowPath: flowPath}
+				ctx = runlifecyclefixture.WithUncappedSource(t, ctx, flowPath)
 				fault := errors.New("C4 standing physical commit boundary")
 				var commits atomic.Int32
 				connector.arm(func(tx driver.Tx) error {

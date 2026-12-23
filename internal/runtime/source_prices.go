@@ -16,9 +16,16 @@ import (
 	"github.com/division-sh/swarm/internal/sourceartifact"
 )
 
+func (rt *Runtime) SourcePrices() *runlifecycle.SourcePriceFact {
+	return rt.sourcePrices
+}
+
 // CompileSourcePrices projects the resolved model set before a run or an
 // instance exists. Compaction uses that same concrete model.
 func CompileSourcePrices(cfg *config.Config, source semanticview.Source, root sourceartifact.RootAdmission, posture executionposture.Posture) (*runlifecycle.SourcePriceFact, error) {
+	if source == nil {
+		return nil, fmt.Errorf("source price compilation requires its semantic source")
+	}
 	budget := cfg.Budget()
 	var caps []string
 	if budget.SystemMonthlyCap > 0 {

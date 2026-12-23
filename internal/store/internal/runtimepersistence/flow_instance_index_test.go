@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"reflect"
 	"testing"
 	"time"
@@ -343,7 +344,7 @@ func TestR7DirectoryScopedInventoryIgnoresAmbientRunBothStores(t *testing.T) {
 			f, first := newR7KeylessIndexProof(t, backend)
 			source := semanticview.Wrap(f.bundle)
 			fact, _ := correlation.SourceArtifactFactFromContext(f.ctx)
-			standing, err := f.workflows.ReconcileFlowRun(f.ctx, runlifecycle.LiveRunScope{FlowPath: "."}, fact)
+			standing, err := f.workflows.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, f.ctx, "."), runlifecycle.LiveRunScope{FlowPath: "."}, fact)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -412,7 +413,7 @@ func TestR7DirectoryUnconstructedStandingRunHasNoObservationBothStores(t *testin
 			}, nil)
 			source := semanticview.Wrap(f.bundle)
 			fact, _ := correlation.SourceArtifactFactFromContext(f.ctx)
-			standing, err := f.workflows.ReconcileFlowRun(f.ctx, runlifecycle.LiveRunScope{FlowPath: "."}, fact)
+			standing, err := f.workflows.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, f.ctx, "."), runlifecycle.LiveRunScope{FlowPath: "."}, fact)
 			if err != nil {
 				t.Fatal(err)
 			}

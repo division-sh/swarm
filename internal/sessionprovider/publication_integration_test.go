@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -176,7 +177,7 @@ func newSessionPublicationFixture(t *testing.T, backend string) *sessionPublicat
 	if err := f.bus.SetDeliveryContinuationOwner(bustest.NewDeliveryContinuationOwner(false)); err != nil {
 		t.Fatal(err)
 	}
-	f.standing, err = f.selected.ReconcileFlowRun(f.ctx, runtimerunlifecycle.LiveRunScope{FlowPath: "."}, source)
+	f.standing, err = f.selected.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, f.ctx, "."), runtimerunlifecycle.LiveRunScope{FlowPath: "."}, source)
 	if err != nil {
 		t.Fatal(err)
 	}
