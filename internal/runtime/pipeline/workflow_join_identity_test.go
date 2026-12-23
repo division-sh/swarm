@@ -559,7 +559,21 @@ func VerifyNativeRootAndFlowWorkflowJoinStageExitCancelsExactScheduleOnBothStore
 			t.Run(storeCase.name+"/"+name, func(t *testing.T) {
 				h := newNativeExactWorkflowJoinHarness(t, storeCase.name, flowID, "awaiting", []any{"a", "b"}, nil, open)
 				schedule := h.armInitial()
-				h.transition("dispatching", "manual.abort")
+				exit := nativeWorkflowJoinEventForTest(h.ctx, flowID, h.path, h.entityID, "manual.abort", []byte(`{}`), time.Now().UTC().Truncate(time.Microsecond).Add(-time.Second))
+				wakeup, err := schedule.Wakeup()
+				if err != nil {
+					t.Fatal(err)
+				}
+				schedules := h.fixture.Store.(genericschedule.Store)
+				prepared, err := schedules.PrepareGenericScheduleOccurrence(h.ctx, wakeup)
+				occurrence := prepared.Result.Occurrence
+				if err != nil || !prepared.Acknowledged || prepared.Result.Outcome != genericschedule.PrepareReady || !exit.CreatedAt().Before(occurrence.AdmittedAt) {
+					t.Fatalf("admit join occurrence after stage-exit event: %+v, %v", prepared, err)
+				}
+				dispatchNativeWorkflowJoinEventForTest(t, h.fixture, h.pc, h.ctx, exit, "dispatcher")
+				if state := h.instance(); state.CurrentState != "dispatching" || !state.EnteredStageAt.Equal(exit.CreatedAt()) {
+					t.Fatalf("stage exit moved stage or accepted event time: %s at %s", state.CurrentState, state.EnteredStageAt)
+				}
 				activation := h.activation()
 				if activation.Status != joinruntime.StatusClosed || activation.CloseReason != joinruntime.CloseReasonStageExit ||
 					!activation.TimerCancelled || activation.FlowPath() != pipelineDeclarationFlowPath(flowID) {
@@ -568,6 +582,13 @@ func VerifyNativeRootAndFlowWorkflowJoinStageExitCancelsExactScheduleOnBothStore
 				_, cancellations := h.mutations.schedules()
 				if len(cancellations) != 1 || cancellations[0].Command.ScheduleKey != schedule.Command.ScheduleKey {
 					t.Fatalf("stage-exit cancellations = %#v, want %q", cancellations, schedule.Command.ScheduleKey)
+				}
+				stale, err := schedules.PrepareGenericScheduleOccurrence(h.ctx, wakeup)
+				retained := stale.Result.Activation
+				if err != nil || !stale.Acknowledged || stale.Result.Outcome != genericschedule.PrepareStaleCancelled ||
+					retained.ID != schedule.ID || retained.CurrentEventID != occurrence.EventID || !retained.CurrentEventAdmittedAt.Equal(occurrence.AdmittedAt) ||
+					!retained.CancelledAt.Equal(occurrence.AdmittedAt) || !reflect.DeepEqual(retained.Canonical(), cancellations[0].Canonical()) || h.fixture.EventIDCount(h.ctx, occurrence.EventID) != 0 {
+					t.Fatalf("replayed cancelled join occurrence: %+v, %v", stale, err)
 				}
 
 				beforeLate := h.instance()
