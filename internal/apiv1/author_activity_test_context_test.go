@@ -382,6 +382,7 @@ func newScopedAPITestEventBusWithDataCatalog(t *testing.T, eventStore runtimebus
 			return nil, fmt.Errorf("API durable event-store fixture %T lacks exact durable roles", eventStore)
 		}
 		opts.Durable = runtimebus.DurableDependencies{
+			ScenarioSetup:            opts.Durable.ScenarioSetup,
 			Instances:                durable,
 			ConstructionPublications: durable,
 			ReplyContext:             durable,

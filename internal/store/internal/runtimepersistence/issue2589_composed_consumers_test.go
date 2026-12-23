@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runstate"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"github.com/division-sh/swarm/tests/support/testutil/sourceartifactfixture"
 	"github.com/google/uuid"
 )
@@ -31,6 +32,7 @@ func TestIssue2589ComposedConsumersPreserveResultsBothStores(t *testing.T) {
 				ctx = originalStoreFixtureContext(t, ctx, selected)
 				fact := sourceartifactfixture.RequireArtifact(t, ctx, selected.(sourceartifactfixture.Writer), rooted.Artifact())
 				ctx := correlation.WithRootAdmission(correlation.WithSourceArtifactFact(ctx, fact), rooted.Admission())
+				ctx = runlifecyclefixture.WithUncappedSource(t, ctx, ".")
 				runID := uuid.NewString()
 				request := pipeline.ScenarioSetupRequest{RunID: runID, CreatedAt: at}
 				for _, alias := range []string{"one", "two"} {

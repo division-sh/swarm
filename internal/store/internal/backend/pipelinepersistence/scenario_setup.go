@@ -24,7 +24,7 @@ import (
 )
 
 func (s *PipelinePostgresOwner) SetupScenarioEntities(ctx context.Context, req runtimepipeline.ScenarioSetupRequest) (runtimepipeline.ScenarioSetupResult, error) {
-	return s.CommitScenarioSetup(ctx, runtimebus.ScenarioSetupCommand{Setup: req})
+	return s.CommitScenarioSetup(ctx, runtimebus.ScenarioSetupCommand{Setup: req, RunPrice: runtimerunlifecycle.SourcePricesFromContext(ctx).ForRun(req.RunID, ".")})
 }
 
 func (s *PipelinePostgresOwner) CommitScenarioSetup(ctx context.Context, command runtimebus.ScenarioSetupCommand) (runtimepipeline.ScenarioSetupResult, error) {
@@ -60,6 +60,11 @@ func (s *PipelinePostgresOwner) CommitScenarioSetup(ctx context.Context, command
 			})
 			if err != nil {
 				return err
+			}
+			if disposition == runtimerunlifecycle.MutationApplied && !command.Mock {
+				if err := command.RunPrice.Check(req.RunID, root.Reference(), "."); err != nil {
+					return err
+				}
 			}
 			if req.ScenarioExecutionProfile != nil {
 				if err := storescenarioexecution.EnsurePostgres(txctx, tx, req.RunID, *req.ScenarioExecutionProfile, req.CreatedAt); err != nil {
@@ -139,7 +144,7 @@ func (s *PipelinePostgresOwner) CommitScenarioSetup(ctx context.Context, command
 }
 
 func (s *PipelineSQLiteOwner) SetupScenarioEntities(ctx context.Context, req runtimepipeline.ScenarioSetupRequest) (runtimepipeline.ScenarioSetupResult, error) {
-	return s.CommitScenarioSetup(ctx, runtimebus.ScenarioSetupCommand{Setup: req})
+	return s.CommitScenarioSetup(ctx, runtimebus.ScenarioSetupCommand{Setup: req, RunPrice: runtimerunlifecycle.SourcePricesFromContext(ctx).ForRun(req.RunID, ".")})
 }
 
 func (s *PipelineSQLiteOwner) CommitScenarioSetup(ctx context.Context, command runtimebus.ScenarioSetupCommand) (runtimepipeline.ScenarioSetupResult, error) {
@@ -175,6 +180,11 @@ func (s *PipelineSQLiteOwner) CommitScenarioSetup(ctx context.Context, command r
 			})
 			if err != nil {
 				return err
+			}
+			if disposition == runtimerunlifecycle.MutationApplied && !command.Mock {
+				if err := command.RunPrice.Check(req.RunID, root.Reference(), "."); err != nil {
+					return err
+				}
 			}
 			if req.ScenarioExecutionProfile != nil {
 				if err := storescenarioexecution.EnsureSQLite(txctx, tx, req.RunID, *req.ScenarioExecutionProfile, req.CreatedAt); err != nil {

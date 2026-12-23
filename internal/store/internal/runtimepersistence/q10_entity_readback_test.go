@@ -20,6 +20,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/entityruntime"
 	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/tools"
 	"github.com/google/uuid"
@@ -53,6 +54,7 @@ func TestQ10OperatorAndAgentLifecycleReadbackBothStores(t *testing.T) {
 			command := runtimebus.ScenarioSetupCommand{Setup: pipeline.ScenarioSetupRequest{RunID: runID, CreatedAt: at, Entities: []pipeline.ScenarioSetupEntityRequest{
 				seed, {Alias: "import", EntityID: importID, FlowInstance: "nostage/import", EntityType: "state", Fields: map[string]any{"marker": "import", "current_state": "business-import", "score": int64(12)}},
 			}}, Activations: []runtimebus.FlowInstanceActivationCommand{{Plan: plan}}}
+			command.RunPrice = runlifecycle.SourcePricesFromContext(ctx).ForRun(runID, ".")
 			result, err := f.store.(runtimebus.ScenarioSetupCommitOwner).CommitScenarioSetup(ctx, command)
 			if err != nil || !result.Acknowledged {
 				t.Fatalf("native setup: %+v %v", result, err)
