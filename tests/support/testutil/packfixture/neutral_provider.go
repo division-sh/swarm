@@ -4,7 +4,7 @@ package packfixture
 // installed provider or an execution permission.
 func NeutralProviderMembers() map[string][]byte {
 	return map[string][]byte{
-		"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw, text_message], call_provider_actions: [send_message]}, cannot: [bypass journal]}\n"),
+		"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\n"),
 		"trigger.yaml": []byte(`transport: session
 delivery_id: {json_path: $.message, required: true}
 event_type: {literal: message, required: true}

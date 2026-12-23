@@ -68,7 +68,7 @@ func sessionDiscoveryCapturedProvider(t *testing.T, flow string, operatorAccount
 	if len(operatorAccount) == 1 {
 		members[filepath.ToSlash(filepath.Join(flow, "policy.yaml"))] = []byte("operator_account: '" + operatorAccount[0] + "'\n")
 	}
-	for name, body := range packfixture.WhatsAppSessionProviderMembers(t, entry.Manifest.SourceBytes(), []string{"raw", "message"}) {
+	for name, body := range packfixture.WhatsAppSessionProviderMembers(entry.Manifest.SourceBytes()) {
 		members[filepath.ToSlash(filepath.Join(flow, "whatsapp", name))] = body
 	}
 	artifact, err := sourceartifact.AdmitMembers(members)
@@ -157,5 +157,5 @@ normalized_events:
           properties:
             reference: {type: string, minLength: 1, maxLength: 32}
             address: {type: string, minLength: 5, maxLength: 32}
-`), []string{"raw", "message"})
+`))
 }

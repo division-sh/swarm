@@ -9,9 +9,6 @@ func TestS1ManifestDirectoryOwnsName(t *testing.T) {
 	for _, kind := range []DirectoryKind{DirectoryFlow, DirectoryProvider} {
 		t.Run(kind.String(), func(t *testing.T) {
 			body := "version: 1.2.3\nplatform_version: '*'\n"
-			if kind == DirectoryProvider {
-				body += s1ManifestCapabilities
-			}
 			manifest, err := ParseManifestAt([]byte(body), "manifest.yaml", kind)
 			if err != nil || manifest.Kind() != kind {
 				t.Fatalf("directory-only manifest refused: %+v, %v", manifest, err)

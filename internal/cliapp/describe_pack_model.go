@@ -48,6 +48,8 @@ type PackReceiveDescription struct {
 	RequiresSecret bool                                 `json:"requires_secret"`
 	Secrets        []string                             `json:"secrets"`
 	Events         []PackEventDescription               `json:"events"`
+	Capabilities   []packs.Capability                   `json:"capabilities"`
+	Guarantees     []packs.Guarantee                    `json:"guarantees"`
 }
 
 type PackEventDescription struct {
@@ -216,6 +218,7 @@ func packReceiveDescription(entry providertriggers.CatalogEntry, catalog *provid
 		if subject.Provider != entry.Manifest.Provider() {
 			continue
 		}
+		out.Capabilities, out.Guarantees = subject.Capabilities, subject.Guarantees
 		for _, event := range subject.TriggerEvents {
 			row := PackEventDescription{TriggerEventDescriptor: event}
 			sort.Slice(row.Fields, func(i, j int) bool { return row.Fields[i].Name < row.Fields[j].Name })

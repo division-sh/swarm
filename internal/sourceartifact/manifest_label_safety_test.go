@@ -38,7 +38,7 @@ func Test2376ManifestOversizeEvidencePrecedesSemanticParsing(t *testing.T) {
 	}{
 		{"invalid_version", fmt.Sprintf("version: %q\nplatform_version: '*'\n", oversize), "version", false},
 		{"invalid_range", fmt.Sprintf("version: 1.2.3\nplatform_version: %q\n", oversize), "platform_version", false},
-		{"alias", fmt.Sprintf("capabilities: &large %q\nplatform_version: *large\nversion: 1.2.3\n", oversize), "platform_version", true},
+		{"alias", fmt.Sprintf("platform_version: &large %q\nversion: *large\n", oversize), "version", true},
 		{"merge", fmt.Sprintf("<<: {version: %q, platform_version: '*'}\n", oversize), "version", false},
 	} {
 		for _, label := range []string{"manifest.yaml", "child/manifest.yaml"} {

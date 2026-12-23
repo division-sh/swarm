@@ -10838,10 +10838,10 @@ tool_model:
       inventory only. Structural verify and describe validate admitted source/pack facts, not operational subjects or
       credential readiness. Default verify with deployment context retains its separate scoped admission observations.
       Body-specific owners derive capability and
-      guarantee facts from accepted manifests, compiled inbound admission plans, or ToolSchemaEntry values;
+      guarantee facts from accepted bodies, compiled inbound admission plans, or ToolSchemaEntry values;
       credential owners derive connector requirement state. The common owner normalizes subject identity, applicability,
-      status, requirements, enforcement evidence, ordering, and text/JSON projections. Pack envelope capabilities and
-      requires remain import-time derive-and-compare integrity assertions and MUST NOT be read as runtime surface truth.
+      status, requirements, enforcement evidence, ordering, and text/JSON projections. Authored provider manifests
+      do not declare capabilities; channel BODY capabilities keep their own checks.
     subject:
       required_fields:
       - id
@@ -11092,13 +11092,9 @@ tool_model:
         The connector body wraps/carries real `ToolSchemaEntry` values. The body MUST NOT define a second connector DSL,
         second validator, second execution model, or provider-specific Go adapter path.
       verification_rule: >
-        The envelope hash is over the exact connector.yaml bytes. The loader parses the envelope with strict known fields,
-        verifies the exact byte hash, parses connector.yaml through the normal tool schema owner, validates the
-        provider_connector profile, derives connector capabilities/requires mechanically from every tool declaration in
-        deterministic tool-id order, and rejects any declared capability or requirement drift. Connector envelopes declare
-        action capability truth as `capabilities.can.call_provider_actions`, a non-empty list of the exact packed tool ids;
-        the former scalar `capabilities.can.call_provider_action` form is retired and MUST fail closed under strict
-        envelope parsing rather than being accepted as a compatibility alias. Remote marketplace fetch/version policy remains
+        The connector BODY hash is over the exact connector.yaml bytes. The loader parses connector.yaml through the
+        normal tool schema owner, validates the provider_connector profile, and derives connector actions and requirements
+        mechanically from every tool declaration in deterministic tool-id order. Remote marketplace fetch/version policy remains
         a later gated surface; accepted non-base connector packs are explicit project-owned imports rather than external
         runtime directories.
       capability_surface: >
@@ -13352,10 +13348,6 @@ tool_model:
           digest is invalid. Effective-inventory construction MUST require the complete receipt tuple to equal the baseline
           derived from the binary's exact embedded artifact for that id; syntactic digest validity or agreement with edited
           project bytes cannot establish embedded provenance. No legacy reconstruction or fallback is permitted.
-        capabilities: >
-          Required declared capability surface. The loader derives canonical capabilities mechanically from the accepted
-          body manifest and requires the declared block to equal the derived block in canonical form. Drift, extra
-          capabilities, missing capabilities, or narrative/manual capability truth fail import.
         requires: >
           Required typed dependency declaration surface for resources such as `webhook_signing.<provider>`, static connector
           secrets, and managed connector credentials. Declared requirements describe binding needs and readback state; they
@@ -13385,8 +13377,7 @@ tool_model:
       - read body manifest bytes selected by pack type, such as trigger.yaml or connector.yaml
       - verify manifest_hash against exact body manifest bytes
       - parse and validate the body manifest through the matching body-specific owner
-      - derive body capabilities and requires mechanically from the manifest
-      - compare declared capabilities/requires to derived values
+      - derive capabilities and requirements mechanically from the admitted bodies
       - >
         anchor project inventory reads to the retained transaction-root directory handle; traverse listed directories without
         following links and open every manifest, envelope, and body no-follow/non-blocking, validating and reading each regular
@@ -13406,12 +13397,12 @@ tool_model:
         Development override replaces the complete embedded base before project precedence and never overlays or falls back.
         The exact selected base digest, project bytes, and resulting effective digest are immutable bundle identity facts.
         Project readback marks an entry modified when its current exact envelope digest or current body digest differs from
-        the immutable import baseline tuple. This includes version, platform compatibility, tests, capabilities, requires,
+        the immutable import baseline tuple. This includes version, platform compatibility, tests, requires,
         implements, provenance, formatting, and any other admitted envelope-byte edit; body equality alone cannot hide an
         envelope edit.
       capability_surface: >
-        Readback consumes `tool_model.provider_capability_surface`. Trigger facts derive from the accepted body manifest,
-        while envelope capabilities/requires remain integrity assertions only. Trigger pack subjects render AVAILABLE with
+        Readback consumes `tool_model.provider_capability_surface`. Trigger facts derive from the accepted trigger BODY.
+        Trigger pack subjects render AVAILABLE with
         target-scoped unevaluated signing requirements; global BOUND/UNBOUND and READY/NOT_READY claims are forbidden until
         #1944 supplies a selected-target owner. Connector facts and readiness remain kind-specific inputs to the common
         model and consume canonical credential descriptor owners.
@@ -13426,8 +13417,9 @@ tool_model:
         this envelope path. There is no built-in-control exemption, ambient connector registry, package-global default,
         nil-catalog reconstruction, per-kind path loader, or partial development inventory. Generators consume explicit
         source profiles only at build time, produce checked-in bodies named by the explicit inventory manifest, and provide
-        no runtime discovery or membership authority. Envelope `manifest_hash`, `capabilities`, and `requires` remain
-        deterministic summaries verified against exact body bytes.
+        no runtime discovery or membership authority. `swarm describe pack` reports facts from the admitted bodies and
+        their enforcement owners; `swarm packs show` prints exact files. Channel BODY capabilities remain declarations
+        of `channel.yaml`, not provider manifest fields.
       non_goals:
       - pack signing, remote distribution, ownership transfer, or marketplace trust economics
       - executing pack-declared tests
@@ -13462,7 +13454,7 @@ tool_model:
         uncertain send. Capability readback derives the same exclusive transport: receive_https_route or
         receive_session_events, never both. Neither receive key is authored in a provider manifest: its presence is a
         verify teaching error naming transport: in trigger.yaml, without a compatibility alias. The BODY is the sole
-        transport selector; session BODY admission forbids manifest verify_secret even on inactive empty presence.
+        transport selector and owner of secret and signature policy.
         Webhook routes are /webhooks/{alias}/{provider}, derived from the holding flow's path (the root folder for a
         root holder) and exact provider directory; session targets are likewise the exact provider directory.
         The accepted trigger descriptor retains that transport, and the channel compiler requires exact equality with
@@ -16047,7 +16039,7 @@ versioning:
     minor: New agents, new events, new tools, threshold adjustments
     patch: Agent-intent content improvements, policy tuning, bug fixes
   compatibility:
-    declaration: 'Every admitted flow directory requires manifest.yaml with exactly version and platform_version. Provider manifests additionally declare capabilities. The directory is the name and the files beside the manifest determine kind; neither name nor type is authored. The root platform_version uses the existing Masterminds SemVer constraint grammar.'
+    declaration: 'The manifest fields for both flow and provider directories are exactly version and platform_version. The directory is the name and the files beside the manifest determine kind; neither name nor type is authored. The root platform_version uses the existing Masterminds SemVer constraint grammar.'
     enforcement: All flow manifests are grammar-validated during immutable construction and stored decode. Only the selected root range is checked against the running platform before executable admission or local identity selection; nested metadata never resets scope or compatibility.
     forward_compatible: Platform minor/patch releases do not break existing products
     example: 'Product v3.0.0 declares platform_version: ">=0.7.0 <0.8.0". Works on platform 0.7.x after re-verification.
@@ -43580,10 +43572,10 @@ filesystem_source_model:
     optional: true
     provider_manifest_required: true
     fields: [version, platform_version]
-    provider_fields: [version, platform_version, capabilities]
+    provider_fields: [version, platform_version]
     max_field_utf8_bytes: 256
     rule: |
-      One shared decoder admits manifests against file-derived directory membership. Common version and platform_version are required nonempty text. A provider also requires capabilities; a flow forbids it. There is no authored name, type, id, implements, manifest_hash, provenance, tests or requires field. Deleted name refuses with the instruction that the directory is the name. Deleted credential summaries refuse with a located instruction to declare credentials on the action, trigger or channel that uses them. Deleted type refuses with the instruction that directory kind comes from its files. Unknown or duplicate fields, null or wrong-kind values, malformed/multiple documents and invalid expansion fail closed.
+      One shared decoder admits manifests against file-derived directory membership. Version and platform_version are required nonempty text. The retired capabilities key, including in retained sources, refuses at its file and line with "capabilities is not a provider manifest key; remove it". There is no authored name, type, id, implements, manifest_hash, provenance, tests or requires field. Deleted name refuses with the instruction that the directory is the name. Deleted credential summaries refuse with a located instruction to declare credentials on the action, trigger or channel that uses them. Deleted type refuses with the instruction that directory kind comes from its files. Unknown or duplicate fields, null or wrong-kind values, malformed/multiple documents and invalid expansion fail closed.
       A flow or provider is named by its exact directory, not authored metadata. Directory identifiers are non-normalizing portable flow segments; team-bot and team_bot are distinct. Root identity comes from frozen RootAdmission, and child/provider identity from the admitted member path. Dotted role-pack IDs are not provider aliases. Bodies reject top-level provider declarations and consume their admitted directory identity. Copying a provider to a differently named valid directory requires no edits inside it. Version requires strict SemVer; platform_version uses the existing platform-range grammar. Construction and stored decode project only admitted yamlsource.Value, preserving semantic path, introduction location and separately resolved alias/merge provenance. No flatten/reparse reader exists. Only the selected root range gates executable admission and explicit CLI identity selection, before publication or mutation; every nested manifest is grammar-checked but cannot reset the inherited scope or compatibility.
       In inbound.<directory>.<local-event>, every concrete provider-key token is validated in its exact raw spelling by the portable-directory owner before ordinary event-token rules; ordinary-token acceptance is never an alternative. Keys are at most 100 ASCII bytes, start with a lowercase letter or digit, continue with lowercase letters, digits, underscores or hyphens, and cannot be reserved portable basenames. Leading underscores, surrounding whitespace, reserved basenames and 101-byte keys refuse with or without a hyphen. Exact references, fixed-key wildcard subscriptions and compiled imported schemas retain that token unchanged; team-bot never becomes team_bot. Whole-token provider wildcards retain the existing pattern grammar and are never concrete keys. Other event tokens keep their existing grammar. Admitting a spelling is not declaration ownership or authenticated publication authority: flow-authored inbound.* catalogs remain forbidden.
       Each decoded version and platform_version scalar is at most 256 UTF-8 bytes, including whitespace, checked before SemVer or range parsing; construction and stored decode reject oversized values with exact field and introduction/resolution evidence, never truncation.

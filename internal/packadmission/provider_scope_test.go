@@ -31,9 +31,9 @@ func scopedProviderMembers() map[string][]byte {
 		members["team-bot/"+label] = body
 		members["team_bot/"+label] = append([]byte(nil), body...)
 	}
-	members["child/team-bot/manifest.yaml"] = []byte("version: 2.0.0\nplatform_version: '*'\ncapabilities: {can: {call_provider_actions: [send_message]}, cannot: [bypass journal]}\n")
+	members["child/team-bot/manifest.yaml"] = []byte("version: 2.0.0\nplatform_version: '*'\n")
 	members["child/team-bot/connector.yaml"] = bytes.Replace(members["team-bot/connector.yaml"], []byte("example.test"), []byte("child.example.test"), 1)
-	members["sibling/team-bot/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw, text_message]}, cannot: [bypass journal]}\n")
+	members["sibling/team-bot/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\n")
 	members["sibling/team-bot/trigger.yaml"] = append([]byte(nil), members["team-bot/trigger.yaml"]...)
 	return members
 }

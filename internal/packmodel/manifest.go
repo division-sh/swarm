@@ -37,24 +37,12 @@ type Manifest struct {
 	Version         string `json:"version"`
 	PlatformVersion string `json:"platform_version"`
 
-	source       yamlsource.Value
-	kind         DirectoryKind
-	capabilities Capabilities
+	source yamlsource.Value
+	kind   DirectoryKind
 }
 
 func (m Manifest) SourceValue() yamlsource.Value { return m.source }
 func (m Manifest) Kind() DirectoryKind           { return m.kind }
-
-func (m Manifest) Capabilities() (Capabilities, bool) {
-	if m.kind != DirectoryProvider {
-		return Capabilities{}, false
-	}
-	out := m.capabilities
-	out.Can.EmitEvents = append([]string(nil), out.Can.EmitEvents...)
-	out.Can.CallProviderActions = append([]string(nil), out.Can.CallProviderActions...)
-	out.Cannot = append([]string(nil), out.Cannot...)
-	return out, true
-}
 
 func (m Manifest) ValidatePlatformVersion(version string) error {
 	if err := platform.ValidateProductPlatformVersion(m.PlatformVersion, version); err != nil {
@@ -102,7 +90,7 @@ func ProjectManifest(root yamlsource.Value, kind DirectoryKind) (Manifest, error
 	if err := root.ValidateExpansion(); err != nil {
 		return Manifest{}, err
 	}
-	fields, err := manifestFields(root, kind)
+	fields, err := manifestFields(root)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -110,23 +98,10 @@ func ProjectManifest(root yamlsource.Value, kind DirectoryKind) (Manifest, error
 	if err := admitManifestHeader(root, fields, &out); err != nil {
 		return Manifest{}, err
 	}
-	if kind == DirectoryProvider {
-		value, present := fields["capabilities"]
-		if !present {
-			missing, err := root.Lookup("capabilities")
-			if err != nil {
-				return Manifest{}, err
-			}
-			return Manifest{}, manifestError(missing.Value, "required manifest field is missing")
-		}
-		if out.capabilities, err = admitManifestCapabilities(value); err != nil {
-			return Manifest{}, err
-		}
-	}
 	return out, nil
 }
 
-func manifestFields(root yamlsource.Value, kind DirectoryKind) (map[string]yamlsource.Value, error) {
+func manifestFields(root yamlsource.Value) (map[string]yamlsource.Value, error) {
 	entries, err := root.Mapping()
 	if err != nil {
 		return nil, err
@@ -142,9 +117,7 @@ func manifestFields(root yamlsource.Value, kind DirectoryKind) (map[string]yamls
 		switch entry.Name {
 		case "version", "platform_version":
 		case "capabilities":
-			if kind != DirectoryProvider {
-				return nil, manifestError(entry.Value, "capabilities is only a provider manifest key")
-			}
+			return nil, fmt.Errorf("%s at %s: capabilities is not a provider manifest key; remove it", entry.Value.SemanticPath(), entry.IntroductionLocation())
 		default:
 			return nil, retiredManifestField(entry.Name, entry.Value)
 		}
@@ -174,9 +147,9 @@ func retiredManifestField(name string, value yamlsource.Value) error {
 	case "receive_https_route", "receive_session_events":
 		return manifestError(value, name+" is not a manifest capability; select transport: in the provider's trigger.yaml BODY; routes and session targets are derived")
 	case "id", "implements", "manifest_hash", "provenance", "tests":
-		return manifestError(value, name+" is not a manifest key; use version, platform_version and provider capabilities")
+		return manifestError(value, name+" is not a manifest key; use version and platform_version")
 	default:
-		return manifestError(value, "unknown manifest field "+name+"; allowed: version, platform_version and provider capabilities")
+		return manifestError(value, "unknown manifest field "+name+"; allowed: version and platform_version")
 	}
 }
 
@@ -209,39 +182,6 @@ func admitManifestHeader(root yamlsource.Value, fields map[string]yamlsource.Val
 		return manifestError(fields["platform_version"], err.Error())
 	}
 	return nil
-}
-
-func admitManifestCapabilities(value yamlsource.Value) (Capabilities, error) {
-	fields, err := manifestMapping(value, "can", "cannot")
-	if err != nil {
-		return Capabilities{}, err
-	}
-	if err := manifestRequired(value, fields, "can", "cannot"); err != nil {
-		return Capabilities{}, err
-	}
-	can, err := manifestMapping(fields["can"], "verify_secret", "emit_events", "persist_dedupe_markers", "call_provider_actions", "lower_through_activity", "journal_activity_attempts")
-	if err != nil {
-		return Capabilities{}, err
-	}
-	var out Capabilities
-	if err := admitCanValues(can, &out); err != nil {
-		return Capabilities{}, err
-	}
-	if out.Cannot, err = manifestTexts(fields["cannot"]); err != nil {
-		return Capabilities{}, err
-	}
-	if len(out.Cannot) == 0 {
-		return Capabilities{}, manifestError(fields["cannot"], "capabilities.cannot is required and must be a nonempty text list")
-	}
-	for _, name := range []string{"emit_events", "call_provider_actions"} {
-		if field, present := can[name]; present {
-			values, err := field.Sequence()
-			if err != nil || len(values) == 0 {
-				return Capabilities{}, manifestError(field, "capability requires nonempty text list")
-			}
-		}
-	}
-	return out, nil
 }
 
 func manifestError(value yamlsource.Value, message string) error {

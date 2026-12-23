@@ -169,7 +169,7 @@ inputs:
 	for _, provider := range []string{"telegram", "intercom", "stripe", "twilio", "shopify", "typeform"} {
 		copyTree(t, filepath.Join(RepoRoot(t), "packs", "providers", provider), filepath.Join(root, "matrix", provider))
 	}
-	extendInboundAdmissionMapping(t, root, "twilio", "message", `
+	extendInboundAdmissionMapping(t, root, "twilio", `
 redact_keys: [Masked]
 normalized_events:
   - event: message
@@ -181,7 +181,7 @@ normalized_events:
     when:
       equals: {Mode: typed}
 `)
-	extendInboundAdmissionMapping(t, root, "shopify", "order_paid, order_pending", `
+	extendInboundAdmissionMapping(t, root, "shopify", `
 normalized_events:
   - event: order_paid
     fields: {order_id: {from: event.id, schema: {type: integer}}}
@@ -190,13 +190,13 @@ normalized_events:
     fields: {order_id: {from: event.id, schema: {type: integer}}}
     when: {event_type: orders_updated, one_of: {event.status: [pending, cancelled]}}
 `)
-	for _, provider := range []struct{ name, policy, capabilities string }{
-		{"acme_public", "delivery_id: {json_path: $.id, required: true}\n", ""},
-		{"partner_auth", "secret: {required: true}\nsignature: {type: hmac_sha256, header: X-Partner-Signature, signed_payload: raw_body}\ndelivery_id: {header: X-Partner-Delivery, required: true}\n", ", verify_secret: webhook_signing_secret"},
-		{"partner_open", "delivery_id: {json_path: $.delivery.id, required: true}\n", ""},
-		{"partner_ack", "delivery_id: {header: X-Partner-Delivery, required: true}\n", ""},
+	for _, provider := range []struct{ name, policy string }{
+		{"acme_public", "delivery_id: {json_path: $.id, required: true}\n"},
+		{"partner_auth", "secret: {required: true}\nsignature: {type: hmac_sha256, header: X-Partner-Signature, signed_payload: raw_body}\ndelivery_id: {header: X-Partner-Delivery, required: true}\n"},
+		{"partner_open", "delivery_id: {json_path: $.delivery.id, required: true}\n"},
+		{"partner_ack", "delivery_id: {header: X-Partner-Delivery, required: true}\n"},
 	} {
-		files["matrix/"+provider.name+"/manifest.yaml"] = "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw]" + provider.capabilities + "}, cannot: [execute code]}\n"
+		files["matrix/"+provider.name+"/manifest.yaml"] = "version: 1.0.0\nplatform_version: '*'\n"
 		files["matrix/"+provider.name+"/trigger.yaml"] = "transport: webhook\nevent_name: {literal: raw}\nevent_type: {literal: message, required: true}\n" + provider.policy
 	}
 	for name, body := range files {
@@ -205,21 +205,14 @@ normalized_events:
 	return root
 }
 
-func extendInboundAdmissionMapping(t testing.TB, root, provider, outputs, mapping string) {
+func extendInboundAdmissionMapping(t testing.TB, root, provider, mapping string) {
 	t.Helper()
-	for _, file := range []string{"manifest.yaml", "trigger.yaml"} {
-		name := "matrix/" + provider + "/" + file
-		body, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if file == "manifest.yaml" {
-			body = []byte(strings.Replace(string(body), "emit_events: [raw]", "emit_events: [raw, "+outputs+"]", 1))
-		} else {
-			body = append(body, mapping...)
-		}
-		writeClosedVariantFile(t, root, name, string(body))
+	name := "matrix/" + provider + "/trigger.yaml"
+	body, err := os.ReadFile(filepath.Join(root, name))
+	if err != nil {
+		t.Fatal(err)
 	}
+	writeClosedVariantFile(t, root, name, string(body)+mapping)
 }
 
 func inboundAdmissionNodes() string {

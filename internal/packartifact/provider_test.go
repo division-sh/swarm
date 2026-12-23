@@ -13,7 +13,7 @@ import (
 
 func s1ProviderMembers() map[string][]byte {
 	return map[string][]byte{
-		"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [inbound.team], persist_dedupe_markers: true}, cannot: [execute code]}\n"),
+		"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\n"),
 		"trigger.yaml":  []byte("event_name: {literal: inbound.team}\n"),
 	}
 }

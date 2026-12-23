@@ -29,7 +29,7 @@ func TestS1StandingAndSchemaOwnersKeepExactProviderKeys(t *testing.T) {
 		"sibling/schema.yaml":   []byte("stages: []\n"),
 	}
 	for _, holder := range []string{"child", "sibling"} {
-		members[holder+"/acme/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw]}, cannot: [execute code]}\n")
+		members[holder+"/acme/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\n")
 		members[holder+"/acme/trigger.yaml"] = []byte("transport: webhook\nevent_name: {literal: raw}\ndelivery_id: {literal: receipt, required: true}\nevent_type: {literal: message, required: true}\n")
 	}
 	bundle, _, _ := loadS1EffectiveProviderScope(t, members)

@@ -53,12 +53,6 @@ func InstallNovelAuthoredScenarioLifecycle(t testing.TB, root string) {
 `)
 	writeClosedVariantFile(t, root, "scenario/manifest.yaml", `version: 1.0.0
 platform_version: '*'
-capabilities:
-  can:
-    call_provider_actions: [send]
-    lower_through_activity: true
-    journal_activity_attempts: true
-  cannot: [expose credential values]
 `)
 	writeClosedVariantFile(t, root, "scenario/connector.yaml", `
 tools:

@@ -117,14 +117,8 @@ func verifyShopifyMappingThroughCLI(t *testing.T, events []string, mapping, want
 	if _, err := packartifact.ImportEmbeddedPack(root, "shopify", packfixture.EmbeddedBase(t)); err != nil {
 		t.Fatal(err)
 	}
-	manifest := filepath.Join(root, "shopify", "manifest.yaml")
-	body, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeWorkflowValidationFixtureFile(t, manifest, strings.Replace(string(body), "emit_events: [raw]", "emit_events: [raw, "+strings.Join(events, ", ")+"]", 1))
 	trigger := filepath.Join(root, "shopify", "trigger.yaml")
-	body, err = os.ReadFile(trigger)
+	body, err := os.ReadFile(trigger)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -21,7 +21,7 @@ func TestS1ProviderBodyRetainedKeyBothStores(t *testing.T) {
 			var bodyHash string
 			for _, key := range []string{"team-bot", "team_bot"} {
 				content, err := sourceartifact.AdmitMembers(map[string][]byte{
-					"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw]}, cannot: [execute code]}\n"),
+					"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\n"),
 					"trigger.yaml":  []byte("event_name: {literal: raw}\n"),
 				})
 				if err != nil {

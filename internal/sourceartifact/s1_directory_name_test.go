@@ -10,7 +10,7 @@ import (
 )
 
 func TestS1CopiedProviderNeedsNoBodyOrManifestEdits(t *testing.T) {
-	manifest := []byte("version: 1.2.3\nplatform_version: '*'\ncapabilities: {can: {emit_events: [text_message]}, cannot: [execute arbitrary code]}\n")
+	manifest := []byte("version: 1.2.3\nplatform_version: '*'\n")
 	body := []byte("event_name: {literal: raw}\n")
 	root := filepath.Join(t.TempDir(), "shop")
 	writeTestFile(t, root, "manifest.yaml", manifest2376)

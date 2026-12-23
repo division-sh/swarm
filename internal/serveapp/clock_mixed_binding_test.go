@@ -37,7 +37,7 @@ func TestServedClockRetainsWithoutIngressCredentialsBothStores(t *testing.T) {
 				writeStandingCandidateFile(t, filepath.Join(root, name), body)
 			}
 			for _, holder := range []string{".", "beta"} {
-				writeStandingCandidateFile(t, filepath.Join(root, holder, "telegram/manifest.yaml"), manifest+"capabilities: {can: {emit_events: [raw, callback_action, text_message], verify_secret: webhook_signing_secret, persist_dedupe_markers: true}, cannot: [execute code]}\n")
+				writeStandingCandidateFile(t, filepath.Join(root, holder, "telegram/manifest.yaml"), manifest)
 				writeStandingCandidateFile(t, filepath.Join(root, holder, "telegram/trigger.yaml"), string(trigger))
 			}
 			credentialPath := filepath.Join(t.TempDir(), "clock-credentials.json")

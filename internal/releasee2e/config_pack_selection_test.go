@@ -166,7 +166,6 @@ func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
 		writeReleaseFile(t, manifestPath, strings.Replace(string(manifest), "version: 0.1.0", "version: 0.1.9", 1))
 		writeReleaseFile(t, filepath.Join(source, "acme-crm", "manifest.yaml"), `version: 1.0.0
 platform_version: '*'
-capabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [execute code]}
 `)
 		writeReleaseFile(t, filepath.Join(source, "acme-crm", "trigger.yaml"), `transport: webhook
 payload_object_required: true
