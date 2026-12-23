@@ -3,9 +3,11 @@ package pipeline
 import (
 	"bytes"
 	"fmt"
+	"strings"
 
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
+	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
@@ -47,7 +49,12 @@ func admitActivityRecoveryRequest(request events.Event, record ActivityAttemptRe
 	if err != nil {
 		return runtimeengine.ActivityIntent{}, err
 	}
-	if bundleHash == "" || intent.BundleHash != bundleHash || intent.WorkflowVersion == "" || record.StartedAt.IsZero() {
+	// The native recovery owner has already matched the displaced grant to
+	// the run's source. Ordinary requests omit both pins; the decoder rejects
+	// partial pins, and canonical readback below still compares the payload.
+	if bundleHash == "" || record.StartedAt.IsZero() ||
+		(intent.BundleHash != "" && intent.BundleHash != bundleHash) ||
+		(intent.BundleHash == "" && strings.HasPrefix(intent.Tool, runtimecontracts.PrivateChannelActivityPrefix)) {
 		return runtimeengine.ActivityIntent{}, fmt.Errorf("activity recovery differs from its admitted source or start evidence")
 	}
 	constructed, err := activityRequestEmitIntentFromAdmittedSource(intent)

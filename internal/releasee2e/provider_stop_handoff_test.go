@@ -2,6 +2,10 @@ package releasee2e
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +18,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -799,4 +804,426 @@ func providerCrashRecoveredClasses(t *testing.T, snapshot map[string]storetest.S
 		}
 	}
 	return counts
+}
+
+func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
+	root := goldenReleaseRoot(t)
+	binary := buildReleaseBinary(t, root)
+	cutBinary := sync.OnceValue(func() string { return buildOwnedMockLifecycleBinary(t, root) })
+	for _, backend := range []string{"sqlite", "postgres"} {
+		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error"} {
+			t.Run(backend+"/"+cut, func(t *testing.T) {
+				proveOrdinaryHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut)
+			})
+		}
+	}
+}
+
+func proveOrdinaryHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary func() string, backend, cut string) {
+	t.Helper()
+	var nativeCutBinary string
+	if cut == "recovery_kill" {
+		nativeCutBinary = cutBinary()
+	}
+	root := goldenReleaseRoot(t)
+	store := goldenSQLiteStore(root)
+	location := store.inspectionSQLitePath
+	if backend == "postgres" {
+		dsn := os.Getenv(goldenPostgresEnv)
+		if dsn == "" {
+			t.Fatal("PostgreSQL recovery proof requires its test DSN")
+		}
+		store = goldenPostgresStore(t, dsn)
+		location = store.inspectionPostgresDSN
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) != 1 {
+			t.Error("startup recovery repeated the external request")
+			http.Error(w, "unexpected retry", http.StatusBadRequest)
+			return
+		}
+		var input struct{ Message string }
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || r.Method != "POST" || input.Message != "exact-provider-input" {
+			t.Errorf("unexpected provider request: %s %+v %v", r.Method, input, err)
+			http.Error(w, "wrong request", http.StatusBadRequest)
+			return
+		}
+		close(entered)
+		select {
+		case <-release:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"delivered":true}`)
+		case <-r.Context().Done():
+		}
+	}))
+	defer func() { unblock(); provider.Close() }()
+
+	source := filepath.Join(root, "activity")
+	copyReleaseTree(t, canonicalrouting.CopyPublicationActivity(t, "root", provider.URL, false), source)
+	nodes := filepath.Join(source, "nodes.yaml")
+	events := filepath.Join(source, "events.yaml")
+	original, err := os.ReadFile(nodes)
+	if err != nil || !strings.HasSuffix(string(original), "  send.failed:\n    guard: payload.activity_id == 'send'\n") {
+		t.Fatalf("ordinary failure-handler fixture changed: %v", err)
+	}
+	writeReleaseFile(t, nodes, string(original)+"    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n")
+	declarations, err := os.ReadFile(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReleaseFile(t, events, string(declarations)+"activity.observed:\n")
+	writeReleaseFile(t, filepath.Join(source, "healthy/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+	writeReleaseFile(t, filepath.Join(source, "healthy/schema.yaml"), "inputs: [inbound.probe.raw]\n")
+	writeReleaseFile(t, filepath.Join(source, "healthy/events.yaml"), "health.observed:\n")
+	writeReleaseFile(t, filepath.Join(source, "healthy/nodes.yaml"), "observer:\n  inbound.probe.raw:\n    emit: {event: health.observed}\n  health.observed: {guard: true}\n")
+	writeReleaseFile(t, filepath.Join(source, "healthy/probe/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [execute code]}\n")
+	writeReleaseFile(t, filepath.Join(source, "healthy/probe/trigger.yaml"), `transport: webhook
+payload_object_required: true
+secret: {required: true}
+signature: {type: hmac_sha256, header: X-Signature, prefix: 'sha256=', signed_payload: raw_body}
+delivery_id: {json_path: $.delivery_id, required: true}
+event_type: {literal: update, required: true}
+event_name: {literal: raw}
+`)
+	config, token := filepath.Join(root, "swarm.yaml"), filepath.Join(root, "api-token")
+	writeReleaseFile(t, config, goldenRuntimeConfig(store))
+	writeReleaseFile(t, token, goldenAPIToken+"\n")
+	env := append(goldenProcessEnv(t, root, store.passwordEnv, 0), "SWARM_CREDENTIALS_FILE="+filepath.Join(root, "credentials.json"))
+	const signature = "3189-local-synthetic-ingress"
+	setSecret := runReleaseCommand(t, 12*time.Second, root, env, signature+"\n", binary, "--config", config, "secrets", "set", "probe.webhook_signing_secret", "--stdin")
+	if setSecret.err != nil {
+		t.Fatalf("configure synthetic ingress: %v", setSecret.err)
+	}
+	options := releaseProcessSpec{
+		BinaryPath: binary, WorkingDir: root, ConfigPath: config, Source: source,
+		Store: backend, Env: env, DefaultExecutionSelection: true,
+		TokenFile: token, Token: goldenAPIToken, ShutdownGrace: 2 * time.Second,
+	}
+	start := func() *releaseServeProcess {
+		t.Helper()
+		p := startReleaseServe(t, options)
+		ready, done := context.WithTimeout(ctx, goldenStartupTimeout)
+		defer done()
+		if err := p.waitReady(ready); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	p := start()
+	hash := goldenServedBundleHash(t, p.rpc, "live")
+	run := waitForFullLifecycleStandingRun(t, p.rpc, hash, "").RunID
+	sibling := waitForFullLifecycleStandingRun(t, p.rpc, hash, "", "healthy").RunID
+	publish := func(p *releaseServeProcess, run, name, key string, payload map[string]string) string {
+		t.Helper()
+		var result struct {
+			RunID   string `json:"run_id"`
+			EventID string `json:"event_id"`
+		}
+		if err := p.rpc.call(ctx, "event.publish", map[string]any{
+			"run_id": run, "event_name": name, "bundle_hash": hash, "idempotency_key": key, "payload": payload,
+		}, &result); err != nil || result.RunID != run || result.EventID == "" {
+			t.Fatalf("publish %s: %+v %v", name, result, err)
+		}
+		return result.EventID
+	}
+	eventsOf := func(p *releaseServeProcess, run, name string) []fullLifecycleEvent {
+		t.Helper()
+		all, err := listFullLifecycleEvents(ctx, p.rpc, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches := []fullLifecycleEvent{}
+		for _, event := range all {
+			if event.EventName == name {
+				matches = append(matches, event)
+			}
+		}
+		return matches
+	}
+	await := func(label string, check func() (bool, error)) {
+		t.Helper()
+		deadline, done := context.WithTimeout(ctx, 10*time.Second)
+		defer done()
+		if err := pollReleaseCondition(deadline, 20*time.Millisecond, check); err != nil {
+			t.Fatalf("%s: %v\n%s", label, err, p.output.String())
+		}
+	}
+	control := func(p *releaseServeProcess, action string) {
+		t.Helper()
+		if err := p.rpc.call(ctx, "run."+action, map[string]any{"run_id": run, "idempotency_key": action + "-3189"}, new(map[string]any)); err != nil {
+			t.Fatalf("run.%s: %v", action, err)
+		}
+	}
+	seed := publish(p, run, "activity.requested", "activity-seed", map[string]string{"case_id": "alpha", "message": "exact-provider-input"})
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("the actual provider did not enter")
+	}
+	requests := eventsOf(p, run, "platform.activity_requested")
+	if len(requests) != 1 || requests[0].SourceEventID != seed || requests[0].Payload["bundle_hash"] != nil || requests[0].Payload["workflow_version"] != nil {
+		t.Fatalf("writer did not save its ordinary unpinned request: %+v", requests)
+	}
+	request := requests[0]
+	inspection, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := inspection.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	readAttempt := bindActivityRecoverySnapshot(inspection, request.EventID, storetest.ReadServedActivityAttempt)
+	started, found, err := readAttempt(ctx)
+	if err != nil || !found || started.Status != "started" || started.ExecutionBinding.IsZero() || started.ResultEventID != "" || calls.Load() != 1 {
+		t.Fatalf("original journal not at its open cut: %+v found=%t err=%v", started, found, err)
+	}
+	prior := started
+	resultName := "send.failed"
+	switch cut {
+	case "paused_shutdown":
+		control(p, "pause")
+		waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
+		stopHeldActivityProcess(t, p)
+	case "unpublished_result":
+		resultName = "send.succeeded"
+		removeFault := blockActivityResultPublication(t, ctx, store, run, resultName)
+		unblock()
+		await("committed success while publication is fenced by the fixture", func() (bool, error) {
+			var found bool
+			var err error
+			prior, found, err = readAttempt(ctx)
+			return err == nil && found && prior.Status == "succeeded", err
+		})
+		if prior.CompletedAt == nil || prior.ResultEventID == "" || prior.ResultEventType != resultName || len(eventsOf(p, run, resultName)) != 0 {
+			t.Fatalf("original result was not an acknowledged unpublished success: %+v", prior)
+		}
+		if err := p.killAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		removeFault()
+	default:
+		if err := p.killAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	afterShutdown, found, err := readAttempt(ctx)
+	if err != nil || !found || !reflect.DeepEqual(prior, afterShutdown) || calls.Load() != 1 {
+		t.Fatalf("shutdown changed the intended recovery cut: %+v found=%t err=%v", afterShutdown, found, err)
+	}
+	t.Logf("original writer cut: request=%s case=%s status=%s calls=%d", request.EventID, cut, prior.Status, calls.Load())
+	unblock()
+
+	if cut == "recovery_kill" {
+		cutOptions := options
+		cutOptions.InternalMockLifecycleBinary = nativeCutBinary
+		wire, err := json.Marshal(map[string]string{
+			"Backend": backend, "ConfigPath": config, "SQLitePath": store.inspectionSQLitePath, "RequestID": request.EventID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cutOptions.Env = append(append([]string(nil), env...), "SWARM_TEST_INTERNAL_ACTIVITY_RECOVERY_CUT="+string(wire))
+		interrupted := startReleaseServe(t, cutOptions)
+		await("native recovery acknowledged the unknown result before the second kill", func() (bool, error) {
+			select {
+			case <-interrupted.exited:
+				return false, fmt.Errorf("cut child exited: %v\n%s", interrupted.waitError(), interrupted.output.String())
+			default:
+				return strings.Contains(interrupted.output.String(), "recovery journal committed "+request.EventID), nil
+			}
+		})
+		if err := interrupted.killAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cut == "publication_error" {
+		removeFault := blockActivityResultPublication(t, ctx, store, run, resultName)
+		failed := startReleaseServe(t, options)
+		ready, done := context.WithTimeout(ctx, goldenStartupTimeout)
+		err := failed.waitReady(ready)
+		done()
+		if err == nil || !strings.Contains(err.Error(), "activity startup recovery") ||
+			!strings.Contains(err.Error(), "publish recovered activity send in run "+run) {
+			t.Fatalf("publication failure did not prevent readiness with its run and activity: %v", err)
+		}
+		select {
+		case <-failed.exited:
+		default:
+			t.Fatal("publication refusal did not end startup")
+		}
+		removeFault()
+	}
+	if cut == "recovery_kill" || cut == "publication_error" {
+		prior, found, err = readAttempt(ctx)
+		if err != nil || !found || prior.Status != "uncertain" || prior.CompletedAt == nil || prior.ResultEventID == "" {
+			t.Fatalf("interrupted startup must retain the exact unknown result: %+v %v", prior, err)
+		}
+		rows, err := storetest.DecodeSelectedForkSnapshotRows(providerCrashFullRows(t, inspection)["events"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			id, err := row["event_id"].Text()
+			if err != nil || id == prior.ResultEventID {
+				t.Fatalf("interrupted startup must have no publication of the result: %s %v", id, err)
+			}
+		}
+	}
+
+	var recovered fullLifecycleEvent
+	for restart := 1; restart <= 2; restart++ {
+		p = start()
+		if cut == "paused_shutdown" && restart == 1 {
+			waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
+			if seen := eventsOf(p, run, "activity.observed"); len(seen) != 0 {
+				t.Fatalf("paused flow handled its result before Continue: %+v", seen)
+			}
+		}
+		result := eventsOf(p, run, resultName)
+		retained, found, err := readAttempt(ctx)
+		if len(result) != 1 || err != nil || !found || retained.CompletedAt == nil || retained.ResultEventID != result[0].EventID ||
+			!retained.CompletedAt.Equal(result[0].CreatedAt) || !reflect.DeepEqual(retained.ResultPayload, result[0].Payload) ||
+			retained.ExecutionBinding != started.ExecutionBinding || retained.StartedAt != started.StartedAt || calls.Load() != 1 {
+			t.Fatalf("restart %d did not publish the exact journal result: %+v journal=%+v found=%t err=%v calls=%d", restart, result, retained, found, err, calls.Load())
+		}
+		if prior.Status != "started" {
+			if !reflect.DeepEqual(retained, prior) {
+				t.Fatalf("recovery rewrote original terminal evidence: %+v", retained)
+			}
+		}
+		if cut != "unpublished_result" && (retained.Status != "uncertain" || retained.Failure == nil || retained.Failure.Detail.Code != "activity_provider_outcome_uncertain") {
+			t.Fatalf("held request lost typed uncertainty: %+v", retained)
+		}
+		if restart == 1 {
+			recovered = result[0]
+		} else if result[0].EventID != recovered.EventID || !result[0].CreatedAt.Equal(recovered.CreatedAt) || !reflect.DeepEqual(result[0].Payload, recovered.Payload) {
+			t.Fatal("second restart rewrote the recovered event")
+		}
+		health := postActivityRecoverySibling(t, ctx, p.apiBase, sibling, signature, restart)
+		await("other flow handled new work after restart", func() (bool, error) {
+			for _, event := range eventsOf(p, sibling, "healthy/health.observed") {
+				if event.SourceEventID == health {
+					return true, nil
+				}
+			}
+			return false, nil
+		})
+		if cut == "paused_shutdown" {
+			if restart == 1 {
+				if len(eventsOf(p, run, "activity.observed")) != 0 {
+					t.Fatal("paused flow processed the result while the sibling progressed")
+				}
+				control(p, "continue")
+			}
+			await("Continue delivered the recovered outcome once", func() (bool, error) {
+				seen := eventsOf(p, run, "activity.observed")
+				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
+			})
+		}
+		if err := p.stopAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func bindActivityRecoverySnapshot[T any](inspection storetest.ReleaseProcessReadOnlyInspection, id string, read func(context.Context, storetest.ReleaseProcessReadOnlyInspection, string) (T, bool, error)) func(context.Context) (T, bool, error) {
+	return func(ctx context.Context) (value T, found bool, err error) {
+		err = inspection.InspectSnapshot(ctx, func(scoped context.Context) error {
+			var readErr error
+			value, found, readErr = read(scoped, inspection, id)
+			return readErr
+		})
+		return
+	}
+}
+
+func stopHeldActivityProcess(t *testing.T, p *releaseServeProcess) {
+	t.Helper()
+	if err := p.stopAndWait(12 * time.Second); err != nil {
+		select {
+		case <-p.exited:
+		default:
+			t.Fatalf("SIGINT did not join: %v", err)
+		}
+		state := p.cmd.ProcessState
+		output := p.output.String()
+		if state == nil || state.ExitCode() != 1 || (!strings.Contains(output, "activity_journal_operation_failed") &&
+			!strings.Contains(output, "shutdown incomplete: grace expired before accepted work and cleanup joined")) {
+			t.Fatalf("SIGINT did not join at the held activity: %v\n%s", err, p.output.String())
+		}
+		t.Log("SIGINT joined with exit 1 with the held activity unfinished")
+	}
+}
+
+func postActivityRecoverySibling(t *testing.T, ctx context.Context, endpoint, sibling, secret string, restart int) string {
+	t.Helper()
+	body := fmt.Sprintf(`{"delivery_id":"healthy-%d"}`, restart)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/webhooks/activity.healthy/probe", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = io.WriteString(mac, body)
+	request.Header.Set("X-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var receipt struct {
+		RunID    string   `json:"run_id"`
+		EventIDs []string `json:"event_ids"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&receipt); err != nil || response.StatusCode/100 != 2 || receipt.RunID != sibling || len(receipt.EventIDs) != 1 {
+		t.Fatalf("sibling input receipt: HTTP %d %+v %v", response.StatusCode, receipt, err)
+	}
+	return receipt.EventIDs[0]
+}
+
+// Keep exactly one result out of the event log while its real journal writer
+// commits. Remove the fixture gate after the original process has joined.
+func blockActivityResultPublication(t *testing.T, ctx context.Context, store goldenStoreSelection, run, result string) func() {
+	t.Helper()
+	db := store.diagnosticDB
+	sqlite := store.name == "sqlite"
+	if sqlite {
+		var err error
+		db, err = sql.Open("sqlite", store.inspectionSQLitePath+"?_pragma=busy_timeout(3000)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+	}
+	statements := []string{fmt.Sprintf(`CREATE TRIGGER test_activity_result_cut BEFORE INSERT ON events
+		WHEN NEW.run_id='%s' AND NEW.event_name='%s'
+		BEGIN SELECT RAISE(ABORT,'test activity result publication blocked'); END`, run, result)}
+	drop := []string{"DROP TRIGGER test_activity_result_cut"}
+	if !sqlite {
+		statements = []string{
+			`CREATE FUNCTION test_activity_result_cut() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test activity result publication blocked'; END $$`,
+			fmt.Sprintf(`CREATE TRIGGER test_activity_result_cut BEFORE INSERT ON events FOR EACH ROW
+				WHEN (NEW.run_id='%s'::uuid AND NEW.event_name='%s') EXECUTE FUNCTION test_activity_result_cut()`, run, result),
+		}
+		drop = []string{"DROP TRIGGER test_activity_result_cut ON events", "DROP FUNCTION test_activity_result_cut()"}
+	}
+	for _, statement := range statements {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("install exact activity publication cut: %v", err)
+		}
+	}
+	return func() {
+		for _, statement := range drop {
+			if _, err := db.ExecContext(ctx, statement); err != nil {
+				t.Fatalf("remove exact activity publication cut: %v", err)
+			}
+		}
+	}
 }

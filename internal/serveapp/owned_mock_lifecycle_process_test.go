@@ -34,6 +34,8 @@ import (
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/scenarioexecution"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/runtime/startupownership"
+	"github.com/division-sh/swarm/internal/store/backendselection"
 	"github.com/division-sh/swarm/internal/store/devscratch"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/google/uuid"
@@ -47,6 +49,10 @@ func TestOwnedMockLifecycleProcessEntry(t *testing.T) {
 
 func runOwnedMockLifecycleProcessEntry(t *testing.T, observer lifecycleprobe.Observer) {
 	t.Helper()
+	if raw := os.Getenv("SWARM_TEST_INTERNAL_ACTIVITY_RECOVERY_CUT"); raw != "" {
+		holdActivityRecoveryJournalCut(t, raw)
+		return
+	}
 	if raw := os.Getenv("SWARM_TEST_INTERNAL_GOLDEN_CRASH_OBSERVATION"); raw != "" {
 		if err := observeGoldenCrashCut(t.Context(), raw, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -121,6 +127,55 @@ func runOwnedMockLifecycleProcessEntry(t *testing.T, observer lifecycleprobe.Obs
 	if err != nil || code != 0 {
 		t.Fatalf("internal lifecycle exit=%d: %v", code, err)
 	}
+}
+
+// Exercise the real early native recovery owner without introducing a release
+// binary hook. The parent kills this child after the acknowledged journal write.
+func holdActivityRecoveryJournalCut(t *testing.T, raw string) {
+	t.Helper()
+	var request struct{ Backend, ConfigPath, SQLitePath, RequestID string }
+	if err := json.Unmarshal([]byte(raw), &request); err != nil {
+		t.Fatal("decode activity recovery cut request")
+	}
+	id := uuid.NewString()
+	ctx := runtimeauthoractivity.WithScope(t.Context(), runtimeauthoractivity.RuntimeScope(id))
+	root, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := cliapp.LoadRuntimeConfigWithOptions(cliapp.RuntimeConfigLoadOptions{RepoRoot: root, ExplicitPath: request.ConfigPath})
+	if err != nil {
+		t.Fatal("load activity recovery cut store configuration")
+	}
+	selection, err := backendselection.Resolve(backendselection.Input{RepoRoot: root, FlagBackend: request.Backend, FlagBackendSet: true, ConfigSQLitePath: request.SQLitePath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := buildStoresForServe(ctx, selection, loaded.Config)
+	if err != nil {
+		t.Fatal("open activity recovery cut's selected store")
+	}
+	t.Cleanup(func() { _ = owner.CloseUnactivated() })
+	if _, err := initializeServePlatformStateStores(ctx, owner.Schema()); err != nil {
+		t.Fatal("accept activity recovery cut's original schema:", err)
+	}
+	capability, err := owner.StartupOwnership().AcquireProcessCapability(ctx, startupownership.AcquireRequest{
+		OwnerID: "activity-recovery-cut:" + id, BootID: uuid.NewString(), RuntimeInstanceID: id,
+	})
+	if err != nil {
+		t.Fatal("acquire activity recovery cut possession:", err)
+	}
+	t.Cleanup(func() { _ = capability.Release(context.Background()) })
+	ctx, err = startupownership.WithProcessMutationAuthority(ctx, capability)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := startupownership.ReconcileDisplacedHTTPActivities(ctx, capability)
+	if err != nil || len(summary.Results) != 1 || summary.Results[0].RequestEventID != request.RequestID || summary.Results[0].Status != "uncertain" {
+		t.Fatalf("exact native recovery cut result count=%d: %v", len(summary.Results), err)
+	}
+	fmt.Println("recovery journal committed " + request.RequestID)
+	<-ctx.Done()
 }
 
 // The existing compiled child keeps native inspection outside releasee2e.

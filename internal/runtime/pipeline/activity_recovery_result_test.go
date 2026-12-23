@@ -6,9 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/events"
+	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/processbinding"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/plangeneration"
 	"github.com/google/uuid"
 )
 
@@ -113,6 +116,59 @@ func TestDisplacedActivityResultRefusesChangedTerminalEvidence(t *testing.T) {
 			tc.change(&terminal)
 			if _, err := DisplacedHTTPActivityResult(request, terminal, bundle); err == nil {
 				t.Fatal("changed terminal evidence was reused")
+			}
+		})
+	}
+}
+
+func TestDisplacedActivityResultOrdinarySourcePins(t *testing.T) {
+	request, started, bundle := activityRecoveryContentForTest(t)
+	base, err := activityIntentFromRequestEvent(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := plangeneration.FromCanonicalValue(map[string]any{"test": "native-recovery-pin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activation, err := channelonboarding.NewChannelActivationPublication(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, bundle, version string
+		native, changedParent bool
+		want                  bool
+	}{
+		{name: "both_present", bundle: bundle, version: base.WorkflowVersion, want: true},
+		{name: "ordinary_both_absent", want: true},
+		{name: "bundle_only", bundle: bundle},
+		{name: "version_only", version: base.WorkflowVersion},
+		{name: "different_bundle", bundle: "bundle-v2:sha256:" + strings.Repeat("b", 64), version: base.WorkflowVersion},
+		{name: "native_both_absent", native: true},
+		{name: "native_both_present", native: true, bundle: bundle, version: base.WorkflowVersion, want: true},
+		{name: "noncanonical_parent_without_pins", changedParent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			intent := base
+			intent.BundleHash, intent.WorkflowVersion = tc.bundle, tc.version
+			if tc.native {
+				intent.Tool = runtimecontracts.PrivateChannelActivityPrefix + "ops.deliver.test"
+				intent.PlanGeneration, intent.ChannelActivationGeneration = generation, activation.Generation()
+			}
+			parent := intent.SourceEventID
+			if tc.changedParent {
+				parent = uuid.NewString()
+			}
+			exact, err := activityRequestEmitIntentWithParent(intent, parent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := activityAttemptStartRecord(intent, activityInputHash(intent.Input))
+			record.StartedAt, record.ExecutionBinding = started.StartedAt, started.ExecutionBinding
+			got, err := DisplacedHTTPActivityResult(exact.Event, record, bundle)
+			if (err == nil) != tc.want || tc.want && got.Status != ActivityAttemptStatusUncertain {
+				t.Fatalf("recovery status=%q err=%v, want accepted=%t", got.Status, err, tc.want)
 			}
 		})
 	}

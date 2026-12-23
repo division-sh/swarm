@@ -53,15 +53,15 @@ func TestServeActivityRecoveryTargetsRequireExactRuntimeSources(t *testing.T) {
 }
 
 func TestServeActivityRecoveryKeepsMissingOrCanceledProcessClosed(t *testing.T) {
-	if err := recoverServeDisplacedHTTPActivities(nil, nil, nil); err == nil {
+	if _, err := recoverServeDisplacedHTTPActivities(nil, nil, nil); err == nil {
 		t.Fatal("missing original process context admitted recovery")
 	}
-	if err := recoverServeDisplacedHTTPActivities(context.Background(), nil, nil); err == nil {
+	if _, err := recoverServeDisplacedHTTPActivities(context.Background(), nil, nil); err == nil {
 		t.Fatal("missing native recovery capability admitted startup")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := recoverServeDisplacedHTTPActivities(ctx, nil, nil); !errors.Is(err, context.Canceled) {
+	if _, err := recoverServeDisplacedHTTPActivities(ctx, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatal("canceled startup did not retain its original error")
 	}
 }
