@@ -480,7 +480,8 @@ func TestSwarmTestImportedStarterScenariosRunOnlyWhenSelected(t *testing.T) {
 		// The child's unwired input remains independently invalid in this parent.
 		{"verify_unwired_parent", []string{"verify", "--portable", "."}, "[BLOCKER] input_pin_wiring @ child", true},
 		{"verify_child", []string{"verify", "--portable", "child"}, "verify ok", false},
-		{"explicit_child_file_from_parent", []string{"test", ".", "child/tests/smoke.yaml"}, "not an admitted YAML member", true},
+		// An explicit file is admitted, but it does not bypass the parent's wiring checks.
+		{"explicit_child_file_from_parent", []string{"test", ".", "child/tests/smoke.yaml"}, "[BLOCKER] input_pin_wiring @ child", true},
 		{"run_child", []string{"test", "child"}, "swarm test ok: scenarios=1", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
