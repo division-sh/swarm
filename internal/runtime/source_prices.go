@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/division-sh/swarm/internal/config"
+	"github.com/division-sh/swarm/internal/runtime/contracts"
 	runtimeactors "github.com/division-sh/swarm/internal/runtime/core/actors"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/pinrouting"
@@ -57,9 +58,18 @@ func CompileSourcePrices(cfg *config.Config, source semanticview.Source, root so
 		if _, known := budget.ModelPriceFor(actor.Selection.Profile, model); known {
 			continue
 		}
+		scope, found := semanticview.FlowScopeByID(source, declaration.OwnerFlowID)
+		if !found {
+			return nil, fmt.Errorf("resolve run price scope for %s: owning flow not found", declaration.Label(true))
+		}
+		// Template actors carry the instance entity. Static actors can run
+		// entityless or take the completion entity from the inbound event.
 		for _, cap := range caps {
-			local[declaration.OwnerFlowID] = append(local[declaration.OwnerFlowID], runlifecycle.MissingModelPrice{
-				Provider: actor.Selection.Profile.Provider, Model: model, Cap: cap,
+			if scope.Mode == contracts.FlowModeTemplate && cap == "budget.global_monthly_cap" {
+				continue
+			}
+			local[scope.ID] = append(local[scope.ID], runlifecycle.MissingModelPrice{
+				Provider: actor.Selection.Profile.Provider, Model: model, Cap: cap, Flow: flowidentity.ScopeKey(source, scope.ID),
 			})
 		}
 	}
