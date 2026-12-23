@@ -323,14 +323,12 @@ func ReadStandingCredentialRequirements(ctx context.Context, source semanticview
 }
 
 func hasDeploymentRegistration(plans []packs.SatisfactionPlan, operations []channelonboarding.Operation, flow, provider string) bool {
-	for _, op := range operations {
-		if !op.DeploymentRegistration || op.Provider != provider {
-			continue
-		}
-		for _, plan := range plans {
-			if profile, ok := plan.OnboardingProfile(); ok && profile.Provider() == provider && plan.MatchesCapturedHolder(flow) {
-				return true
-			}
+	if len(channelonboarding.RetainedConfirmedAccounts(operations, provider)) == 0 {
+		return false
+	}
+	for _, plan := range plans {
+		if profile, ok := plan.OnboardingProfile(); ok && profile.Provider() == provider && plan.MatchesCapturedHolder(flow) {
+			return true
 		}
 	}
 	return false
