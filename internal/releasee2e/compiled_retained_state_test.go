@@ -254,13 +254,13 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		if err := <-stopped; err != nil {
 			t.Fatalf("accepted provider work failed graceful drain: %v\n%s", err, s.process.output.String())
 		}
-		s.start()
+		s.start("memory", "retry", "dead", "unused-investigator")
 	case "kill":
 		if err := s.process.killAndWait(5 * time.Second); err != nil {
 			t.Fatal(err)
 		}
 		unblock()
-		s.start()
+		s.start("memory", "retry", "dead", "unused-investigator")
 	}
 	after, err := readNumericFeed(ctx, s.process.rpc, s.runID)
 	if err != nil || after.Key != feed.Key || after.Cursor != feed.Cursor || after.Owed != feed.Owed || after.BundleHash != feed.BundleHash || after.Status != feed.Status {
@@ -369,7 +369,7 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	return result
 }
 
-func (s *joinedRetainedScenario) start() {
+func (s *joinedRetainedScenario) start(wantModels ...string) {
 	before := len(s.model.Requests())
 	s.process = startReleaseServe(s.t, s.spec)
 	if err := s.process.waitReady(s.ctx); err != nil {
@@ -381,7 +381,10 @@ func (s *joinedRetainedScenario) start() {
 			modelCalls[answer.Model]++
 		}
 	}
-	want := map[string]int{"memory": 1, "retry": 1, "dead": 1, "unused-investigator": 1}
+	want := make(map[string]int, len(wantModels))
+	for _, model := range wantModels {
+		want[model] = 1
+	}
 	if !reflect.DeepEqual(modelCalls, want) {
 		s.t.Fatalf("startup model requests = %v, want %v", modelCalls, want)
 	}
