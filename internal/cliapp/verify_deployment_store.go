@@ -187,6 +187,44 @@ type verifyRetainedAdmissionInventory struct {
 	actorsOK bool
 }
 
+func inspectSecretsCheckChannels(ctx context.Context, repo string, paths CLISourcePaths, cfg RuntimeConfigLoadResult, source semanticview.Source, observe func(context.Context, channelonboarding.RetainedActivationReader, []channelonboarding.Operation) error) (err error) {
+	request, schema, err := prepareVerifySelectedStoreInspection(ctx, repo, paths, cfg, cliSwarmDirOptions{}, source)
+	if err != nil {
+		return err
+	}
+	bound := verifyLocalDeadline
+	sqlite := request.Selection.Backend == storebackend.BackendSQLite
+	if !sqlite {
+		bound = verifyRemoteDeadline
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	selected, err := storeselected.OpenAdmissionInspection(ctx, request)
+	var absent *storeselected.AbsentSQLiteStore
+	if errors.As(err, &absent) {
+		return observe(ctx, nil, nil)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, selected.Close()) }()
+	_, err = selected.Inspect(ctx, schema, func(snapshot *storeselected.AdmissionSnapshot) error {
+		fresh, err := snapshot.RequiresSchemaPreparation()
+		if err != nil {
+			return err
+		}
+		if sqlite && fresh {
+			return observe(ctx, nil, nil)
+		}
+		registered, err := snapshot.ListDeploymentChannelOnboardingOperations(ctx)
+		if err != nil {
+			return err
+		}
+		return observe(ctx, snapshot, registered)
+	})
+	return err
+}
+
 func inspectVerifyRecoverySnapshot(ctx context.Context, snapshot *storeselected.AdmissionSnapshot, repo string, paths CLISourcePaths, cfg RuntimeConfigLoadResult, source semanticview.Source, opts runtime.WorkflowContractValidationOptions, packBases packartifact.PlatformPackBaseResolver, result *runtime.WorkflowContractValidationResult) *verifyRetainedAdmissionInventory {
 	retained := &verifyRetainedAdmissionInventory{}
 	hash := result.BootReport.SourceArtifactHash
