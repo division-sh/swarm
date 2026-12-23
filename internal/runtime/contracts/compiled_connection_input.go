@@ -261,7 +261,7 @@ func compileInheritedOutputs(bundle *WorkflowContractBundle, pins ConnectionInpu
 			continue
 		}
 		schema, found := authoredReceiverEventSchema(bundle, row)
-		if !found {
+		if !found || bundle.declaresProviderTriggerOutput(row) {
 			continue
 		}
 		previous := out[output]
