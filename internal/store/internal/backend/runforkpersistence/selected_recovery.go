@@ -381,10 +381,10 @@ func recoverSelectedForkTx(ctx context.Context, tx *sql.Tx, owner selectedRecove
 	if err != nil {
 		return result, err
 	}
-	if req.ControlOnly {
+	switch {
+	case req.ControlOnly:
 		return recoverHeldSelectedForkTx(ctx, tx, owner, attempt, req, sqlite, record)
-	}
-	if !record.hasExecution {
+	case !record.hasExecution:
 		if len(req.Cancellations) != 0 {
 			return result, fmt.Errorf("selected cancellation recovery lacks predecessor execution")
 		}
