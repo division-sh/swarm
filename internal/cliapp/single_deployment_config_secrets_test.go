@@ -3,12 +3,23 @@ package cliapp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/division-sh/swarm/internal/channelonboarding"
+	"github.com/division-sh/swarm/internal/operatorchannel"
+	"github.com/division-sh/swarm/internal/runtime/credentials"
+	"github.com/division-sh/swarm/internal/runtime/startupownership"
+	"github.com/division-sh/swarm/internal/store/storetest"
+	"github.com/google/uuid"
 )
 
 func TestSingleDeploymentConfigSecretsSelectProvider(t *testing.T) {
+	t.Run("registered_account_not_checked", testSecretsCheckRegisteredAccount)
 	for _, selection := range []string{"deployment", "locator", "flag", "flag_over_invalid_locator"} {
 		for _, profile := range []struct {
 			backend string
@@ -87,6 +98,145 @@ func TestSingleDeploymentConfigSecretsSelectProvider(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func testSecretsCheckRegisteredAccount(t *testing.T) {
+	isolateCLIAPIConfigEnv(t)
+	unsetSecretEnvForTest(t, "ANTHROPIC_API_KEY")
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(root, "credentials.json"))
+	type result struct {
+		code               int
+		output, diagnostic string
+	}
+	run := func(args ...string) result {
+		code, out, errOut := executeRootCommandWithInput(t.Context(), project, args, "")
+		return result{code: code, output: out, diagnostic: errOut}
+	}
+	writeWorkflowValidationFixtureFile(t, filepath.Join(project, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+	writeWorkflowValidationFixtureFile(t, filepath.Join(project, "schema.yaml"), "stages: []\ninputs: [inbound.telegram.raw]\n")
+	if got := run("import", "telegram"); got.code != 0 {
+		t.Fatalf("import fixture pack: code=%d\n%s%s", got.code, got.output, got.diagnostic)
+	}
+	selected := storetest.StartSQLiteRuntimeStore(t)
+	writeWorkflowValidationFixtureFile(t, filepath.Join(project, ".swarm", "swarm.yaml"), fmt.Sprintf("store:\n  backend: sqlite\n  sqlite:\n    path: %q\n", selected.Path()))
+	check := func() result { return run("secrets", "check", "--json") }
+	const declaredKey = "telegram.webhook_signing_secret"
+	assertDeclaredChecked := func(phase string) {
+		t.Helper()
+		got := check()
+		if got.code != CLIExitRuntime || got.diagnostic != "" ||
+			!strings.Contains(got.output, declaredKey) || strings.Contains(got.output, "not_checked") {
+			t.Fatalf("%s must check the declared key: code=%d\n%s%s", phase, got.code, got.output, got.diagnostic)
+		}
+	}
+	assertDeclaredChecked("no registration")
+	lease, err := selected.AcquireProcessCapability(t.Context(), startupownership.AcquireRequest{
+		OwnerID: "credential-check-fixture", BootID: uuid.NewString(), RuntimeInstanceID: uuid.NewString(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := lease.Release(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	ctx, err := startupownership.WithProcessMutationAuthority(t.Context(), lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	principal, err := selected.EnsureOperatorPrincipal(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const registeredKey = "test.registration.signer"
+	operations := selected.DeploymentChannelOperations()
+	reserve := func(account string) channelonboarding.Operation {
+		t.Helper()
+		id := uuid.NewString()
+		op, err := operations.ReserveChannelOnboarding(ctx, channelonboarding.StartRequest{
+			DeploymentRegistration: true, ExpectedAccount: account, OperationID: id, RequestKeyHash: id, RequestHash: id, PrincipalID: principal.ID,
+			Verb: channelonboarding.VerbConnect, Provider: "telegram", Posture: channelonboarding.ActivationWebhookRegistration, Ceremony: channelonboarding.CeremonyAccountLink,
+			Interface: operatorchannel.InterfaceIdentity{InterfaceRef: operatorchannel.InterfaceHITLChannelV2, ChannelPackID: "provider.telegram.hitl_channel",
+				ChannelPackVersion: "0.1.0", ChannelManifestHash: "sha256:manifest", SemanticGeneration: "sha256:plan"},
+			CredentialReservations: []channelonboarding.CredentialReservation{{Role: "signing", StoreKey: registeredKey}}, RequestedAt: now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return op
+	}
+	advance := func(op channelonboarding.Operation, req channelonboarding.AdvanceRequest) channelonboarding.Operation {
+		t.Helper()
+		req.OperationID, req.ExpectedRevision, req.Now = op.OperationID, op.Revision, time.Now().UTC()
+		next, err := operations.AdvanceChannelOnboarding(ctx, req)
+		if err != nil {
+			t.Fatalf("registration phase %s: %v", req.Phase, err)
+		}
+		return next
+	}
+	pair := func(op channelonboarding.Operation) channelonboarding.Operation {
+		op = advance(op, channelonboarding.AdvanceRequest{Phase: channelonboarding.PhaseCredentialsAdmitted, ReplaceCredentialAdmissions: true,
+			CredentialAdmissions: []channelonboarding.CredentialAdmission{{Role: "signing", StoreKey: registeredKey, Kind: channelonboarding.CredentialAdmissionObserved,
+				ValueSeal: credentials.ValueSeal("credential-value-seal-v1:" + strings.Repeat("a", 64))}}})
+		op = advance(op, channelonboarding.AdvanceRequest{Phase: channelonboarding.PhaseActivatingProvider})
+		return advance(op, channelonboarding.AdvanceRequest{Phase: channelonboarding.PhaseAwaitingExternalIdentity, AccountReference: op.ExpectedAccount})
+	}
+	operation := reserve("420079")
+	assertDeclaredChecked("reservation only")
+	operation = pair(operation)
+	assertDeclaredChecked("paired but unconfirmed")
+	operation = advance(operation, channelonboarding.AdvanceRequest{Phase: operation.Phase, ConfirmAccount: true})
+	if !operation.AccountConfirmed {
+		t.Fatal("fixture did not confirm the registered account")
+	}
+	const notice = "not checked: telegram account at .; its credentials belong to the connection, and swarm serve checks them at start\n"
+	textCheck := func() result { return run("secrets", "check") }
+	if got := textCheck(); got.code != 0 || got.diagnostic != "" || got.output != notice+"all checked secrets are present\n" {
+		t.Fatalf("registered account notice: code=%d\n%s%s", got.code, got.output, got.diagnostic)
+	}
+	var report struct {
+		OK         bool
+		Missing    []json.RawMessage
+		NotChecked []struct{ Provider, Folder string } `json:"not_checked"`
+	}
+	got := check()
+	if err := json.Unmarshal([]byte(got.output), &report); err != nil || got.code != 0 || got.diagnostic != "" || !report.OK ||
+		len(report.Missing) != 0 || len(report.NotChecked) != 1 || report.NotChecked[0].Provider != "telegram" ||
+		report.NotChecked[0].Folder != "." || strings.Contains(got.output, declaredKey) || strings.Contains(got.output, registeredKey) {
+		t.Fatalf("registered account JSON: code=%d json=%v\n%s%s", got.code, err, got.output, got.diagnostic)
+	}
+	agentPath := filepath.Join(project, "agents.yaml")
+	writeWorkflowValidationFixtureFile(t, agentPath, "reviewer:\n  model: regular\n  intent: {inline: 'Review the incoming message.'}\n  subscriptions: [inbound.telegram.raw]\n")
+	got = textCheck()
+	if got.code != CLIExitRuntime || got.diagnostic != "" ||
+		!strings.Contains(got.output, "ANTHROPIC_API_KEY") || !strings.HasSuffix(got.output, notice) ||
+		strings.Contains(got.output, declaredKey) || strings.Contains(got.output, registeredKey) {
+		t.Fatalf("unchecked account hid a checked missing secret: code=%d\n%s%s", got.code, got.output, got.diagnostic)
+	}
+	after, err := operations.GetChannelOnboarding(ctx, operation.OperationID)
+	if err != nil || after.Revision != operation.Revision || after.Phase != operation.Phase {
+		t.Fatalf("check changed the registration: before=%d/%s after=%d/%s err=%v",
+			operation.Revision, operation.Phase, after.Revision, after.Phase, err)
+	}
+	if err := os.Remove(agentPath); err != nil {
+		t.Fatal(err)
+	}
+	advance(operation, channelonboarding.AdvanceRequest{Phase: channelonboarding.PhaseRetired, FailureCode: "native_account_revoked"})
+	assertDeclaredChecked("retired confirmed account")
+	failed := pair(reserve("420080"))
+	failed = advance(failed, channelonboarding.AdvanceRequest{Phase: failed.Phase, ConfirmAccount: true})
+	advance(failed, channelonboarding.AdvanceRequest{Phase: channelonboarding.PhaseFailed, FailureCode: "fixture_failure"})
+	assertDeclaredChecked("failed confirmed account")
+	badStore := filepath.Join(root, "bad.db")
+	writeWorkflowValidationFixtureFile(t, badStore, "not a SQLite database")
+	writeWorkflowValidationFixtureFile(t, filepath.Join(project, ".swarm", "swarm.yaml"), fmt.Sprintf("store:\n  backend: sqlite\n  sqlite:\n    path: %q\n", badStore))
+	if got := check(); got.code != CLIExitRuntime || got.diagnostic == "" || json.Valid([]byte(got.output)) || strings.Contains(got.output+got.diagnostic, "not checked") {
+		t.Fatalf("unreadable store became a successful or unchecked result: code=%d\n%s%s", got.code, got.output, got.diagnostic)
 	}
 }
 
