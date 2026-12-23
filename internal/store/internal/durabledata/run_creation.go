@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	runtimedata "github.com/division-sh/swarm/internal/durabledata"
+	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 )
 
 // RunCreationPlan is the typed handoff between durable data admission and the
@@ -57,7 +59,7 @@ func (plan *RunCreationPlan) ConsumeDeploymentFeeds() ([]runtimedata.DeploymentF
 	return append([]runtimedata.DeploymentFeed(nil), plan.feeds...), nil
 }
 
-func PrepareRunCreationTx(o *Owner, ctx context.Context, tx *sql.Tx, command runtimedata.RunCreationCommand) (RunCreationPlan, error) {
+func PrepareRunCreationTx(o *Owner, ctx context.Context, tx *sql.Tx, command runtimedata.RunCreationCommand, prices runlifecycle.RunPriceDecision) (RunCreationPlan, error) {
 	if o == nil {
 		return RunCreationPlan{}, fmt.Errorf("durable data owner is required")
 	}
@@ -83,6 +85,16 @@ func PrepareRunCreationTx(o *Owner, ctx context.Context, tx *sql.Tx, command run
 		return RunCreationPlan{}, err
 	} else if exists {
 		return RunCreationPlan{}, runtimedata.NewDomainError(runtimedata.CodeRunDataImmutable, "run %s already exists and cannot acquire run-creation data", canonical.RunID)
+	}
+	root, present, err := correlation.RootAdmissionFromContext(ctx)
+	if err != nil {
+		return RunCreationPlan{}, err
+	}
+	if !present || root.BundleHash() != canonical.BundleHash {
+		return RunCreationPlan{}, runlifecycle.ErrSourcePriceFactMissing
+	}
+	if err := prices.Check(canonical.RunID, root.Reference(), "."); err != nil {
+		return RunCreationPlan{}, err
 	}
 
 	return prepareRunDataTx(o, ctx, tx, canonical, hash, requestJSON, "")
