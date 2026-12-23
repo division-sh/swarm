@@ -30,12 +30,18 @@ import (
 // ManagedProviderBootChecks is process-local evidence, not a capability or a
 // durable startup receipt. Its records can only be filled by actual checks.
 type ManagedProviderBootChecks struct {
-	config  string
-	source  string
-	image   string
-	starts  map[string]json.RawMessage
-	keys    map[string]llmselection.Profile
-	targets map[string]struct{}
+	config          string
+	source          string
+	image           string
+	starts          map[string]json.RawMessage
+	credentialSeals map[string]llmselection.Profile
+	answers         map[providerStartupAnswerKey]struct{}
+	targets         map[string]struct{}
+}
+
+type providerStartupAnswerKey struct {
+	credentialSeal string
+	concreteModel  string
 }
 
 func ObserveManagedProviderBootChecks(ctx context.Context, cfg *config.Config, source semanticview.Source, options WorkflowContractValidationOptions, targets []ManagedProviderCheckTarget, discovered map[string]mcp.DiscoveredTool, inspection workspace.Resolver, docker *workspace.DockerManager, listenAddr string, injected ...llm.Runtime) (_ *ManagedProviderBootChecks, retErr error) {
@@ -43,7 +49,10 @@ func ObserveManagedProviderBootChecks(ctx context.Context, cfg *config.Config, s
 	if err != nil {
 		return nil, err
 	}
-	checks := &ManagedProviderBootChecks{config: configHash, starts: map[string]json.RawMessage{}, keys: map[string]llmselection.Profile{}, targets: map[string]struct{}{}}
+	checks := &ManagedProviderBootChecks{
+		config: configHash, starts: map[string]json.RawMessage{}, targets: map[string]struct{}{},
+		credentialSeals: map[string]llmselection.Profile{}, answers: map[providerStartupAnswerKey]struct{}{},
+	}
 	bundle, ok := semanticview.Bundle(source)
 	if !ok || bundle == nil || bundle.SourceArtifact == nil {
 		return nil, fmt.Errorf("managed provider startup requires bundle-backed source")
@@ -88,7 +97,7 @@ func (checks *ManagedProviderBootChecks) observeTarget(ctx context.Context, cfg 
 	if err != nil {
 		return err
 	}
-	group, err := providerCheckHash([]string{selection.Profile.Provider, credential.Key, credential.Value})
+	seal, err := providerStartupCredentialSeal(selection.Profile, credential)
 	if err != nil {
 		return err
 	}
@@ -107,12 +116,14 @@ func (checks *ManagedProviderBootChecks) observeTarget(ctx context.Context, cfg 
 			return err
 		}
 	}
-	if _, answered := checks.keys[group]; !answered {
+	answer := providerStartupAnswerKey{seal, model.ConcreteModel}
+	if _, answered := checks.answers[answer]; !answered {
 		if err := observeManagedProviderAnswer(ctx, cfg, selection.Profile, model, captured, target, docker, *projection, checks.image, override); err != nil {
 			return err
 		}
-		checks.keys[group] = selection.Profile
+		checks.answers[answer] = struct{}{}
 	}
+	checks.credentialSeals[seal] = selection.Profile
 	key, err := providerCheckHash(target)
 	if err != nil {
 		return err
@@ -139,7 +150,7 @@ func (checks *ManagedProviderBootChecks) observeStartupPlan(ctx context.Context,
 		return err
 	}
 	native := tools.NativeToolAdmissionOptions{ProviderContract: contract, Credentials: options.Credentials, Workspaces: inspection}
-	definitions, capabilities, err := tools.PrepareActorToolAdmission(ctx, source, target.Actor, discovered, native)
+	definitions, capabilities, err := tools.PrepareActorStartupToolAdmission(ctx, source, target.Actor, discovered, native)
 	if err != nil {
 		return err
 	}
@@ -148,7 +159,7 @@ func (checks *ManagedProviderBootChecks) observeStartupPlan(ctx context.Context,
 		return err
 	}
 	// Re-read the delivered definition producer, not the compiled planned names.
-	delivered, _, err := tools.PrepareActorToolAdmission(ctx, source, target.Actor, discovered, native)
+	delivered, _, err := tools.PrepareActorStartupToolAdmission(ctx, source, target.Actor, discovered, native)
 	if err != nil {
 		return err
 	}
@@ -267,12 +278,12 @@ func (c *ManagedProviderBootChecks) ValidateConfiguration(ctx context.Context, c
 	if err != nil || c == nil || hash != c.config {
 		return errors.Join(fmt.Errorf("managed provider startup inputs changed"), err)
 	}
-	for expected, profile := range c.keys {
+	for expected, profile := range c.credentialSeals {
 		credential, err := credentials.Resolve(ctx, profile)
 		if err != nil {
 			return err
 		}
-		actual, err := providerCheckHash([]string{profile.Provider, credential.Key, credential.Value})
+		actual, err := providerStartupCredentialSeal(profile, credential)
 		if err != nil || actual != expected {
 			return errors.Join(fmt.Errorf("managed provider startup inputs changed"), err)
 		}
@@ -366,15 +377,26 @@ func (c *ManagedProviderBootChecks) validateTargets(ctx context.Context, cfg *co
 		if err != nil {
 			return err
 		}
-		group, err := providerCheckHash([]string{selection.Profile.Provider, credential.Key, credential.Value})
+		seal, err := providerStartupCredentialSeal(selection.Profile, credential)
 		if err != nil {
 			return err
 		}
-		if _, found := c.keys[group]; !found {
+		if _, found := c.credentialSeals[seal]; !found {
+			return fmt.Errorf("managed provider startup inputs changed")
+		}
+		model, err := llmselection.ResolveModel(selection.ModelProfile, llmselection.ModelResolution{Model: candidate.config.Model, Models: cfg.LLM.Models})
+		if err != nil {
+			return err
+		}
+		if _, found := c.answers[providerStartupAnswerKey{seal, model.ConcreteModel}]; !found {
 			return fmt.Errorf("managed provider startup inputs changed")
 		}
 	}
 	return nil
+}
+
+func providerStartupCredentialSeal(profile llmselection.Profile, credential llm.ProviderCredential) (string, error) {
+	return providerCheckHash([]string{profile.Provider, credential.Key, credential.Value})
 }
 
 func providerCheckHash(value any) (string, error) {

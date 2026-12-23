@@ -328,6 +328,10 @@ func (e *Executor) RoleScopedEntityToolNamesForActor(actor models.AgentConfig) m
 	e.mu.RLock()
 	source := e.workflowSource
 	e.mu.RUnlock()
+	return roleScopedEntityToolNames(source, actor)
+}
+
+func roleScopedEntityToolNames(source semanticview.Source, actor models.AgentConfig) map[string]struct{} {
 	contract, ok := entityruntime.ResolveForActor(source, actor)
 	if !ok {
 		return nil

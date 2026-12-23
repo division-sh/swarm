@@ -54,7 +54,7 @@ func ObserveInjectedStartupAnswer(ctx context.Context, cfg *config.Config, profi
 }
 
 // ObserveProviderStartupAnswer completes a single no-tool request. Grouping by
-// provider/credential belongs to the boot stage, not to this transport owner.
+// provider, credential and model belongs to the boot stage, not to this transport owner.
 func ObserveProviderStartupAnswer(ctx context.Context, cfg *config.Config, profile llmselection.Profile, model llmselection.ResolvedModel, credentials ProviderCredentialResolver, target *workspace.Target) error {
 	if cfg == nil {
 		return fmt.Errorf("admitted runtime configuration is required")
