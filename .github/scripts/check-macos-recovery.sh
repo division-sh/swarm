@@ -15,8 +15,36 @@ jq -e --slurpfile selection test-results/plan/ci-selection.json --arg sha "$EXEC
    .workflow_run_id == $run and .workflow_attempt == $attempt)
 ' "$plan" >/dev/null
 
+fetch_job_page() {
+  local route=$1 reply try
+  for (( try=1; try<=4; try++ )); do
+    if reply=$(gh api "$route"); then
+      printf '%s\n' "$reply"
+      return 0
+    fi
+    if (( try < 4 )); then sleep 1; fi
+  done
+  printf 'Job page unavailable after 4 tries: %s\n' "$route" >&2
+  return 1
+}
+
+attempt_jobs() {
+  local route="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$1/jobs?per_page=30"
+  local reply total page=1 pages=()
+  while :; do
+    reply=$(fetch_job_page "$route&page=$page") || return 1
+    pages+=("$reply")
+    if (( page == 1 )); then
+      total=$(jq -er '.total_count | select(type == "number" and . >= 0 and . == floor)' <<<"$reply") || return 1
+    fi
+    if (( page * 30 >= total )); then break; fi
+    (( page+=1 ))
+  done
+  printf '%s\n' "${pages[@]}" | jq -s .
+}
+
 for (( attempt=1; attempt<=GITHUB_RUN_ATTEMPT; attempt++ )); do
-  gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=100"
+  attempt_jobs "$attempt" || exit 1
 done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg execution "$EXECUTION_SHA" --arg check "$SELECTION_CHECK" \
   --argjson run "$GITHUB_RUN_ID" --argjson current "$GITHUB_RUN_ATTEMPT" --argjson producer "$PLAN_ATTEMPT" '
   def provenance: "Run \($run), workflow head \($head), execution SHA \($execution)";

@@ -123,7 +123,7 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fault := range []string{"", "third", "runner", "step", "null", "omitted", "mac_red", "prior_red", "missing", "foreign", "duplicate", "other_rerun", "third_rerun", "copy_null", "copy_empty", "copy_invalid_timestamp", "third_mistyped", "producer", "wrong_report", "incomplete_page"} {
+	for _, fault := range []string{"", "third", "runner", "step", "null", "omitted", "mac_red", "prior_red", "missing", "foreign", "duplicate", "other_rerun", "third_rerun", "copy_null", "copy_empty", "copy_invalid_timestamp", "third_mistyped", "producer", "wrong_report", "incomplete_page", "retry_page", "exhaust_page", "bad_second_count"} {
 		t.Run(fault, func(t *testing.T) {
 			dir := t.TempDir()
 			write := func(name string, raw []byte) {
@@ -193,6 +193,10 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 				attempt = 3
 			case "producer":
 				budget = "2"
+			case "retry_page", "exhaust_page", "bad_second_count":
+				for i := range 19 {
+					prior = append(prior, job(30+i, 1, fmt.Sprintf("Other proof %d", i), "success"))
+				}
 			}
 			attempts := [][]map[string]any{prior}
 			for n := 2; n <= attempt; n++ {
@@ -217,20 +221,41 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 				attempts = append(attempts, rows)
 			}
 			for i, rows := range attempts {
-				total := len(rows)
-				if fault == "incomplete_page" {
-					total++
+				for start := 0; start < len(rows); start += 30 {
+					total := len(rows)
+					if fault == "incomplete_page" || fault == "bad_second_count" && i == 1 && start == 30 {
+						total++
+					}
+					raw, _ := json.Marshal(map[string]any{"total_count": total, "jobs": rows[start:min(start+30, len(rows))]})
+					write(fmt.Sprintf("attempt-%d-page-%d.json", i+1, 1+start/30), raw)
 				}
-				raw, _ := json.Marshal([]any{map[string]any{"total_count": total, "jobs": rows}})
-				write(fmt.Sprintf("attempt-%d.json", i+1), raw)
 			}
-			write("gh", []byte("#!/bin/bash\n[[ $* =~ attempts/([123])/jobs ]] || exit 2\ncat \"attempt-${BASH_REMATCH[1]}.json\"\n"))
+			write("gh", []byte(`#!/bin/bash
+[[ $* =~ attempts/([123])/jobs\?per_page=30\&page=([0-9]+)$ ]] || exit 2
+page="attempt-${BASH_REMATCH[1]}-page-${BASH_REMATCH[2]}"
+cat "$page.json" || exit 2
+if [[ $page == attempt-2-page-2 && -n $MOCK_PAGE_FAILURES ]]; then
+  count=0
+  if [[ -f page-tries ]]; then read -r count < page-tries; fi
+  count=$((count+1)); printf '%s\n' "$count" > page-tries
+  if (( count <= MOCK_PAGE_FAILURES )); then exit 1; fi
+fi
+`))
+			write("sleep", []byte("#!/bin/sh\nexit 0\n"))
+			failures := map[string]string{"retry_page": "3", "exhaust_page": "4"}[fault]
 			cmd := exec.Command("bash", script)
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "GITHUB_REPOSITORY=division-sh/swarm", "GITHUB_RUN_ID=42", fmt.Sprintf("GITHUB_RUN_ATTEMPT=%d", attempt), "PLAN_ATTEMPT=1", "BUDGET_ATTEMPT="+budget, "EXECUTION_SHA=execution", "WORKFLOW_HEAD_SHA=head", "PLAN_DIGEST=plan", "SELECTION_CHECK=tier", "SELECTION_DIGEST=report", "GITHUB_STEP_SUMMARY=summary")
+			cmd.Env = append(cmd.Env, "MOCK_PAGE_FAILURES="+failures)
 			output, err := cmd.CombinedOutput()
-			if (err == nil) != (fault == "" || fault == "third") || (err == nil && !strings.Contains(string(output), fmt.Sprintf("macOS proof and summary: attempt %d. CI plan, selection, proof jobs and timing budget: attempt 1.", attempt))) {
+			if (err == nil) != (fault == "" || fault == "third" || fault == "retry_page") || (err == nil && !strings.Contains(string(output), fmt.Sprintf("macOS proof and summary: attempt %d. CI plan, selection, proof jobs and timing budget: attempt 1.", attempt))) {
 				t.Fatalf("unexpected recovery result: %v\n%s", err, output)
+			}
+			if failures != "" {
+				tries, readErr := os.ReadFile(filepath.Join(dir, "page-tries"))
+				if readErr != nil || string(tries) != "4\n" {
+					t.Fatalf("page retry count = %q, want 4: %v", tries, readErr)
+				}
 			}
 			const identity = "Run 42, workflow head head, execution SHA execution"
 			want := map[string]string{
@@ -244,6 +269,8 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 			switch fault {
 			case "other_rerun", "third_rerun", "copy_null", "copy_empty", "copy_invalid_timestamp", "third_mistyped":
 				want = "Go proof batch (job 202, attempt 2, completed/success)"
+			case "bad_second_count":
+				want = "invalid, duplicate or incomplete jobs for attempt 2"
 			}
 			if want != "" {
 				summary, readErr := os.ReadFile(filepath.Join(dir, "summary"))
