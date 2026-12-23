@@ -17,11 +17,12 @@ type Slack struct {
 	Calls         atomic.Int64
 	SideEffects   chan Call
 	TokenRequests chan url.Values
+	RefusedAuth   chan string
 }
 
 func NewSlack(t testing.TB) *Slack {
 	t.Helper()
-	fake := &Slack{SideEffects: make(chan Call, 8), TokenRequests: make(chan url.Values, 8)}
+	fake := &Slack{SideEffects: make(chan Call, 8), TokenRequests: make(chan url.Values, 8), RefusedAuth: make(chan string, 8)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/oauth.v2.access", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -69,6 +70,15 @@ func NewSlack(t testing.TB) *Slack {
 		}
 		auth := r.Header.Get("Authorization")
 		text := fmt.Sprint(body["text"])
+		if text == "always unauthorized" {
+			select {
+			case fake.RefusedAuth <- auth:
+			default:
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "token_expired"})
+			return
+		}
 		if auth == "Bearer fresh-token" && text == "needs 401 refresh" {
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "token_expired"})

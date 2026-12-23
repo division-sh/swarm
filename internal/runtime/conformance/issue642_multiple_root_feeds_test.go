@@ -5,17 +5,110 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/apiidempotency"
 	"github.com/division-sh/swarm/internal/durabledata"
 	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/google/uuid"
 )
+
+func TestIssue642RowsBatchForkSettlesEveryPendingFeedBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			repo := conformanceRepoRoot(t)
+			bundle, err := contracts.LoadWorkflowContractBundleWithOverrides(repo, canonicalrouting.CopyTwoRootDeploymentFeeds(t), contracts.DefaultPlatformSpecFile(repo))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := newDeploymentResourceFixtureWithSource(t, backend, semanticview.Wrap(bundle))
+			// Close ordinary issuance before publishing. The fork uses its own selected executor.
+			f.runtime.fanOutServing.Close()
+			source, batch := uuid.NewString(), uuid.NewString()
+			prepareDeploymentRowsFixtureRun(t, f, source, ".")
+			live, found, err := f.selected.(runlifecycle.LiveRunReader).LoadLiveRun(f.ctx, runlifecycle.LiveRunScope{FlowPath: "."})
+			if err != nil || !found || live.RunID != source {
+				t.Fatalf("original live run: %+v found=%t err=%v", live, found, err)
+			}
+			payloads := map[string]string{"root.ready": `{"account_id":"first","document":{"source":"first-version"}}`, "root.other.ready": `{"account_id":"second","document":{"source":"second-version"}}`}
+			command := durabledata.RunCreationCommand{PublicationID: batch, RunID: source, Actor: "operator", BundleHash: f.runtime.sourceArtifactFact.BundleHash()}
+			for _, event := range []string{"root.ready", "root.other.ready"} {
+				ref, err := durabledata.ParseDeclarationRef(".", event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				command.Data.Imports = append(command.Data.Imports, durabledata.FusedImport{Declaration: ref, SourceInvocationID: uuid.NewString(), ExpectedHead: durabledata.AbsentHead(), InputFormat: "jsonl", Input: []byte(payloads[event] + "\n")})
+			}
+			receipt, err := f.runtime.bus.PublishDeploymentFeedsAcknowledged(f.ctx, command, apiidempotency.Request{Method: "run.start", Actor: apiidempotency.BearerActor("operator"), Now: time.Now().UTC(), TTL: time.Hour}, live)
+			if err != nil || !receipt.Acknowledged || receipt.Record.Summary.Kind != "rows_publication" || receipt.Record.Summary.PublicationID != batch || len(receipt.Record.DeploymentFeedIDs()) != 2 {
+				t.Fatalf("two-feed rows batch: %+v err=%v", receipt.Record, err)
+			}
+			versions := map[string]durabledata.VersionID{}
+			for _, item := range receipt.Record.Evidence.RunBinding {
+				if item.Import != nil {
+					versions[item.Import.Declaration.EventName] = item.Import.Candidate.VersionID
+				}
+			}
+			planner := f.selected.(interface {
+				PlanRunFork(context.Context, runfork.RunForkPlanRequest) (runfork.RunForkPlan, error)
+			})
+			plan, err := planner.PlanRunFork(f.ctx, runfork.RunForkPlanRequest{SourceRunID: source, PublicationID: batch})
+			if err != nil || plan.ForkPoint.Kind != runfork.RunForkPointStateRevision || len(plan.FanOutObligations) != 2 {
+				t.Fatalf("fixed rows batch cut: %+v err=%v", plan, err)
+			}
+			batchFeeds, seen := receipt.Record.DeploymentFeedIDs(), map[string]bool{}
+			for _, obligation := range plan.FanOutObligations {
+				intent, feed := obligation.Intent, obligation.Intent.Request.Deployment
+				if feed == nil || feed.Publication != batch || !slices.Contains(batchFeeds, feed.PublicationID()) || seen[feed.PublicationID()] || versions[feed.Declaration.EventName] != feed.VersionID || intent.Request.Cardinality != 1 || intent.Cursor != 0 || len(obligation.Outcomes) != 0 {
+					t.Fatalf("batch cut must retain each exact pending feed once: %+v", obligation)
+				}
+				seen[feed.PublicationID()] = true
+			}
+			owner, _ := deploymentForkOwner(t, f)
+			server := deploymentForkServer(t, f, owner)
+			params := map[string]any{"source_run_id": source, "publication_id": batch, "bundle_hash": command.BundleHash, "idempotency_key": uuid.NewString()}
+			result, rpcErr := deploymentForkRPC(t, f.ctx, server, params)
+			if len(rpcErr) != 0 || result.ForkRunID == "" || result.ForkRunID == source || result.ForkRevision != plan.ForkPoint.Revision {
+				t.Fatalf("served rows batch fork: %+v error=%s", result, rpcErr)
+			}
+			waitNotifyAllChildrenRuntimeWithin(t, f.runtime, result.ForkRunID, 30*time.Second)
+			outcomes, err := storetest.ReadFanOutPublishedOutcomeStorage(f.ctx, f.selected, result.ForkRunID)
+			if err != nil || len(outcomes) != 2 {
+				t.Fatalf("batch child committed outcomes: %+v err=%v", outcomes, err)
+			}
+			events := map[string]bool{}
+			for _, outcome := range outcomes {
+				if outcome.Ordinal != 0 || outcome.Kind != "committed" || outcome.EventID == "" || events[outcome.EventID] {
+					t.Fatalf("batch child committed event must be distinct: %+v", outcome)
+				}
+				events[outcome.EventID] = true
+			}
+			readServer := f.operatorServer(t)
+			for eventName, raw := range payloads {
+				var want map[string]any
+				if err := json.Unmarshal([]byte(raw), &want); err != nil {
+					t.Fatal(err)
+				}
+				page := deploymentResourcePublicEventsByName(t, f.ctx, readServer, result.ForkRunID, eventName, "")
+				if len(page.Events) != 1 || page.NextCursor != "" {
+					t.Fatalf("batch child %s event page: %+v", eventName, page)
+				}
+				event := page.Events[0]
+				if !events[event.EventID] || !reflect.DeepEqual(event.Payload, want) || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "delivered" {
+					t.Fatalf("batch child %s did not replay the exact feed once: %+v", eventName, event)
+				}
+				delete(events, event.EventID)
+			}
+		})
+	}
+}
 
 func TestIssue642MultipleRootFeedsStartForkAndRestartBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
