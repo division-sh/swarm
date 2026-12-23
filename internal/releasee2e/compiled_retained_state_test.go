@@ -100,6 +100,14 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		if err := json.Unmarshal(request.Body, &body); err != nil {
 			return llmapi.Reply{}, err
 		}
+		if reply, boot := llmapi.StartupAnswer(request); boot {
+			switch body.Model {
+			case "memory", "retry", "dead", "unused-investigator":
+				return reply, nil
+			default:
+				return llmapi.Reply{}, fmt.Errorf("unexpected startup model %q", body.Model)
+			}
+		}
 		mu.Lock()
 		counts[body.Model]++
 		ordinal := counts[body.Model]
@@ -362,9 +370,20 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 }
 
 func (s *joinedRetainedScenario) start() {
+	before := len(s.model.Requests())
 	s.process = startReleaseServe(s.t, s.spec)
 	if err := s.process.waitReady(s.ctx); err != nil {
 		s.t.Fatalf("joined scenario readiness: %v\n%s", err, s.process.output.String())
+	}
+	modelCalls := map[string]int{}
+	for _, request := range s.model.Requests()[before:] {
+		if answer, startup := llmapi.StartupAnswer(request); startup {
+			modelCalls[answer.Model]++
+		}
+	}
+	want := map[string]int{"memory": 1, "retry": 1, "dead": 1, "unused-investigator": 1}
+	if !reflect.DeepEqual(modelCalls, want) {
+		s.t.Fatalf("startup model requests = %v, want %v", modelCalls, want)
 	}
 }
 
@@ -706,7 +725,7 @@ func (s *joinedRetainedScenario) memoryTranscript() []any {
 	s.t.Helper()
 	var transcript []any
 	var recorded [][]any
-	for _, request := range s.model.Requests() {
+	for _, request := range llmapi.ActorRequests(s.model.Requests()) {
 		body := joinedDecode(s.t, request.Body).(map[string]any)
 		if body["model"] == "memory" {
 			recorded = append(recorded, body["messages"].([]any))

@@ -34,7 +34,6 @@ const (
 	fakeDockerHelperEnv            = "RELEASE_E2E_DOCKER_HELPER"
 	fakeDockerRootEnv              = "RELEASE_E2E_DOCKER_ROOT"
 	fakeDockerMCPEmitGateEnv       = "RELEASE_E2E_MCP_EMIT_GATE"
-	releaseDisposableReadStateEnv  = "RELEASE_E2E_DISPOSABLE_READ_STATE"
 	releaseE2EOAuthToken           = "release-e2e-oauth-value"
 	releaseE2ERawMCPURL            = "http://host.docker.internal:8082/mcp"
 	releaseE2EHostMCPURL           = "http://127.0.0.1:8082/mcp"
@@ -1235,7 +1234,7 @@ target:
 			return invocation, fmt.Errorf("Claude live exec workdir = %q, want %q", workdir, releaseE2EAgentWorkdir)
 		}
 	}
-	if err := validateReleaseClaudeArgs(invocation.commandArgs[1:], invocation.startup, false); err != nil {
+	if err := validateReleaseClaudeArgs(invocation.commandArgs[1:], invocation.startup); err != nil {
 		return invocation, err
 	}
 	invocation.sessionID = dockerOptionValue(invocation.commandArgs, "--session-id")
@@ -1253,7 +1252,7 @@ target:
 	return invocation, nil
 }
 
-func validateReleaseClaudeArgs(args []string, startup, disposable bool) error {
+func validateReleaseClaudeArgs(args []string, startup bool) error {
 	valueFlags := map[string]string{}
 	boolFlags := map[string]bool{}
 	valueNames := map[string]bool{
@@ -1320,9 +1319,6 @@ func validateReleaseClaudeArgs(args []string, startup, disposable bool) error {
 	wantTools := releaseE2ELiveAllowedTools()
 	if startup {
 		wantTools = releaseE2EStartupAllowedTools()
-		if disposable && (os.Getenv(releaseDisposableReadStateEnv) == "1" || os.Getenv(releaseResourceReadEnv) == "1") {
-			wantTools = releaseE2EDisposableReadStateTools()
-		}
 	}
 	if os.Getenv(releaseResourceReadEnv) == "1" {
 		if resumed {
