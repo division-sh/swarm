@@ -24,30 +24,26 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 	configureStandingLifecycleCredentials(t)
 	source := canonicalrouting.CopyLifecycleEmitter(t, canonicalrouting.LifecycleGateSharedEvent)
 	candidate := canonicalrouting.CopyLifecycleEmitter(t, canonicalrouting.LifecycleGateSharedEvent)
-	manifest := filepath.Join(candidate, "manifest.yaml")
-	body, err := os.ReadFile(manifest)
-	if err != nil {
-		t.Fatal(err)
+	for _, root := range []string{source, candidate} {
+		replaceDriftFixtureSource(t, root, "state.yaml", "result: text\n", "result: text\nverdict: text\n")
+		replaceDriftFixtureSource(t, root, "nodes.yaml", "    advances_to: review\n", "    data_accumulation:\n      writes:\n        - target_field: verdict\n          value: '\"pending\"'\n    advances_to: review\n")
 	}
-	if strings.Count(string(body), "version: 1.0.0") != 1 {
-		t.Fatal("fixture did not have one source version")
-	}
-	if err := os.WriteFile(manifest, []byte(strings.Replace(string(body), "version: 1.0.0", "version: 1.0.1", 1)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	replaceDriftFixtureSource(t, candidate, "manifest.yaml", "version: 1.0.0", "version: 1.0.1")
 	opts, start := lifecycleRestartHarness(t, backend, source)
 	var selected any
 	captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { selected = p.deps.EventStore })
 	first, rt := start()
 	oldBundle := rt.BundleHash
-	seed := func(key string) (string, string) {
-		published := seedServedRunCreatingEvent(t, rt.Runtime, "work.requested", []byte(`{"seed":true}`), key)
-		entity := requireServedEventPublishEntityState(t, rt.DB, backend, published.RunID, "", "review")
-		waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, published.RunID)
-		return published.RunID, entity
+	sibling := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{"event_name": "work.requested", "bundle_hash": oldBundle, "payload": map[string]any{"seed": true}, "idempotency_key": "drift-sibling"})
+	siblingID := sibling.RunID
+	requireServedEventPublishEntityState(t, rt.DB, backend, siblingID, "", "review")
+	waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, siblingID)
+	if landing := pauseServedLandingForCreation(t, rt.Endpoint, oldBundle, "."); landing != siblingID {
+		t.Fatal("publication did not target the deployment's live landing")
 	}
-	heldID, entity := seed("drift-held")
-	siblingID, _ := seed("drift-sibling")
+	heldID := seedServedRunCreatingEvent(t, rt.Runtime, "work.requested", []byte(`{"seed":true}`), "drift-held").RunID
+	entity := requireServedEventPublishEntityState(t, rt.DB, backend, heldID, "", "review")
+	waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, heldID)
 	if heldID == siblingID {
 		t.Fatal("fixture did not create an independent same-source sibling")
 	}
@@ -71,7 +67,7 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 	assertHeldRunStatus(t, rt.Endpoint, heldID, oldBundle)
 	var sibling struct{ Run operatorread.RunHeader }
 	requireServedJSONRPCResult(t, rt.Endpoint, "run.get", map[string]any{"run_id": siblingID}, &sibling)
-	if sibling.Run.BundleHash != rt.BundleHash || sibling.Run.Status == "paused" {
+	if sibling.Run.BundleHash != rt.BundleHash || sibling.Run.Status != "paused" {
 		t.Fatalf("healthy same-source sibling not upgraded: %+v", sibling.Run)
 	}
 	params := map[string]any{"run_id": heldID, "idempotency_key": "continue-held"}
@@ -82,9 +78,25 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 	if after := storetest.ObserveEntityMutationHistory(t, t.Context(), selected, heldID); len(history) == 0 || !reflect.DeepEqual(history, after) {
 		t.Fatal("restart or refused continue changed held mutation history")
 	}
+	requireServedOKJSONRPC(t, rt.Endpoint, "run.continue", map[string]any{"run_id": siblingID, "idempotency_key": "continue-healthy-sibling"})
 	requireServedOKJSONRPC(t, rt.Endpoint, "mailbox.decide", lifecycleGateDecisionParams(t, rt, siblingID, "approve"))
 	requireServedEventPublishEntityState(t, rt.DB, backend, siblingID, "", "done")
 	requireServedOKJSONRPC(t, rt.Endpoint, "run.stop", map[string]any{"run_id": heldID, "idempotency_key": "stop-held"})
+}
+
+func replaceDriftFixtureSource(t *testing.T, root, file, old, next string) {
+	t.Helper()
+	path := filepath.Join(root, file)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(body), old) != 1 {
+		t.Fatalf("fixture source span is not unique in %s", file)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(body), old, next, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func assertHeldRunStatus(t *testing.T, endpoint, runID, bundle string) {
