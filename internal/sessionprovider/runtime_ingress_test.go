@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -93,7 +94,7 @@ func TestWhatsAppRuntimeIncomingPublishesBeforeAcknowledgementBothStores(t *test
 		t.Run(backend+"/registered", func(t *testing.T) {
 			f := newActiveInputFixtureWithTarget(t, backend, false, false, 1, true)
 			var err error
-			f.standing, err = f.selected.ReconcileFlowRun(f.ctx, runlifecycle.LiveRunScope{FlowPath: "."}, sourceartifactfixture.FactFor(f.rooted.Artifact()))
+			f.standing, err = f.selected.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, f.ctx, "."), runlifecycle.LiveRunScope{FlowPath: "."}, sourceartifactfixture.FactFor(f.rooted.Artifact()))
 			if err != nil {
 				t.Fatal(err)
 			}

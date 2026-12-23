@@ -2,6 +2,7 @@ package runtimepersistence
 
 import (
 	"context"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +59,7 @@ func TestServedLiveRunDeclarationHeadBindingBothStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			fact := mustStoreTestSourceArtifactFact(fixture.bundle.SourceArtifact.BundleHash())
-			first, err := store.ReconcileFlowRun(fixture.ctx, runlifecycle.LiveRunScope{FlowPath: "."}, fact)
+			first, err := store.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, fixture.ctx, "."), runlifecycle.LiveRunScope{FlowPath: "."}, fact)
 			if err != nil || !first.Created {
 				t.Fatalf("create served run before data import: %+v err=%v", first, err)
 			}
@@ -89,7 +90,7 @@ func TestServedLiveRunDeclarationHeadBindingBothStores(t *testing.T) {
 			}
 			v1 := importData(durabledata.AbsentHead(), "first")
 			read(first.RunID, v1.Candidate.VersionID)
-			second, err := store.ReconcileFlowRun(fixture.ctx, runlifecycle.LiveRunScope{FlowPath: "nested"}, fact)
+			second, err := store.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, fixture.ctx, "nested"), runlifecycle.LiveRunScope{FlowPath: "nested"}, fact)
 			if err != nil || !second.Created {
 				t.Fatalf("create served run after data import: %+v err=%v", second, err)
 			}
@@ -306,7 +307,7 @@ func TestServedLiveRunDeclarationHeadBindingBothStores(t *testing.T) {
 				t.Fatalf("target without the inherited declaration was not refused at inspection: %v", err)
 			}
 			otherFact := mustStoreTestSourceArtifactFact(other.bundle.SourceArtifact.BundleHash())
-			otherRun, err := otherStore.ReconcileFlowRun(other.ctx, runlifecycle.LiveRunScope{FlowPath: "different"}, otherFact)
+			otherRun, err := otherStore.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, other.ctx, "different"), runlifecycle.LiveRunScope{FlowPath: "different"}, otherFact)
 			if err != nil || !otherRun.Created {
 				t.Fatalf("create compatible second-bundle run: %+v err=%v", otherRun, err)
 			}

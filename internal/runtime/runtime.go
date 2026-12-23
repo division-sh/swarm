@@ -1447,6 +1447,7 @@ func newRuntime(ctx context.Context, deps RuntimeDeps) (*Runtime, error) {
 			ChannelActivations:        rt.ChannelActivations,
 			NativeChannelExecution:    rt.nativeChannelExecution,
 			SourceArtifactFact:        opts.SourceArtifactFact,
+			SourcePrices:              rt.sourcePrices,
 			DecisionCardCadence: decisioncard.CadencePolicy{
 				FirstReminderDelay: rt.Config.Runtime.DecisionCardFirstReminder,
 				UrgencyDelay:       rt.Config.Runtime.DecisionCardUrgency,

@@ -1,8 +1,10 @@
 package runlifecycle
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -25,6 +27,17 @@ type MissingModelPrice struct {
 type SourcePriceFact struct {
 	root sourceartifact.RootAdmissionReference
 	gaps map[string][]MissingModelPrice
+}
+
+type sourcePricesKey struct{}
+
+func WithSourcePrices(ctx context.Context, fact *SourcePriceFact) context.Context {
+	return context.WithValue(ctx, sourcePricesKey{}, fact)
+}
+
+func SourcePricesFromContext(ctx context.Context) *SourcePriceFact {
+	fact, _ := ctx.Value(sourcePricesKey{}).(*SourcePriceFact)
+	return fact
 }
 
 func NewSourcePriceFact(root sourceartifact.RootAdmissionReference, gaps map[string][]MissingModelPrice) (*SourcePriceFact, error) {
@@ -69,6 +82,18 @@ func (f *SourcePriceFact) Check(root sourceartifact.RootAdmissionReference, flow
 		"setting":  setting,
 	})
 	return fmt.Errorf("flow %s model %s/%s has no price under %s; set %s: %w", gap.Flow, gap.Provider, gap.Model, strings.Join(caps, ", "), setting, refusal)
+}
+
+func (f *SourcePriceFact) CheckAll(root sourceartifact.RootAdmissionReference) error {
+	if f == nil || f.root != root || len(f.gaps) == 0 {
+		return ErrSourcePriceFactMissing
+	}
+	for _, flow := range slices.Sorted(maps.Keys(f.gaps)) {
+		if err := f.Check(root, flow); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RunPriceDecision is process-local carriage for a single would-create run.

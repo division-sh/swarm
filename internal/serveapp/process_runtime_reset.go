@@ -53,6 +53,12 @@ func (s *processLifecycleSupervisor) AdmitResetOperation(ctx context.Context, re
 		s.operationMu.Unlock()
 		return destructivereset.Operation{}, nil, err
 	}
+	if !req.IncludeSourceArtifacts {
+		if err := s.checkRetainingResetPrices(ctx); err != nil {
+			s.operationMu.Unlock()
+			return destructivereset.Operation{}, nil, err
+		}
+	}
 	req.SourceProjections = projections
 	operation, err := operations.AdmitResetOperation(ctx, req)
 	if err != nil || operation.Response != nil {
@@ -61,6 +67,18 @@ func (s *processLifecycleSupervisor) AdmitResetOperation(ctx context.Context, re
 	}
 	reset, err := s.beginDestructiveResetLocked(ctx, operation.Request.OperationID)
 	return operation, reset, err
+}
+
+func (s *processLifecycleSupervisor) checkRetainingResetPrices(ctx context.Context) error {
+	s.mu.RLock()
+	contexts := append([]serveRuntimeBundleContext(nil), s.resetContexts...)
+	s.mu.RUnlock()
+	for _, current := range contexts {
+		if err := current.checkLandingPrices(ctx, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *processLifecycleSupervisor) resetSourceProjections(ctx context.Context) ([]destructivereset.SourceProjection, error) {

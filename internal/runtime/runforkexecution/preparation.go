@@ -212,6 +212,16 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 	if err != nil {
 		return nil, fmt.Errorf("load selected semantic source for execution: %w", err)
 	}
+	if previous == nil && req.Recovery == nil {
+		root := loadedSource.RootedSource.Admission()
+		prices, err := runtimepkg.CompileSourcePrices(req.AgentRuntime.Config, loadedSource.Source, root, req.AgentRuntime.ExecutionPosture)
+		if err != nil {
+			return nil, err
+		}
+		if err := prices.CheckAll(root.Reference()); err != nil {
+			return nil, err
+		}
+	}
 	original, err := loadOriginalLoopCarriage(ctx, req.SourceLoader, req.SourceRunID, owned)
 	if err != nil {
 		return nil, err
