@@ -1127,7 +1127,7 @@ func (e *Executor) stepAccumulate(frame *executionFrame) (bool, error) {
 	acc := runtimeaccumulator.Load(frame.state.State.StateCarrier.Fields[spec.Target])
 	payload := frame.payload
 	if view, found := e.connectedReceiverType(frame); found {
-		payload = projectReceiverRecord(payload, view, view).(map[string]any)
+		payload = projectReceiverValue(payload, view, view).(map[string]any)
 	}
 	duplicate, err := acc.Admit(spec, payload)
 	if err != nil {
