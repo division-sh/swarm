@@ -979,7 +979,7 @@ func (m manifestDefinition) projectAdmission(admitted manifestAdmission) (Delive
 		body = payload["payload"]
 	}
 	var omissions []RequiredFieldOmission
-	normalized, err := m.normalizedDeliveryEvents(body, &omissions)
+	normalized, err := m.normalizedDeliveryEvents(body, eventType, &omissions)
 	if err != nil {
 		return Delivery{}, err
 	}

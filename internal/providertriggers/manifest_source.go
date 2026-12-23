@@ -500,7 +500,7 @@ func admitTriggerPattern(value yamlsource.Value, out *NormalizedEventFieldProjec
 }
 
 func admitTriggerWhen(value yamlsource.Value, out *NormalizedEventWhen) error {
-	f, err := triggerFields(value, "exists", "absent", "equals", "one_of")
+	f, err := triggerFields(value, "exists", "absent", "equals", "one_of", "event_type")
 	if err != nil {
 		return err
 	}
@@ -542,7 +542,24 @@ func admitTriggerWhen(value yamlsource.Value, out *NormalizedEventWhen) error {
 			}
 		}
 	}
-	return nil
+	if eventType, present := f["event_type"]; present {
+		out.EventType, err = admitTriggerWhenEventType(eventType)
+	}
+	return err
+}
+
+func admitTriggerWhenEventType(value yamlsource.Value) (string, error) {
+	text, err := triggerText(value)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", triggerSourceError(value, "when.event_type requires nonempty text")
+	}
+	if stored := NormalizeEventToken(text); stored != text {
+		return "", triggerSourceError(value, fmt.Sprintf("when.event_type must use stored form %q", stored))
+	}
+	return text, nil
 }
 
 func triggerPredicateTextMap(value yamlsource.Value) (map[string]string, error) {
