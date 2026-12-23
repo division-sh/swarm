@@ -135,7 +135,7 @@ func (m Manifest) ProjectNormalizedPayload(body []byte) ([]DeliveryEvent, error)
 	if err := m.value.definition.validatePayloadObject(payload); err != nil {
 		return nil, err
 	}
-	return m.value.definition.normalizedDeliveryEvents(payload)
+	return m.value.definition.normalizedDeliveryEvents(payload, nil)
 }
 
 func (m Manifest) admitRequest(req Request) (manifestAdmission, error) {
@@ -168,6 +168,7 @@ func cloneOutputs(in []OutputManifest) []OutputManifest {
 			out[i].Fields[name] = field
 		}
 		out[i].When = cloneWhen(item.When)
+		out[i].authoredWhen = cloneWhen(item.authoredWhen)
 	}
 	return out
 }
