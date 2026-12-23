@@ -45,18 +45,11 @@ func prepareRunForkSelectedContractRouteResolution(
 	topology runfork.RunForkSelectedContractRouteTopology,
 	planning runfork.RunForkSelectedContractRecipientPlanning,
 ) (runfork.RunForkSelectedContractRouteRecovery, error) {
-	if strings.TrimSpace(frontier.Owner) != runfork.RunForkContractFrontierAdmissionOwner || !frontier.NonMutating {
+	if blocker, blocked := topology.ReconstructionBlocker(frontier); blocked {
 		return runfork.RunForkSelectedContractRouteRecovery{}, runForkReplayResumeError(
-			runfork.RunForkBlockerSelectedContractRouteRecoveryUnproven,
+			blocker.Code,
 			runfork.RunForkHistoricalReplayFactRoutes,
-			"selected-contract route resolution requires canonical frontier admission",
-		)
-	}
-	if !topology.StaticTopologySupported || !topology.DynamicTopologySupported {
-		return runfork.RunForkSelectedContractRouteRecovery{}, runForkReplayResumeError(
-			runfork.RunForkBlockerSelectedContractRouteRecoveryUnproven,
-			runfork.RunForkHistoricalReplayFactRoutes,
-			"selected-contract route resolution requires complete static and dynamic topology proof",
+			blocker.Message,
 		)
 	}
 	if err := validateRunForkSelectedContractRouteRecoverySelection("route resolution frontier", selection, frontier.ContractSelection); err != nil {

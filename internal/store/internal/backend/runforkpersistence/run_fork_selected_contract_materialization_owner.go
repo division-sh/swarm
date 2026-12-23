@@ -464,7 +464,7 @@ func runForkSelectedMaterializationBlockers(plan runfork.RunForkPlan, childRunID
 	return runForkReplyProjectionBlockers(plan, childRunID, filtered)
 }
 
-func (s *RunForkPostgresOwner) InspectSelectedMaterializationReplay(ctx context.Context, plan runfork.RunForkPlan) ([]runfork.RunForkUnsupportedBlocker, error) {
+func (s *RunForkPostgresOwner) InspectSelectedMaterializationReplay(ctx context.Context, plan runfork.RunForkPlan, pins *runfork.RunForkPinInspection) ([]runfork.RunForkUnsupportedBlocker, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -476,12 +476,12 @@ func (s *RunForkPostgresOwner) InspectSelectedMaterializationReplay(ctx context.
 		return blockers, err
 	}
 	err = s.backend.RunReadTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		return requireSelectedSourcePostCutCouplingAbsent(ctx, tx, postgresDeliveryAdapter, plan.SourceRunID, plan.ForkPoint.Revision)
+		return inspectSelectedMaterializationSnapshot(ctx, tx, postgresDeliveryAdapter, s.durableData, plan, pins)
 	})
 	return blockers, err
 }
 
-func (s *RunForkSQLiteOwner) InspectSelectedMaterializationReplay(ctx context.Context, plan runfork.RunForkPlan) ([]runfork.RunForkUnsupportedBlocker, error) {
+func (s *RunForkSQLiteOwner) InspectSelectedMaterializationReplay(ctx context.Context, plan runfork.RunForkPlan, pins *runfork.RunForkPinInspection) ([]runfork.RunForkUnsupportedBlocker, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -493,9 +493,19 @@ func (s *RunForkSQLiteOwner) InspectSelectedMaterializationReplay(ctx context.Co
 		return blockers, err
 	}
 	err = s.backend.RunReadTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		return requireSelectedSourcePostCutCouplingAbsent(ctx, tx, sqliteDeliveryAdapter, plan.SourceRunID, plan.ForkPoint.Revision)
+		return inspectSelectedMaterializationSnapshot(ctx, tx, sqliteDeliveryAdapter, s.durableData, plan, pins)
 	})
 	return blockers, err
+}
+
+func inspectSelectedMaterializationSnapshot(ctx context.Context, tx *sql.Tx, deliveries *storedelivery.Adapter, data *storedurabledata.Owner, plan runfork.RunForkPlan, pins *runfork.RunForkPinInspection) error {
+	if err := requireSelectedSourcePostCutCouplingAbsent(ctx, tx, deliveries, plan.SourceRunID, plan.ForkPoint.Revision); err != nil {
+		return err
+	}
+	if pins == nil {
+		return nil
+	}
+	return storedurabledata.InspectForkPinsTx(data, ctx, tx, plan.SourceRunID, pins.TargetBundleHash, pins.Overrides)
 }
 
 func inspectSelectedMaterializationReplay(plan runfork.RunForkPlan) ([]runfork.RunForkUnsupportedBlocker, error) {

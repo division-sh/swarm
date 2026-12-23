@@ -1419,7 +1419,7 @@ func TestSelectedContractExecutionActivationRecordsSameSourceDeliveryCouplingAsB
 	if err != nil {
 		t.Fatal(err)
 	}
-	if blockers, err := pg.InspectSelectedMaterializationReplay(ctx, observed); err != nil || len(blockers) != 0 {
+	if blockers, err := pg.InspectSelectedMaterializationReplay(ctx, observed, nil); err != nil || len(blockers) != 0 {
 		t.Fatalf("exact source coupling inspection: blockers=%+v err=%v", blockers, err)
 	}
 	after, err := runfork.SelectedPreparationPlanFingerprint(observed, runfork.RunForkContractFrontierAdmission{}, runfork.RunForkSelectedContractRecipientPlanning{}, "")

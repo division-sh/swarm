@@ -35,6 +35,26 @@ func MaterializeForkPinsTx(
 			return nil, fmt.Errorf("%s must be one canonical non-zero UUID", field)
 		}
 	}
+	pins, err := o.resolveForkPinsTx(ctx, tx, sourceRunID, targetBundleHash, overrides, true)
+	if err != nil {
+		return nil, err
+	}
+	for i := range pins {
+		pins[i].RunID, pins[i].RunState = forkRunID, "paused"
+	}
+	return o.recordForkPinsTx(ctx, tx, forkRunID, pins, replay, now)
+}
+
+// InspectForkPinsTx rejects known invalid pins without reserving or writing a child.
+func InspectForkPinsTx(o *Owner, ctx context.Context, tx *sql.Tx, sourceRunID, targetBundleHash string, overrides []runtimedata.ExplicitPin) error {
+	if o == nil || tx == nil {
+		return fmt.Errorf("durable data owner and fork transaction are required")
+	}
+	_, err := o.resolveForkPinsTx(ctx, tx, sourceRunID, targetBundleHash, overrides, false)
+	return err
+}
+
+func (o *Owner) resolveForkPinsTx(ctx context.Context, tx *sql.Tx, sourceRunID, targetBundleHash string, overrides []runtimedata.ExplicitPin, lockVersions bool) ([]runtimedata.Pin, error) {
 	canonicalOverrides, err := runtimedata.CanonicalExplicitPins(overrides)
 	if err != nil {
 		return nil, runtimedata.NewDomainError(runtimedata.CodePinConflict, "invalid fork pin overrides: %v", err)
@@ -52,7 +72,7 @@ func MaterializeForkPinsTx(
 	if err != nil {
 		return nil, err
 	}
-	if err := o.validateRunPinSetTx(ctx, tx, sourceRunID, sourceDeclarations, sourcePins); err != nil {
+	if err := o.validateRunPinSetTx(ctx, tx, sourceRunID, sourceDeclarations, sourcePins, lockVersions); err != nil {
 		return nil, err
 	}
 	sourceByDeclaration := make(map[string]runtimedata.Pin, len(sourcePins))
@@ -96,29 +116,46 @@ func MaterializeForkPinsTx(
 		} else {
 			continue
 		}
-		version, found, err := o.loadStoredVersion(ctx, tx, declaration.Ref, versionID, true)
+		manifest, pruned, found, err := o.forkPinVersion(ctx, tx, declaration.Ref, versionID, lockVersions)
 		if err != nil {
 			return nil, err
 		}
 		if !found {
 			return nil, runtimedata.NewDomainError(runtimedata.CodeVersionMissing, "fork pin version %s does not exist for declaration %s", versionID, key)
 		}
-		if version.PrunedAt != nil {
+		if pruned {
 			return nil, runtimedata.NewDomainError(runtimedata.CodePayloadPruned, "fork pin version %s payload is pruned", versionID)
 		}
-		if version.Manifest.SchemaDigest != declaration.SchemaDigest {
+		if manifest.SchemaDigest != declaration.SchemaDigest {
 			return nil, runtimedata.NewDomainErrorWithDetails(runtimedata.CodeSchemaMismatch, map[string]any{
-				"declaration": key, "version_id": versionID, "version_schema_digest": version.Manifest.SchemaDigest,
+				"declaration": key, "version_id": versionID, "version_schema_digest": manifest.SchemaDigest,
 				"bundle_schema_digest": declaration.SchemaDigest,
 			}, "fork pin version %s schema does not match exact target bundle declaration %s", versionID, key)
 		}
 		pins = append(pins, runtimedata.Pin{
-			RunID: forkRunID, RunState: "paused", Declaration: declaration.Ref,
+			Declaration:  declaration.Ref,
 			SchemaDigest: declaration.SchemaDigest, VersionID: versionID, Selection: selection,
 		})
 	}
 	runtimedata.SortPins(pins)
+	return pins, nil
+}
 
+func (o *Owner) forkPinVersion(ctx context.Context, tx *sql.Tx, ref runtimedata.DeclarationRef, id runtimedata.VersionID, lock bool) (manifest runtimedata.Manifest, pruned, found bool, err error) {
+	if lock {
+		version, found, err := o.loadStoredVersion(ctx, tx, ref, id, true)
+		return version.Manifest, version.PrunedAt != nil, found, err
+	}
+	// Preparation needs metadata only; the locked writer still validates the payload.
+	summary, err := o.resolveVersionSummaryTx(ctx, tx, ref, runtimedata.VersionSelector{Kind: "version", VersionID: id}, false)
+	var domain *runtimedata.DomainError
+	if errors.As(err, &domain) && domain.Code == runtimedata.CodeVersionMissing {
+		return runtimedata.Manifest{}, false, false, nil
+	}
+	return summary.Manifest, summary.PayloadState == "pruned", err == nil, err
+}
+
+func (o *Owner) recordForkPinsTx(ctx context.Context, tx *sql.Tx, forkRunID string, pins []runtimedata.Pin, replay bool, now time.Time) ([]runtimedata.Pin, error) {
 	if replay {
 		persisted, err := o.loadRunPinsTx(ctx, tx, forkRunID)
 		if err != nil {
@@ -180,7 +217,7 @@ func (o *Owner) loadRunPinsTx(ctx context.Context, tx *sql.Tx, runID string) ([]
 	return pins, rows.Err()
 }
 
-func (o *Owner) validateRunPinSetTx(ctx context.Context, tx *sql.Tx, runID string, declarations []runtimedata.Declaration, pins []runtimedata.Pin) error {
+func (o *Owner) validateRunPinSetTx(ctx context.Context, tx *sql.Tx, runID string, declarations []runtimedata.Declaration, pins []runtimedata.Pin, lockVersions bool) error {
 	declarationByKey := make(map[string]runtimedata.Declaration, len(declarations))
 	for _, declaration := range declarations {
 		declarationByKey[declaration.Ref.Key()] = declaration
@@ -195,11 +232,11 @@ func (o *Owner) validateRunPinSetTx(ctx context.Context, tx *sql.Tx, runID strin
 		default:
 			return runtimedata.NewDomainError(runtimedata.CodeIntegrity, "run %s pin aggregate has invalid selection %q", runID, pin.Selection)
 		}
-		version, found, err := o.loadStoredVersion(ctx, tx, declaration.Ref, pin.VersionID, true)
+		manifest, pruned, found, err := o.forkPinVersion(ctx, tx, declaration.Ref, pin.VersionID, lockVersions)
 		if err != nil {
 			return err
 		}
-		if !found || version.PrunedAt != nil || version.Manifest.SchemaDigest != pin.SchemaDigest {
+		if !found || pruned || manifest.SchemaDigest != pin.SchemaDigest {
 			return runtimedata.NewDomainError(runtimedata.CodeIntegrity, "run %s pin references an invalid version aggregate for %s", runID, declaration.Ref.Key())
 		}
 	}

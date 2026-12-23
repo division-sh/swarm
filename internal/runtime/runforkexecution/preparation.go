@@ -269,7 +269,14 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 	if err := validateSelectedContractExecutionFrontierForMutation(frontier); err != nil {
 		return nil, err
 	}
-	blockers, err := ports.fork.InspectSelectedMaterializationReplay(ctx, plan)
+	var pinInspection *runfork.RunForkPinInspection
+	if previous == nil && req.Recovery == nil {
+		pinInspection = &runfork.RunForkPinInspection{
+			TargetBundleHash: loadedSource.SourceArtifactFact.BundleHash(),
+			Overrides:        req.DataPinOverrides,
+		}
+	}
+	blockers, err := ports.fork.InspectSelectedMaterializationReplay(ctx, plan, pinInspection)
 	if err != nil {
 		return nil, err
 	}
@@ -282,6 +289,9 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 	})
 	if err != nil {
 		return nil, err
+	}
+	if blocker, blocked := routeTopology.ReconstructionBlocker(frontier); blocked && previous == nil && req.Recovery == nil {
+		return nil, errors.New(blocker.Message)
 	}
 	model, err := BuildSelectedContractExecutionModel(SelectedContractExecutionModelRequest{
 		Admission:      frontier,

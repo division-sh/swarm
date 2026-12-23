@@ -226,6 +226,11 @@ const (
 	RunForkMaterializedStatus = "paused"
 )
 
+type RunForkPinInspection struct {
+	TargetBundleHash string
+	Overrides        []durabledata.ExplicitPin
+}
+
 type RunForkMaterializeRequest struct {
 	OriginalConnectPlans    []pinrouting.ConnectRoutePlan     `json:"-"`
 	OriginalLoopCarriage    semanticview.OriginalLoopCarriage `json:"-"`
@@ -1087,6 +1092,19 @@ type RunForkSelectedContractRouteTopology struct {
 	BlockedSiblings                []RunForkSelectedContractExecutionBoundary    `json:"blocked_siblings,omitempty"`
 	InvalidPaths                   []RunForkSelectedContractExecutionBoundary    `json:"invalid_paths,omitempty"`
 	UnsupportedBlockers            []RunForkUnsupportedBlocker                   `json:"unsupported_blockers,omitempty"`
+}
+
+func (t RunForkSelectedContractRouteTopology) ReconstructionBlocker(frontier RunForkContractFrontierAdmission) (RunForkUnsupportedBlocker, bool) {
+	var message string
+	switch {
+	case strings.TrimSpace(frontier.Owner) != RunForkContractFrontierAdmissionOwner || !frontier.NonMutating:
+		message = "selected-contract route resolution requires canonical frontier admission"
+	case !t.StaticTopologySupported || !t.DynamicTopologySupported:
+		message = "selected-contract route resolution requires complete static and dynamic topology proof"
+	default:
+		return RunForkUnsupportedBlocker{}, false
+	}
+	return RunForkUnsupportedBlocker{Code: RunForkBlockerSelectedContractRouteRecoveryUnproven, Message: message}, true
 }
 
 type RunForkSelectedContractDynamicTopologyProof struct {
