@@ -17,6 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
+	"github.com/division-sh/swarm/internal/runtime/engine"
+	"github.com/division-sh/swarm/internal/runtime/joinruntime"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 	"github.com/division-sh/swarm/tests/support/testutil/telegramapi"
 )
@@ -172,6 +176,10 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	s.waitReceiver(finishedSeed, owner, "node", "delivered")
 	finished := s.publish("control.finish", "finished", "finish")
 	s.waitReceiver(finished, owner, "node", "delivered")
+	s.waitReceiver(s.publish("control.seed", "join", "seed-join"), owner, "node", "delivered")
+	joinEntry := s.publish("control.join", "join", "open-join")
+	joinEntity := s.waitReceiver(joinEntry, owner, "node", "delivered").Target.EntityID
+	s.waitReceiver(s.publish("control.arrived", "a", "join-first-member"), owner, "node", "delivered")
 	s.card = waitForFullLifecycleCard(t, s.process.rpc, s.runID, "continuity")
 	first := s.publish("work.requested", "memory", "memory-first")
 	s.waitDelivery(first, "worker", "delivered")
@@ -218,6 +226,13 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	}
 	t.Logf("partial-feed cut reached before %s: cursor=%d/%d owed=%d status=%s", arm, feed.Cursor, feed.Cardinality, feed.Owed, feed.Status)
 	before := s.checkpoint(retry, dead, second)
+	joinStage, joinBefore := s.readRetainedJoin(joinEntity)
+	firstResult, err := joinBefore.Results()
+	if err != nil || joinStage != "joining" || joinBefore.Status != joinruntime.StatusOpen || joinBefore.JoinRef().StageEntry().EventID != joinEntry ||
+		!reflect.DeepEqual(joinBefore.Missing(), []string{"b"}) || !reflect.DeepEqual(firstResult, []any{"a-reply"}) ||
+		joinBefore.DeadlineAt.Sub(joinBefore.ArmedAt) != time.Hour {
+		t.Fatalf("want one of two join members at the cut: stage=%s join=%s results=%v err=%v", joinStage, joinedJSON(joinBefore), firstResult, err)
+	}
 	t.Logf("all eight populations witnessed before %s: cursor=%d/100 owed=%d run=%s card=%s session=%s", arm, feed.Cursor, feed.Owed, s.runID, s.card.CardID, s.session.SessionID)
 	switch arm {
 	case "uninterrupted":
@@ -258,7 +273,12 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	if got := s.stableCheckpoint(retry, dead); !reflect.DeepEqual(before, got) {
 		t.Fatalf("retained identities/state changed while paused:\nbefore=%s\nafter=%s", before, got)
 	}
+	if stage, got := s.readRetainedJoin(joinEntity); stage != joinStage || !reflect.DeepEqual(joinBefore, got) {
+		t.Fatalf("half-full join changed while paused: before=%s after=%s stage=%s", joinedJSON(joinBefore), joinedJSON(got), stage)
+	}
 	continueFullLifecycleRun(t, s.process.rpc, s.runID)
+	s.waitReceiver(s.publish("control.arrived", "b", "join-second-member"), owner, "node", "delivered")
+	s.requireRetainedJoinComplete(joinEntity, owner, joinBefore)
 	s.waitDelivery(second, "worker", "delivered")
 	s.memorySession(2)
 	decideFullLifecycleCard(t, s.process.rpc, s.card, "joined-decision")
@@ -377,6 +397,10 @@ func (s *joinedRetainedScenario) publish(name, key, identity string) string {
 			note = "Remember cedar-731."
 		}
 		params["payload"] = map[string]any{"key": key, "note": note}
+	} else if name == "control.join" {
+		params["payload"] = map[string]any{"key": key, "members": []string{"a", "b"}}
+	} else if name == "control.arrived" {
+		params["payload"] = map[string]any{"key": "join", "member": key, "value": key + "-reply"}
 	}
 	if s.seedID != "" {
 		params["source_event_id"] = s.seedID
@@ -422,9 +446,10 @@ func (s *joinedRetainedScenario) waitDelivery(eventID, subscriber, status string
 	s.waitReceiver(eventID, subscriber, "agent", status)
 }
 
-func (s *joinedRetainedScenario) waitReceiver(eventID, subscriber, kind, status string) {
+func (s *joinedRetainedScenario) waitReceiver(eventID, subscriber, kind, status string) goldenEventDelivery {
 	s.t.Helper()
 	var last goldenEvent
+	var matched goldenEventDelivery
 	if err := pollReleaseCondition(s.ctx, 10*time.Millisecond, func() (bool, error) {
 		var event goldenEvent
 		if err := s.process.rpc.call(s.ctx, "event.get", map[string]any{"event_id": eventID}, &event); err != nil {
@@ -436,12 +461,63 @@ func (s *joinedRetainedScenario) waitReceiver(eventID, subscriber, kind, status 
 				if delivery.Terminal && delivery.Status != status {
 					return false, fmt.Errorf("unexpected terminal delivery: %+v", delivery)
 				}
+				matched = delivery
 				return delivery.Status == status, nil
 			}
 		}
 		return false, nil
 	}); err != nil {
 		s.t.Fatalf("delivery %s/%s/%s: %v; last=%+v\n%s", eventID, subscriber, status, err, last, s.process.output.String())
+	}
+	return matched
+}
+
+func (s *joinedRetainedScenario) readRetainedJoin(entityID string) (string, joinruntime.Activation) {
+	s.t.Helper()
+	var raw json.RawMessage
+	if err := s.process.rpc.call(s.ctx, "entity.get", map[string]any{"run_id": s.runID, "entity_id": entityID}, &raw); err != nil {
+		s.t.Fatal(err)
+	}
+	var entity operatorread.OperatorEntityFull
+	if err := canonicaljson.DecodePreservingNumberLexemes(raw, &entity); err != nil || entity.Entity.RunID != s.runID || entityID == "" || entity.Entity.EntityID != entityID || entity.Entity.CurrentState == nil {
+		s.t.Fatalf("join entity %s: %+v err=%v", entityID, entity.Entity, err)
+	}
+	carrier, err := engine.StateCarrierFromPersisted(entity.Fields, entity.Bookkeeping, entity.Accumulated)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	joins, err := joinruntime.List(carrier.StateBuckets)
+	if err != nil || len(joins) != 1 {
+		s.t.Fatalf("join entity %s: joins=%+v err=%v", entityID, joins, err)
+	}
+	return *entity.Entity.CurrentState, joins[0]
+}
+
+func (s *joinedRetainedScenario) requireRetainedJoinComplete(entityID, subscriber string, before joinruntime.Activation) {
+	s.t.Helper()
+	if err := pollReleaseCondition(s.ctx, 10*time.Millisecond, func() (bool, error) {
+		stage, after := s.readRetainedJoin(entityID)
+		if !after.JoinRef().Equal(before.JoinRef()) || !after.DeadlineAt.Equal(before.DeadlineAt) {
+			return false, fmt.Errorf("original join replaced: before=%s after=%s", joinedJSON(before), joinedJSON(after))
+		}
+		if !after.OutcomeFired {
+			return false, nil
+		}
+		results, err := after.Results()
+		if err != nil || stage != "done" || after.CloseReason != joinruntime.CloseReasonComplete || !reflect.DeepEqual(results, []any{"a-reply", "b-reply"}) {
+			return false, fmt.Errorf("want one completed two-member join: stage=%s join=%s results=%v err=%v", stage, joinedJSON(after), results, err)
+		}
+		return true, nil
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	events, err := listGoldenEvents(s.ctx, s.process.rpc, s.runID)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	completion := goldenSingleNamedEvent(s.t, events, "platform.join_complete")
+	if got := s.waitReceiver(completion.EventID, subscriber, "node", "delivered"); got.Target.EntityID != entityID || got.RetryCount != 0 {
+		s.t.Fatalf("join completion did not settle once on the same entity: %+v", got)
 	}
 }
 
