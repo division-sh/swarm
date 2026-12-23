@@ -572,7 +572,10 @@ func (c *Coordinator) DispatchPublished(event events.Event, routes []events.Deli
 	}
 	jobs := make([]dispatchJob, 0, len(routes))
 	for index, route := range routes {
-		lease, err := c.beginRecipientDispatch(c.runContext)
+		lease, err := c.beginRecipientDispatch(c.runContext, event, route)
+		if errors.Is(err, worklifetime.ErrContinuationRunFenced) {
+			continue
+		}
 		if err != nil {
 			var releaseErr error
 			for _, job := range jobs {
@@ -930,8 +933,8 @@ func (c *Coordinator) schedule(ctx context.Context, item runtimedelivery.Continu
 	}
 	var lease *worklifetime.Lease
 	var err error
-	lease, err = c.beginRecipientDispatch(ctx)
-	if errors.Is(err, worklifetime.ErrDispatchClosed) {
+	lease, err = c.beginRecipientDispatch(ctx, item.Event, item.Snapshot.Route)
+	if errors.Is(err, worklifetime.ErrDispatchClosed) || errors.Is(err, worklifetime.ErrContinuationRunFenced) {
 		return nil
 	}
 	if err != nil {
@@ -949,9 +952,9 @@ func (c *Coordinator) beginDispatchWork(ctx context.Context) (*worklifetime.Leas
 	return c.workOwner.Begin(ctx)
 }
 
-func (c *Coordinator) beginRecipientDispatch(ctx context.Context) (*worklifetime.Lease, error) {
+func (c *Coordinator) beginRecipientDispatch(ctx context.Context, event events.Event, route events.DeliveryRoute) (*worklifetime.Lease, error) {
 	if runtime, ok := c.workOwner.(*worklifetime.RuntimeOccurrence); ok {
-		return runtime.BeginContinuationDispatch(ctx)
+		return runtime.BeginRoutedContinuationDispatch(ctx, event, route)
 	}
 	return c.beginDispatchWork(ctx)
 }

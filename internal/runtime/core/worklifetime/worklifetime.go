@@ -14,10 +14,11 @@ import (
 )
 
 var (
-	ErrAdmissionFenced = errors.New("work admission is fenced")
-	ErrDispatchClosed  = fmt.Errorf("ordinary dispatch is closed: %w", ErrAdmissionFenced)
-	ErrRetired         = errors.New("work occurrence is retired")
-	ErrAlreadySettled  = errors.New("work lease is already settled")
+	ErrAdmissionFenced       = errors.New("work admission is fenced")
+	ErrDispatchClosed        = fmt.Errorf("ordinary dispatch is closed: %w", ErrAdmissionFenced)
+	ErrContinuationRunFenced = fmt.Errorf("continuation run admission is fenced: %w", ErrAdmissionFenced)
+	ErrRetired               = errors.New("work occurrence is retired")
+	ErrAlreadySettled        = errors.New("work lease is already settled")
 )
 
 type gateState uint8
@@ -201,19 +202,23 @@ func (g *gate) beginAcceptedDescendant(parent context.Context, dispatch, transie
 	if parent == nil {
 		parent = context.Background()
 	}
+	runRefusal := ErrAdmissionFenced
+	if dispatch {
+		runRefusal = ErrContinuationRunFenced
+	}
 	ancestor, _ := parent.Value(acceptedLeaseContextKey{}).(*Lease)
 	if ancestor == nil {
-		return g.beginOwned(parent, transient, nil, false, dispatch)
+		return g.beginOwnedWithRunRefusal(parent, transient, nil, false, dispatch, runRefusal)
 	}
 	ancestor.mu.Lock()
 	if ancestor.settled || ancestor.gate != g || !transient && (!ancestor.transient || parent.Err() != nil || ancestor.ctx.Err() != nil) {
 		ancestor.mu.Unlock()
-		return g.beginOwned(parent, transient, nil, false, dispatch)
+		return g.beginOwnedWithRunRefusal(parent, transient, nil, false, dispatch, runRefusal)
 	}
 	// A standing scanner cannot start fresh work after dispatch closes. A live
 	// transient parent already owns its firing/publication and its descendants.
 	dispatch = dispatch && !ancestor.transient
-	lease, err := g.beginOwned(parent, transient, ancestor, false, dispatch)
+	lease, err := g.beginOwnedWithRunRefusal(parent, transient, ancestor, false, dispatch, runRefusal)
 	ancestor.mu.Unlock()
 	return lease, err
 }
@@ -223,6 +228,10 @@ func (g *gate) beginWithParent(parent context.Context, transient bool, ancestor 
 }
 
 func (g *gate) beginOwned(parent context.Context, transient bool, ancestor *Lease, publicCompletion, dispatch bool) (*Lease, error) {
+	return g.beginOwnedWithRunRefusal(parent, transient, ancestor, publicCompletion, dispatch, ErrAdmissionFenced)
+}
+
+func (g *gate) beginOwnedWithRunRefusal(parent context.Context, transient bool, ancestor *Lease, publicCompletion, dispatch bool, runRefusal error) (*Lease, error) {
 	if g == nil {
 		return nil, errors.New("work occurrence is required")
 	}
@@ -269,9 +278,9 @@ func (g *gate) beginOwned(parent context.Context, transient bool, ancestor *Leas
 		g.mu.Unlock()
 		return nil, ErrPublicCompletionCapacity
 	}
-	if err := g.checkRunAdmissionLocked(runIDs, ancestor, acceptedRunParent); err != nil {
+	if !g.runAdmissionAllowedLocked(runIDs, ancestor, acceptedRunParent) {
 		g.mu.Unlock()
-		return nil, err
+		return nil, runRefusal
 	}
 	if publicCompletion {
 		g.publicCompletions++
@@ -302,15 +311,15 @@ func (g *gate) beginOwned(parent context.Context, transient bool, ancestor *Leas
 	return lease, nil
 }
 
-func (g *gate) checkRunAdmissionLocked(runIDs []string, ancestor, acceptedRunParent *Lease) error {
+func (g *gate) runAdmissionAllowedLocked(runIDs []string, ancestor, acceptedRunParent *Lease) bool {
 	for _, runID := range runIDs {
 		inherited := ancestor != nil && ancestor.ownsRun(runID)
 		inherited = inherited || acceptedRunParent != nil && !acceptedRunParent.settled && acceptedRunParent.ownsRun(runID)
 		if state := g.runs[runID]; state != nil && state.transitions != 0 && !inherited {
-			return ErrAdmissionFenced
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 func (g *gate) addRunWorkLocked(runIDs []string) {
