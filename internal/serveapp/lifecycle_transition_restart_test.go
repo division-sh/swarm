@@ -147,7 +147,7 @@ func requireGateUpgradeDriftFree(t *testing.T, opts *cliapp.ServeOptions, backen
 	code := executeCLIFrom(t.Context(), repoRootForTest(), []string{
 		"verify", opts.SourceRoot, "--config", configPath, "--swarm-dir", opts.SwarmDir,
 		"--run", runID, "--json",
-	}, out, stderr, nil)
+	}, out, stderr, nil, ChannelRegistrations())
 	var report struct {
 		mutationlog.DriftReport
 		Status string `json:"status"`

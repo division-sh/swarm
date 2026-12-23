@@ -197,7 +197,7 @@ func runOwnedLifecycleWithFlowReconciler(ctx context.Context, root, retainedRoot
 	}
 	cfg := configResult.Config
 	cfg.Workspace.HostRoot = filepath.Join(retainedRoot, ".swarm", "lifecycle-workspaces")
-	paths, err := cliapp.ResolveCLISourcePaths(root, cliapp.CLISourcePathOptions{SourceRoot: opts.SourceRoot, ConfigPath: opts.ConfigPath})
+	paths, err := cliapp.ResolveCLISourcePaths(root, cliapp.CLISourcePathOptions{SourceRoot: opts.SourceRoot, ConfigPath: opts.ConfigPath, ChannelRegistration: opts.ChannelRegistration})
 	if err != nil {
 		return 1, err
 	}
