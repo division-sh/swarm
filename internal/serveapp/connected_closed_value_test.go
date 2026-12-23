@@ -69,11 +69,7 @@ collector:
 			writeWorkflowValidationFixtureFile(t, filepath.Join(root, name), body)
 		}
 	}
-	var selected *selectedStoreOwner
-	prior := projectRuntimePersistenceForServe
-	projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence { selected = owner; return prior(owner) }
-	t.Cleanup(func() { projectRuntimePersistenceForServe = prior })
-	_, start := lifecycleRestartHarness(t, backend, old)
+	_, start := issue2564ServeHarness(t, backend, old, false)
 	process, rt := start()
 	defer func() {
 		if code := process.stop(); code != 0 {
@@ -105,7 +101,7 @@ collector:
 	first := arrive(run, "a", "old", 12)
 	requireClosedProofDelivery(t, first)
 	_, before := read(run, first)
-	fact, err := prepareServeSourceArtifact(servedRuntimeProofAuthorActivityContext(t, rt.Runtime, rt.BundleHash), selected.SourceArtifactWriter(), loadWorkflowValidationBundleAt(t, next))
+	fact, err := prepareServeSourceArtifact(servedRuntimeProofAuthorActivityContext(t, servedTestProcessRuntime(t, process), rt.BundleHash), rt.persistence.sourceWriter, loadWorkflowValidationBundleAt(t, next))
 	if err != nil || fact.BundleHash() == rt.BundleHash {
 		t.Fatalf("changed source: %v", err)
 	}
@@ -257,7 +253,14 @@ func proveConnectedClosedValue(t *testing.T, backend, site string) {
 			return runFrom(ctx, repo, opts)
 		}
 	}
-	opts, start := lifecycleRestartHarnessWithRunner(t, backend, root, runner)
+	opts, _ := issue2564ServeHarness(t, backend, root, false)
+	var persistence serveRuntimePersistence
+	captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { persistence = p })
+	start := func() (*serveRuntimeTestProcess, issue2564ServedFixture) {
+		process := startRuntimeTestProcessWithRunner(t, repoRootForTest(), *opts, runner)
+		process.waitForReadyLine()
+		return process, issue2564ServedFixture{Endpoint: "http://" + serveRuntimeAPIListenerFromOutput(t, process.outputString()) + "/v1/rpc", BundleHash: servedEventPublishFixtureBundleHash(t, root), persistence: persistence}
+	}
 	if held != nil {
 		opts.ShutdownGrace = 2 * time.Second
 	}
@@ -321,10 +324,10 @@ func requireClosedProofDelivery(t *testing.T, event operatorread.OperatorEventFu
 	}
 }
 
-func publishClosedProofEvent(t *testing.T, rt servedControlProofRuntime, runID, name string, payload map[string]any) operatorread.OperatorEventFull {
+func publishClosedProofEvent(t *testing.T, rt issue2564ServedFixture, runID, name string, payload map[string]any) operatorread.OperatorEventFull {
 	t.Helper()
 	pub := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{"run_id": runID, "event_name": name, "payload": payload, "idempotency_key": uuid.NewString()})
-	waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, runID)
+	waitServedRunDeliveryQuiescence(t, rt.persistence.deps.DeliveryStore.SummarizeRun, runID)
 	var event operatorread.OperatorEventFull
 	requireServedJSONRPCResult(t, rt.Endpoint, "event.get", map[string]any{"event_id": pub.EventID}, &event)
 	if event.EventID != pub.EventID || event.RunID != runID || event.EventName != name || !reflect.DeepEqual(event.Payload, payload) {
@@ -333,7 +336,7 @@ func publishClosedProofEvent(t *testing.T, rt servedControlProofRuntime, runID, 
 	return event
 }
 
-func proveClosedProofOutput(t *testing.T, rt servedControlProofRuntime, runID, site string, want map[string]any) {
+func proveClosedProofOutput(t *testing.T, rt issue2564ServedFixture, runID, site string, want map[string]any) {
 	t.Helper()
 	deadline := time.Now().Add(servedProofPollDeadline)
 	var page operatorread.OperatorEventListResult

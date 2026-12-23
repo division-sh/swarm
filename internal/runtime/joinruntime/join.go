@@ -13,6 +13,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/attemptgeneration"
 	runtimeidentity "github.com/division-sh/swarm/internal/runtime/core/identity"
 	"github.com/division-sh/swarm/internal/runtime/core/timeridentity"
+	"github.com/division-sh/swarm/internal/runtime/eventschema"
 )
 
 const bucketKey = "handler_joins"
@@ -280,19 +281,19 @@ func SupportedContextFields() []string {
 	return []string{"expected", "completed", "missing", "results", "timed_out", "close_reason"}
 }
 
-func (a *Activation) AddProjected(member string, value any, project func(any) any) (AddDisposition, error) {
-	if a == nil || project == nil {
+func (a *Activation) AddProjected(member string, value any, schema map[string]any) (AddDisposition, error) {
+	if a == nil || schema == nil {
 		return a.Add(member, value)
 	}
 	saved, recorded := a.Outputs[member]
 	if !recorded {
-		return a.Add(member, project(value))
+		return a.Add(member, eventschema.ProjectConnectedValue(value, schema, schema))
 	}
 	got, err := a.Add(member, value)
 	if err != nil || got != AddConflictingDuplicate {
 		return got, err
 	}
-	return compareProjectedOutput(saved.Value, value, project)
+	return compareProjectedOutput(saved.Value, value, schema)
 }
 
 func (a *Activation) Add(member string, value any) (AddDisposition, error) {
@@ -326,12 +327,12 @@ func (a *Activation) Add(member string, value any) (AddDisposition, error) {
 	return AddAccepted, nil
 }
 
-func compareProjectedOutput(saved, incoming any, project func(any) any) (AddDisposition, error) {
-	left, err := computemodule.CanonicalJSONHash(project(saved))
+func compareProjectedOutput(saved, incoming any, schema map[string]any) (AddDisposition, error) {
+	left, err := computemodule.CanonicalJSONHash(eventschema.ProjectConnectedValue(saved, schema, schema))
 	if err != nil {
 		return "", err
 	}
-	right, err := computemodule.CanonicalJSONHash(project(incoming))
+	right, err := computemodule.CanonicalJSONHash(eventschema.ProjectConnectedValue(incoming, schema, schema))
 	if left == right && err == nil {
 		return AddExactDuplicate, nil
 	}
