@@ -344,7 +344,10 @@ func (eb *EventBus) publishDeploymentFeedsAcknowledged(ctx context.Context, comm
 			return CommittedDeploymentRunCreation{}, fmt.Errorf("prepare deployment root construction: %w", err)
 		}
 	}
-	committed, commitErr := owner.CommitDeploymentRunCreation(ctx, DeploymentRunCreationCommand{RunCreation: canonical, PublicationID: canonical.PublicationID, LiveRun: live, Idempotency: request, Root: FlowInstanceActivationCommand{Plan: root}})
+	committed, commitErr := owner.CommitDeploymentRunCreation(ctx, DeploymentRunCreationCommand{
+		RunCreation: canonical, PublicationID: canonical.PublicationID, LiveRun: live, Idempotency: request,
+		Root: FlowInstanceActivationCommand{Plan: root}, RunPrice: eb.rootRunPrice(canonical.RunID),
+	})
 	validationErr := durabledata.ValidateRunCreationReceiptForCommand(committed.Record, canonical)
 	if !committed.Acknowledged {
 		return committed, errors.Join(commitErr, validationErr, errors.New("deployment run creation commit was not acknowledged"))
@@ -533,6 +536,9 @@ func (eb *EventBus) preparePublishCommand(ctx context.Context, plan eventBusComm
 	}
 	prepared, command, err := eb.prepareClosedPublication(preparedCtx, plan)
 	if err == nil {
+		if command.Commit.Event.RunDisposition() == events.AdmittedRunCreateAuthorized {
+			command.RunPrice = eb.rootRunPrice(prepared.Event.RunID())
+		}
 		if await, ok := runtimeeffects.CompletionAwaitPublicationForEvent(preparedCtx, prepared.Event.ID()); ok {
 			retained := await.Clone()
 			prepared.completionAwait = &retained
@@ -548,6 +554,10 @@ func (eb *EventBus) preparePublishCommand(ctx context.Context, plan eventBusComm
 		command.StageFeedback = &request
 	}
 	return preparedCtx, prepared, command, err
+}
+
+func (eb *EventBus) rootRunPrice(runID string) runtimerunlifecycle.RunPriceDecision {
+	return eb.sourcePrices.ForRun(runID, runtimeflowidentity.ScopeKey(eb.semanticSource, semanticview.RootExecutionFlowID(eb.semanticSource)))
 }
 
 func (eb *EventBus) applyCommittedPublication(ctx context.Context, prepared PreparedPublish, committed CommittedPublication) (result PreparedPublish, ready bool, err error) {

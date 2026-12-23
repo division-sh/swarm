@@ -37,7 +37,7 @@ func TestSourcePricesIncludeLaterConnectedInstances(t *testing.T) {
 	ref := root.Admission().Reference()
 	for _, scope := range []string{".", "portfolio", "account"} {
 		err := fact.Check(ref, scope)
-		if _, ok := failures.As(err); !ok {
+		if failure, ok := failures.As(err); !ok || failure.Failure.Detail.Code != "run_model_price_missing" {
 			t.Errorf("%s refused with %v, want the typed price refusal", scope, err)
 		}
 	}
