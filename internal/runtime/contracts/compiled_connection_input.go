@@ -30,9 +30,18 @@ type CompiledConnectionInputs struct {
 }
 
 type compiledConnectionInputsValue struct {
-	inputs    map[FlowConnect]CompiledConnectionInput
-	errors    map[FlowConnect]error
-	receivers map[string]compiledReceiverEvents
+	inputs           map[FlowConnect]CompiledConnectionInput
+	errors           map[FlowConnect]error
+	schemaConflicts  map[FlowConnect]error
+	receivers        map[string]compiledReceiverEvents
+	inheritedOutputs map[connectedOutput]inheritedOutputSchema
+}
+
+type connectedOutput struct{ flow, event string }
+
+type inheritedOutputSchema struct {
+	schema CompiledEventSchema
+	err    error
 }
 
 type compiledReceiverEvents struct {
@@ -103,6 +112,21 @@ func (p CompiledConnectionInputs) Input(connect FlowConnect) (CompiledConnection
 	return input, ok, nil
 }
 
+func (p CompiledConnectionInputs) SchemaConflict(connect FlowConnect) error {
+	if p.value == nil {
+		return nil
+	}
+	return p.value.schemaConflicts[connect.normalized()]
+}
+
+func (p CompiledConnectionInputs) InheritedOutputSchema(flow, event string) (CompiledEventSchema, bool, error) {
+	if p.value == nil {
+		return CompiledEventSchema{}, false, nil
+	}
+	output := p.value.inheritedOutputs[connectedOutput{flow, event}]
+	return output.schema, output.schema.value != nil, output.err
+}
+
 // FailedSelectionOwner preserves diagnostic placement without admitting input.
 func (p CompiledConnectionInputs) FailedSelectionOwner(connect FlowConnect) (string, bool) {
 	if p.value == nil {
@@ -147,6 +171,9 @@ func (p CompiledConnectionInputs) ValidateBindings() error {
 			messages = append(messages, fmt.Sprintf("%s: %v", connect.AuthoredLocation(), err))
 		}
 	}
+	for connect, err := range p.value.schemaConflicts {
+		messages = append(messages, fmt.Sprintf("%s: %v", connect.AuthoredLocation(), err))
+	}
 	sort.Strings(messages)
 	if len(messages) == 0 {
 		return nil
@@ -157,10 +184,15 @@ func (p CompiledConnectionInputs) ValidateBindings() error {
 // CompileConnectionInputs freezes the admitted source after any provider schema
 // binding. Binding changes schema evidence, never the authored edge policy.
 func CompileConnectionInputs(bundle *WorkflowContractBundle, pins ConnectionInputPinProvider) CompiledConnectionInputs {
-	value := &compiledConnectionInputsValue{inputs: make(map[FlowConnect]CompiledConnectionInput), errors: make(map[FlowConnect]error)}
+	value := &compiledConnectionInputsValue{
+		inputs: make(map[FlowConnect]CompiledConnectionInput), errors: make(map[FlowConnect]error),
+		schemaConflicts: make(map[FlowConnect]error),
+	}
 	if bundle == nil || pins == nil {
 		return CompiledConnectionInputs{value: value}
 	}
+	rows := effectiveEventSchemaOwnershipRows(bundle)
+	value.inheritedOutputs = compileInheritedOutputs(bundle, pins, rows)
 	for _, connect := range bundle.Semantics.CompositionConnects {
 		connect = connect.normalized()
 		selection, err := connectionSelectionFlow(bundle, connect)
@@ -172,18 +204,106 @@ func CompileConnectionInputs(bundle *WorkflowContractBundle, pins ConnectionInpu
 		if connect.Resolution == FlowInputResolutionModeNone && connect.KeyFrom == "" && selection.flow == receiverFlow {
 			continue
 		}
-		input, err := compileConnectionInput(bundle, pins, connect, selection.flow)
+		input, err := compileConnectionInput(bundle, pins, connect, selection.flow, value.inheritedOutputs)
 		if err != nil {
 			value.errors[connect] = selection.failure(err)
 			continue
 		}
 		value.inputs[connect] = input
 	}
-	value.receivers = compileReceiverEventBindings(bundle, pins, value.inputs)
+	for _, row := range rows {
+		connect := row.connect.normalized()
+		output := connectedOutput{row.producerFlowID, row.producerEvent}
+		if err := value.inheritedOutputs[output].err; err != nil {
+			value.schemaConflicts[connect] = err
+			continue
+		}
+		want, found := authoredReceiverEventSchema(bundle, row)
+		if !found {
+			continue
+		}
+		sent := boundConnectionOutputSchema(bundle, pins, output)
+		if sent.value == nil {
+			sent = value.inheritedOutputs[output].schema
+		}
+		if input := value.inputs[connect]; input.value != nil {
+			var err error
+			sent, err = connectionReceiverEventSchema(row.receiverEvent, sent, input.SourceEvidence())
+			if err != nil {
+				value.schemaConflicts[connect] = err
+				continue
+			}
+		}
+		if err := validateConnectedEventAcceptance(sent, want); err != nil {
+			value.schemaConflicts[connect] = err
+		}
+	}
+	value.receivers = compileReceiverEventBindings(bundle, pins, value.inputs, value.inheritedOutputs)
 	return CompiledConnectionInputs{value: value}
 }
 
-func compileConnectionInput(bundle *WorkflowContractBundle, pins ConnectionInputPinProvider, connect FlowConnect, selectionFlow string) (CompiledConnectionInput, error) {
+func boundConnectionOutputSchema(bundle *WorkflowContractBundle, pins ConnectionInputPinProvider, output connectedOutput) CompiledEventSchema {
+	local := packageEndpointLocalEvent(bundle, output.flow, output.event, false)
+	if pin, found := pins.FlowOutputEventPin(output.flow, local); found {
+		if schema, bound := pin.EventSchema(); bound {
+			return schema
+		}
+	}
+	schema, _, _ := bundle.ResolveCompiledFlowEventSchema(output.flow, output.event)
+	return schema
+}
+
+func compileInheritedOutputs(bundle *WorkflowContractBundle, pins ConnectionInputPinProvider, rows []eventSchemaOwnershipRow) map[connectedOutput]inheritedOutputSchema {
+	out := make(map[connectedOutput]inheritedOutputSchema)
+	for _, row := range rows {
+		output := connectedOutput{row.producerFlowID, row.producerEvent}
+		if boundConnectionOutputSchema(bundle, pins, output).value != nil {
+			continue
+		}
+		schema, found := authoredReceiverEventSchema(bundle, row)
+		if !found {
+			continue
+		}
+		previous := out[output]
+		if previous.err != nil {
+			continue
+		}
+		if previous.schema.value != nil {
+			pkey, _ := previous.schema.BusinessKey()
+			key, _ := schema.BusinessKey()
+			if previous.schema.AcceptanceSchemaDigest() != schema.AcceptanceSchemaDigest() || pkey != key {
+				previous.err = fmt.Errorf("%w: receivers %s at %s and %s at %s disagree; describe the event at sender %s:%s",
+					ErrMultipleAuthoritativeOwners, previous.schema.FlowPath(), previous.schema.Source().File,
+					schema.FlowPath(), schema.Source().File, output.flow, output.event)
+				out[output] = previous
+			}
+			continue
+		}
+		out[output] = inheritedOutputSchema{schema: schema}
+	}
+	return out
+}
+
+func authoredReceiverEventSchema(bundle *WorkflowContractBundle, row eventSchemaOwnershipRow) (CompiledEventSchema, bool) {
+	if !row.receiverRestatement {
+		return CompiledEventSchema{}, false
+	}
+	schema, found, _ := bundle.ResolveCompiledFlowEventSchema(row.receiverFlowID, row.receiverName)
+	return schema, found
+}
+
+// ConnectedReceiverDeclaration is the authored view of the exact connected
+// input, never a schema inherited from another flow.
+func (b *WorkflowContractBundle) ConnectedReceiverDeclaration(flowID, event string) (CompiledEventSchema, bool) {
+	for _, row := range eventSchemaOwnershipRowsForReceiver(b, flowID) {
+		if row.receiverEvent == event || row.receiverQualifiedName == event {
+			return authoredReceiverEventSchema(b, row)
+		}
+	}
+	return CompiledEventSchema{}, false
+}
+
+func compileConnectionInput(bundle *WorkflowContractBundle, pins ConnectionInputPinProvider, connect FlowConnect, selectionFlow string, inherited map[connectedOutput]inheritedOutputSchema) (CompiledConnectionInput, error) {
 	if err := lexicallyBoundConnectionKeyError(bundle, connect); err != nil {
 		return CompiledConnectionInput{}, err
 	}
@@ -206,7 +326,14 @@ func compileConnectionInput(bundle *WorkflowContractBundle, pins ConnectionInput
 	}
 	producer, ok := pin.ProducerEventSchema()
 	if !ok {
-		return CompiledConnectionInput{}, errConnectionProducerUnbound
+		output := connectedOutput{connectEndpointFlowID(connect.OwnerFlowPath, connect.From), connect.Event}
+		producer = inherited[output].schema
+		if producer.value == nil || inherited[output].err != nil {
+			return CompiledConnectionInput{}, errConnectionProducerUnbound
+		}
+		value := *pin.value
+		value.producerEventSchema = producer
+		pin = CompiledFlowInputPin{value: &value}
 	}
 	evidence, err := bundle.ResolveFlowInputInstanceSourceType(nil, selectionFlow, connect, pin, instance)
 	if err != nil {
@@ -321,7 +448,7 @@ func (p CompiledConnectionInputs) ReceiverEvent(flowID, eventType string) (strin
 	return bindings.localNames[name], ok
 }
 
-func compileReceiverEventBindings(bundle *WorkflowContractBundle, pins ConnectionInputPinProvider, inputs map[FlowConnect]CompiledConnectionInput) map[string]compiledReceiverEvents {
+func compileReceiverEventBindings(bundle *WorkflowContractBundle, pins ConnectionInputPinProvider, inputs map[FlowConnect]CompiledConnectionInput, inherited map[connectedOutput]inheritedOutputSchema) map[string]compiledReceiverEvents {
 	out := make(map[string]compiledReceiverEvents)
 	for flowID, declaration := range bundle.compiledEventSchemas {
 		bindings := compiledReceiverEvents{scope: declaration, localNames: make(map[string]string)}
@@ -338,6 +465,21 @@ func compileReceiverEventBindings(bundle *WorkflowContractBundle, pins Connectio
 			}
 		}
 		for _, row := range eventSchemaOwnershipRowsForReceiver(bundle, flowID) {
+			if schema, owned := authoredReceiverEventSchema(bundle, row); owned {
+				for _, name := range uniqueNormalizedEventSchemaKeys(row.receiverEvent, row.receiverQualifiedName) {
+					bindings.scope.bindings[name] = schema
+					bindings.localNames[name] = row.receiverEvent
+				}
+				continue
+			}
+			if output := inherited[connectedOutput{row.producerFlowID, row.producerEvent}]; output.err == nil && output.schema.value != nil {
+				schema := commonConnectionReceiverSchema(flowID, row.receiverEvent, output.schema, inputs)
+				for _, name := range uniqueNormalizedEventSchemaKeys(row.receiverEvent, row.receiverQualifiedName) {
+					bindings.scope.bindings[name] = schema
+					bindings.localNames[name] = row.receiverEvent
+				}
+				continue
+			}
 			if row.receiverEndpoint != "." {
 				continue
 			}

@@ -7,9 +7,12 @@ import (
 	"strings"
 
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
+	"github.com/division-sh/swarm/internal/runtime/core/paths"
 	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/common"
 	celast "github.com/google/cel-go/common/ast"
 	celtypes "github.com/google/cel-go/common/types"
+	"github.com/google/cel-go/parser"
 )
 
 const workflowStructuralTypePrefix = "swarm.workflow.structural."
@@ -907,6 +910,51 @@ func workflowSelectionPath(expr celast.Expr) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// DirectPayloadSelection recognizes a named payload record without following
+// computed values, evaluating a path or interpreting an arbitrary expression.
+func DirectPayloadSelection(value runtimecontracts.ExpressionValue) (paths.Path, bool) {
+	if value.HasRefValue() {
+		path := paths.Parse(value.Ref)
+		return path, path.Root == paths.RootPayload
+	}
+	if !value.HasCELValue() {
+		return paths.Path{}, false
+	}
+	p, err := parser.NewParser(parser.EnableOptionalSyntax(true))
+	if err != nil {
+		return paths.Path{}, false
+	}
+	parsed, issues := p.Parse(common.NewTextSource(value.CEL))
+	if parsed == nil || len(issues.GetErrors()) != 0 {
+		return paths.Path{}, false
+	}
+	segments, found := directPayloadSegments(parsed.Expr())
+	return paths.Path{Root: paths.RootPayload, Segments: segments}, found
+}
+
+func directPayloadSegments(expr celast.Expr) ([]string, bool) {
+	switch expr.Kind() {
+	case celast.IdentKind:
+		return nil, expr.AsIdent() == "payload"
+	case celast.SelectKind:
+		selection := expr.AsSelect()
+		base, found := directPayloadSegments(selection.Operand())
+		return append(base, selection.FieldName()), found && !selection.IsTestOnly()
+	case celast.CallKind:
+		call := expr.AsCall()
+		args := call.Args()
+		switch call.FunctionName() {
+		case "_[_]", "_[?_]", "_?._":
+			if len(args) == 2 && args[1].Kind() == celast.LiteralKind {
+				base, found := directPayloadSegments(args[0])
+				name, named := args[1].AsLiteral().Value().(string)
+				return append(base, name), found && named
+			}
+		}
+	}
+	return nil, false
 }
 
 func mergeWorkflowPresenceFacts(values ...workflowPresenceFacts) workflowPresenceFacts {
