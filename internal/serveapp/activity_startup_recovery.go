@@ -11,17 +11,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
-	storeselected "github.com/division-sh/swarm/internal/store/selected"
 )
-
-func buildRecoveredSelectedAPICapabilities(ctx context.Context, stores *storeselected.Owner, req selectedAPICapabilityRequest, contexts []serveRuntimeBundleContext) (selectedAPICapabilities, func(*runtime.Runtime) error, string, error) {
-	publish, err := recoverServeDisplacedHTTPActivities(ctx, req.ProcessCapability, contexts)
-	if err != nil {
-		return selectedAPICapabilities{}, nil, "activity_startup_recovery", err
-	}
-	caps, err := buildSelectedAPICapabilities(stores, req)
-	return caps, publish, "runtime_context", err
-}
 
 // Native recovery settles the journal at the early startup cut. The returned
 // publication is held until each exact runtime has admitted its delivery owner.
