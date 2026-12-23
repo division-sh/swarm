@@ -22,6 +22,16 @@ func (o SelectedContractExecutionOwner) replaySelectedForkOperation(ctx context.
 	if err != nil {
 		return SelectedContractExecutionResult{}, false, err
 	}
+	process, ok := worklifetime.ProcessFromContext(ctx)
+	if !ok {
+		return SelectedContractExecutionResult{}, false, errors.New("selected replay requires its process work owner")
+	}
+	read, err := process.Begin(ctx)
+	if err != nil {
+		return SelectedContractExecutionResult{}, false, err
+	}
+	defer func() { finalErr = errors.Join(finalErr, read.Done()) }()
+	ctx = read.Context()
 	var operation *selectedContractOperation
 	defer func() {
 		if operation != nil {
@@ -93,7 +103,8 @@ func (o SelectedContractExecutionOwner) observeSelectedForkOperation(ctx context
 	if err := ctx.Err(); err != nil {
 		return runfork.ForkOperationRecord{}, false, false, err
 	}
-	if contexts.retired || !contexts.recovered {
+	process, _ := worklifetime.ProcessFromContext(ctx)
+	if contexts.retired || !contexts.recovered || contexts.process != process {
 		return runfork.ForkOperationRecord{}, false, false, worklifetime.ErrRetired
 	}
 	var record runfork.ForkOperationRecord

@@ -112,7 +112,14 @@ func TestOperatorRunForkEventlessDeploymentPointReadback(t *testing.T) {
 	availability := &recordingRunForkAvailability{rows: map[string]runbundle.Availability{
 		runForkTestSourceRunID: runForkAvailable(runForkTestSourceRunID, apiArtifactRoot(t, runForkTestArtifact)),
 	}}
-	handler := runForkTestHandler(t, availability, executor)
+	var held bool
+	operations := newRecordingRunForkOperations()
+	executor.operations = operations
+	executor.selectedSource, _ = sourceartifactfixture.Rooted(t, "selected-target", runForkTestArtifact)
+	handler := testHandler(t, Options{AuthTokens: []string{testToken}, Handlers: OperatorRunForkHandlers(RunForkHandlerOptions{
+		Availability: availability, Operations: operations, Executor: executor,
+		StartupHeld: func(runID string) bool { return held && runID == runForkTestForkRunID },
+	})})
 	request := fmt.Sprintf(`{"jsonrpc":"2.0","id":"deployment","method":"run.fork","params":{"source_run_id":%q,"idempotency_key":"deployment-point"}}`, runForkTestSourceRunID)
 	response := rpcCall(t, handler, request)
 	if response.Error != nil {
@@ -131,6 +138,10 @@ func TestOperatorRunForkEventlessDeploymentPointReadback(t *testing.T) {
 	}
 	if replay := rpcCall(t, handler, request); replay.Error != nil || !reflect.DeepEqual(replay.Result, response.Result) || executor.calls != 1 {
 		t.Fatalf("deployment operation did not replay exact typed result: first=%#v replay=%#v calls=%d", response, replay, executor.calls)
+	}
+	held = true
+	if replay := rpcCall(t, handler, request); replay.Error == nil || executor.calls != 1 {
+		t.Fatalf("held activated child returned cached success or executed: %+v calls=%d", replay, executor.calls)
 	}
 }
 

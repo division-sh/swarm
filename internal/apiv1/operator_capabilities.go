@@ -169,6 +169,7 @@ type RunControlHandlerOptions struct {
 }
 
 type RunForkHandlerOptions struct {
+	StartupHeld     func(string) bool
 	SourceArtifacts sourceartifact.Reader
 	Now             func() time.Time
 	Availability    RunForkAvailabilityStore
