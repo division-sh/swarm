@@ -3,6 +3,7 @@ package contracts
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -193,26 +194,55 @@ func validateCompiledConnectEventSchemaOwnership(bundle *WorkflowContractBundle)
 	sort.Strings(receiverKeys)
 	for _, receiverKey := range receiverKeys {
 		owners := ownersByReceiver[receiverKey]
-		if len(owners) <= 1 {
-			continue
+		keys := sortedContractKeys(owners)
+		for _, key := range keys[1:] {
+			if err := connectedProducerOwnershipConflict(bundle, owners[keys[0]], owners[key]); err != nil {
+				errs = append(errs, err)
+				break
+			}
 		}
-		labels := make([]string, 0, len(owners))
-		var receiver eventSchemaOwnershipRow
-		for _, owner := range owners {
-			receiver = owner
-			labels = append(labels, fmt.Sprintf("%s event %s at %s", packageEndpointLabel(owner.producerEndpoint), owner.producerName, eventDeclarationLocation(bundle, owner.producerFlowID, owner.producerEvent)))
-		}
-		sort.Strings(labels)
-		errs = append(errs, fmt.Errorf(
-			"%w: receiver %s event %s under schema owner %s has multiple connected producer schema owners: %s; one effective receiver event must have exactly one producer-owned schema",
-			ErrMultipleAuthoritativeOwners,
-			packageEndpointLabel(receiver.receiverEndpoint),
-			receiver.receiverEvent,
-			receiver.ownerFlowPath,
-			strings.Join(labels, ", "),
-		))
 	}
 	return errs
+}
+
+// Only send acceptance coalesces. The per-edge output pins still own their
+// declaration identities, routing provenance and business keys.
+func connectedProducerOwnershipConflict(bundle *WorkflowContractBundle, left, right eventSchemaOwnershipRow) error {
+	if sameEventSchemaProducerOwner(left, right) {
+		return nil
+	}
+	a, aFound, aErr := bundle.ResolveCompiledFlowEventSchema(left.producerFlowID, left.producerName)
+	b, bFound, bErr := bundle.ResolveCompiledFlowEventSchema(right.producerFlowID, right.producerName)
+	if aErr != nil || bErr != nil || !aFound || !bFound {
+		return fmt.Errorf("%w: input %s has ambiguous connected producer ownership: %s and %s do not both have compiled send acceptance",
+			ErrMultipleAuthoritativeOwners, left.receiverEvent, left.producerEndpoint, right.producerEndpoint)
+	}
+	if a.AcceptanceSchemaDigest() == b.AcceptanceSchemaDigest() {
+		return nil
+	}
+	return fmt.Errorf("%w: receiver %s event %s has multiple connected producer schema owners: %s at %s and %s at %s disagree on %s",
+		ErrMultipleAuthoritativeOwners, packageEndpointLabel(left.receiverEndpoint), left.receiverEvent,
+		packageEndpointLabel(left.producerEndpoint), eventDeclarationLocation(bundle, left.producerFlowID, left.producerEvent),
+		packageEndpointLabel(right.producerEndpoint), eventDeclarationLocation(bundle, right.producerFlowID, right.producerEvent),
+		differentEventAcceptanceField(a, b))
+}
+
+func differentEventAcceptanceField(a, b CompiledEventSchema) string {
+	fields := make(map[string]CompiledEventField)
+	for _, field := range b.Fields() {
+		fields[field.Name()] = field
+	}
+	for _, field := range a.Fields() {
+		other, found := fields[field.Name()]
+		if !found || field.IsOptional() != other.IsOptional() || !reflect.DeepEqual(field.SemanticSchema(), other.SemanticSchema()) {
+			return "payload." + field.Name()
+		}
+		delete(fields, field.Name())
+	}
+	if len(fields) != 0 {
+		return "payload." + sortedContractKeys(fields)[0]
+	}
+	return "payload"
 }
 
 func eventSchemaReceiverOwnerKey(row eventSchemaOwnershipRow) string {
@@ -319,8 +349,8 @@ func resolveEffectiveEventDeclarationForFlowEvent(bundle *WorkflowContractBundle
 	if _, ok := bundle.exactFlowEventDeclarationView(flowID); !ok {
 		return EventCatalogEntry{}, "", TypeCatalogDocument{}, false, false
 	}
-	_, connected, ambiguous := connectedEventSchemaOwnershipRow(bundle, flowID, eventType)
-	if ambiguous {
+	_, connected, conflict := connectedEventSchemaOwnershipRow(bundle, flowID, eventType)
+	if conflict != nil {
 		return EventCatalogEntry{}, "", TypeCatalogDocument{}, true, false
 	}
 	if bundle != nil {
@@ -352,9 +382,9 @@ func (b *WorkflowContractBundle) flowInputEventPinForResolvedEvent(flowID, event
 	return CompiledFlowInputPin{}, false
 }
 
-func connectedEventSchemaOwnershipRow(bundle *WorkflowContractBundle, flowID, eventType string) (eventSchemaOwnershipRow, bool, bool) {
+func connectedEventSchemaOwnershipRow(bundle *WorkflowContractBundle, flowID, eventType string) (eventSchemaOwnershipRow, bool, error) {
 	if bundle == nil {
-		return eventSchemaOwnershipRow{}, false, false
+		return eventSchemaOwnershipRow{}, false, nil
 	}
 	var selected eventSchemaOwnershipRow
 	found := false
@@ -370,11 +400,14 @@ func connectedEventSchemaOwnershipRow(bundle *WorkflowContractBundle, flowID, ev
 			found = true
 			continue
 		}
-		if !sameEventSchemaProducerOwner(selected, row) {
-			return eventSchemaOwnershipRow{}, false, true
+		if err := connectedProducerOwnershipConflict(bundle, selected, row); err != nil {
+			return eventSchemaOwnershipRow{}, false, err
+		}
+		if eventSchemaProducerOwnerKey(row) < eventSchemaProducerOwnerKey(selected) {
+			selected = row
 		}
 	}
-	return selected, found, false
+	return selected, found, nil
 }
 
 // ResolveFlowEventCatalogEntry returns the producer-owned event declaration
