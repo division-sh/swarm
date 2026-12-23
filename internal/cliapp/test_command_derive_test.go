@@ -77,7 +77,11 @@ func TestDiscoverScenarioTestFilesUsesCanonicalTestsResourceBranches(t *testing.
 	if len(files) != 1 || files[0].Path != "tests/root.yaml" || files[0].FlowID != "." {
 		t.Fatalf("discovered scenarios = %#v, want only the selected flow's tests branch", files)
 	}
-	for _, label := range []string{"orders/tests/child.yaml", "data/tests/root-fixture.yaml", "mocks/tests/root-case.yaml"} {
+	files, err = discoverScenarioTestFiles(bundle, []string{"orders/tests/child.yaml"})
+	if err != nil || len(files) != 1 || files[0].Path != "orders/tests/child.yaml" || files[0].FlowID != "orders" {
+		t.Fatalf("explicit child scenario = %#v, err=%v", files, err)
+	}
+	for _, label := range []string{"data/tests/root-fixture.yaml", "mocks/tests/root-case.yaml", "orders/data/tests/child-fixture.yaml"} {
 		if _, err := discoverScenarioTestFiles(bundle, []string{label}); err == nil || !strings.Contains(err.Error(), "not an admitted YAML member of a tests/ resource branch") {
 			t.Fatalf("explicit nested resource scenario %s error = %v", label, err)
 		}
