@@ -186,7 +186,11 @@ jobs:
             > "$RUNNER_TEMP/release-version.json"
           jq -e --arg version "$VERSION" --arg sha "$SOURCE_SHA" --arg built "$BUILT" \
             --arg goos "$GOOS" --arg goarch "$GOARCH" \
-            '.binary_version == $version and .commit == $sha and .built == $built and .goos == $goos and .goarch == $goarch' \
+            'if .platform_version != ($version | ltrimstr("v") | split("-")[0]) then
+               error("release version \($version) does not match embedded platform.version \(.platform_version | tojson)")
+             else
+               .binary_version == $version and .commit == $sha and .built == $built and .goos == $goos and .goarch == $goarch
+             end' \
             "$RUNNER_TEMP/release-version.json"
           tar -C "$RUNNER_TEMP/release-stage" -czf "$RUNNER_TEMP/release-assets/swarm_${VERSION}_${GOOS}_${GOARCH}.tar.gz" \
             swarm LICENSE README.md
