@@ -108,14 +108,21 @@ func (p publicationTargetOwnerEvidence) selectedAccountInstance(ctx context.Cont
 	}
 	// Only the private test issuer may use its own newly prepared account root.
 	// The normal native index remains authoritative once a root exists.
-	if len(instances) == 0 && isPrivateAccountConstructor(ctx, event, publication) {
-		for _, prepared := range preparedConnectPlans(ctx) {
-			if prepared.Identity.TemplateID != flow || prepared.Identity.InstancePath != event.RunID() ||
-				prepared.CreatingInput.EventID != event.ID() || prepared.Instance.InstanceKey != account.Account {
-				continue
-			}
-			return prepared.Identity, true, nil
-		}
+	if len(instances) == 0 {
+		selected = privateAccountRootPreview(ctx, event, publication, flow, account.Account)
 	}
 	return selected, true, nil
+}
+
+func privateAccountRootPreview(ctx context.Context, event events.Event, publication authenticatedProviderPublication, flow, account string) flowidentity.Instance {
+	if !isPrivateAccountConstructor(ctx, event, publication) {
+		return flowidentity.Instance{}
+	}
+	for _, prepared := range preparedConnectPlans(ctx) {
+		if prepared.Identity.TemplateID == flow && prepared.Identity.InstancePath == event.RunID() &&
+			prepared.CreatingInput.EventID == event.ID() && prepared.Instance.InstanceKey == account {
+			return prepared.Identity
+		}
+	}
+	return flowidentity.Instance{}
 }
