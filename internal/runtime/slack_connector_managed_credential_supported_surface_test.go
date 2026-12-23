@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
+	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	runtimemanagedcredentials "github.com/division-sh/swarm/internal/runtime/managedcredentials"
@@ -27,7 +30,7 @@ import (
 	"github.com/division-sh/swarm/tests/support/testutil/connectorapi"
 )
 
-func TestSlackManagedCredentialConnectorPackRoundTripThroughActivityJournal(t *testing.T) {
+func TestSlackBotTokenConnectorPackRoundTripThroughActivityJournal(t *testing.T) {
 	t.Run("postgres", func(t *testing.T) {
 		_, db, cleanup := testutil.StartPostgres(t)
 		t.Cleanup(cleanup)
@@ -80,6 +83,7 @@ func TestSlackManagedCredentialConnectorPackRoundTripThroughActivityJournal(t *t
 
 type slackManagedConnectorBackend struct {
 	source           semanticview.Source
+	credentials      runtimecredentials.Store
 	name             string
 	ctx              context.Context
 	db               *sql.DB
@@ -108,7 +112,7 @@ func runSlackManagedCredentialConnectorSurface(t *testing.T, backend slackManage
 	fake := newFakeSlackManagedConnectorServer(t)
 	defer fake.Server.Close()
 
-	managedStore := runtimemanagedcredentials.NewMemoryStore(runtimemanagedcredentials.Record{
+	legacy := runtimemanagedcredentials.Record{
 		Key:          "slack.slack_oauth",
 		Provider:     "slack",
 		GrantType:    runtimemanagedcredentials.GrantAuthorizationCodePKCE,
@@ -120,7 +124,20 @@ func runSlackManagedCredentialConnectorSurface(t *testing.T, backend slackManage
 		RefreshToken: "refresh-secret",
 		Status:       runtimemanagedcredentials.StatusConnected,
 		ExpiresAt:    time.Now().Add(-time.Hour),
-	})
+	}
+	managedStore := runtimemanagedcredentials.NewMemoryStore(legacy)
+	before, _, err := managedStore.Get(backend.ctx, legacy.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := runtimecredentials.NewFileStore(filepath.Join(t.TempDir(), "credentials.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := credentials.Set(backend.ctx, "slack.bot_token", connectorapi.SlackBotToken); err != nil {
+		t.Fatal(err)
+	}
+	backend.credentials = credentials
 	source := slackManagedConnectorSource(t, fake.Server.URL, backend.flowInstance)
 	backend.source = source
 	backend.ctx, backend.inboundTarget = seedCapturedProviderTarget(t, backend.ctx, backend.inboundStore, source, backend.runID, backend.entityID, backend.flowInstance, "customer-a", "telegram", "telegram-secret", "slack-managed-credential-observer")
@@ -135,9 +152,9 @@ func runSlackManagedCredentialConnectorSurface(t *testing.T, backend slackManage
 	if firstAttempt.Status != runtimepipeline.ActivityAttemptStatusSucceeded {
 		t.Fatalf("%s first activity attempt status = %q failure=%#v, want succeeded", backend.name, firstAttempt.Status, firstAttempt.Failure)
 	}
-	firstCall := fake.requireSideEffectCall(t, backend.name, "refresh-before-use")
-	if firstCall.Auth != "Bearer fresh-token" {
-		t.Fatalf("%s first Slack auth = %q, want Bearer fresh-token", backend.name, firstCall.Auth)
+	firstCall := fake.requireSideEffectCall(t, backend.name, "bot token")
+	if firstCall.Auth != "Bearer "+connectorapi.SlackBotToken {
+		t.Fatalf("%s first Slack send did not use the bot token", backend.name)
 	}
 	if got := slackManagedConnectorString(firstCall.Body["channel"]); got != "C123" {
 		t.Fatalf("%s first Slack channel = %#v, want C123", backend.name, firstCall.Body["channel"])
@@ -146,85 +163,50 @@ func runSlackManagedCredentialConnectorSurface(t *testing.T, backend slackManage
 		t.Fatalf("%s first Slack text = %#v, want inbound text", backend.name, firstCall.Body["text"])
 	}
 	requireSlackManagedConnectorResultEventEventually(t, backend, firstAttempt.ResultEventID, firstAttempt.ResultEventType)
-	if got := fake.refreshCount(); got != 1 {
-		t.Fatalf("%s refresh-before-use token refreshes = %d, want 1", backend.name, got)
+
+	for _, control := range []struct {
+		id, text, failureCode string
+		calls                 int
+	}{
+		{"123456790", "provider 401", "provider_unauthorized", 2},
+		{"123456792", "provider ok false", "provider_response_rejected", 3},
+	} {
+		publishTelegramMessageToSlack(t, backend, bus, gateway, webhookPath, control.id, control.text)
+		sourceID := loadSlackManagedConnectorInboundEventID(t, backend, control.id)
+		attempt := waitForSlackManagedConnectorTerminalActivityAttempt(t, backend, sourceID)
+		fake.requireNoSideEffectCall(t, backend.name, control.text)
+		if attempt.Status != runtimepipeline.ActivityAttemptStatusFailed || attempt.Failure == nil || attempt.Failure.Detail.Code != control.failureCode {
+			t.Fatalf("%s %s did not record the exact failed activity classification", backend.name, control.text)
+		}
+		requireSlackManagedConnectorResultEventEventually(t, backend, attempt.ResultEventID, attempt.ResultEventType)
+		requireManagedConnectorFailureEventCountEventually(t, backend, control.text, sourceID, countSlackManagedConnectorFailureEventsForSource)
+		if countSlackManagedConnectorActivityAttemptsForSource(t, backend, sourceID) != 1 || fake.providerHTTPRequestCount() != control.calls {
+			t.Fatalf("%s %s repeated the attempt or HTTP dispatch", backend.name, control.text)
+		}
 	}
 
-	publishTelegramMessageToSlack(t, backend, bus, gateway, webhookPath, "123456790", "needs 401 refresh")
-	secondInboundEventID := loadSlackManagedConnectorInboundEventID(t, backend, "123456790")
-	secondAttempt := waitForSlackManagedConnectorTerminalActivityAttempt(t, backend, secondInboundEventID)
-	if secondAttempt.Status != runtimepipeline.ActivityAttemptStatusSucceeded {
-		t.Fatalf("%s second activity attempt status = %q failure=%#v, want succeeded", backend.name, secondAttempt.Status, secondAttempt.Failure)
-	}
-	secondCall := fake.requireSideEffectCall(t, backend.name, "refresh-on-401")
-	if secondCall.Auth != "Bearer after-401-token" {
-		t.Fatalf("%s second Slack auth = %q, want Bearer after-401-token", backend.name, secondCall.Auth)
-	}
-	if got := fake.refreshCount(); got != 2 {
-		t.Fatalf("%s token refreshes after 401 = %d, want 2", backend.name, got)
-	}
-	if got := fake.providerHTTPRequestCount(); got != 3 {
-		t.Fatalf("%s Slack HTTP requests = %d, want 3 (success, 401, retry success)", backend.name, got)
-	}
-
-	requestEvent := loadSlackManagedConnectorActivityRequestEvent(t, backend, secondAttempt.RequestEventID)
+	requestEvent := loadSlackManagedConnectorActivityRequestEvent(t, backend, firstAttempt.RequestEventID)
 	if err := bus.EngineDispatcher().DispatchPostCommit(backend.ctx, []runtimeengine.EmitIntent{{Event: requestEvent}}); err != nil {
 		t.Fatalf("%s duplicate activity request dispatch: %v", backend.name, err)
 	}
 	waitForInboundBusQuiescence(t, bus)
 	fake.requireNoSideEffectCall(t, backend.name, "duplicate activity request")
-	if got := fake.refreshCount(); got != 2 {
-		t.Fatalf("%s token refreshes after duplicate = %d, want still 2", backend.name, got)
-	}
-	if got := countSlackManagedConnectorActivityAttempts(t, backend); got != 2 {
-		t.Fatalf("%s activity attempts after duplicate = %d, want 2", backend.name, got)
+	if got := countSlackManagedConnectorActivityAttempts(t, backend); got != 3 {
+		t.Fatalf("%s activity attempts after duplicate = %d, want 3", backend.name, got)
 	}
 
-	publishTelegramMessageToSlack(t, backend, bus, gateway, webhookPath, "123456792", "provider ok false")
-	okFalseInboundEventID := loadSlackManagedConnectorInboundEventID(t, backend, "123456792")
-	okFalseAttempt := waitForSlackManagedConnectorTerminalActivityAttempt(t, backend, okFalseInboundEventID)
-	fake.requireNoSideEffectCall(t, backend.name, "response_success ok false")
-	if okFalseAttempt.Status != runtimepipeline.ActivityAttemptStatusFailed {
-		t.Fatalf("%s ok:false activity attempt status = %q, want failed", backend.name, okFalseAttempt.Status)
-	}
-	requireSlackManagedConnectorResultEventEventually(t, backend, okFalseAttempt.ResultEventID, okFalseAttempt.ResultEventType)
-	if got := countSlackManagedConnectorFailureEventsForSource(t, backend, okFalseInboundEventID); got != 1 {
-		t.Fatalf("%s ok:false failure events = %d, want 1", backend.name, got)
-	}
-	if got := fake.providerHTTPRequestCount(); got != 4 {
-		t.Fatalf("%s Slack HTTP requests after ok:false = %d, want 4", backend.name, got)
-	}
-
-	record, found, err := managedStore.Get(backend.ctx, "slack.slack_oauth")
-	if err != nil || !found {
-		t.Fatalf("load managed credential for the terminal 401 case: found=%t err=%v", found, err)
-	}
-	record.AccessToken = "fresh-token"
-	if err := managedStore.Put(backend.ctx, record); err != nil {
+	if err := credentials.Delete(backend.ctx, "slack.bot_token"); err != nil {
 		t.Fatal(err)
 	}
-	beforeCalls, beforeRefreshes := fake.providerHTTPRequestCount(), fake.refreshCount()
-	publishTelegramMessageToSlack(t, backend, bus, gateway, webhookPath, "123456793", "always unauthorized")
-	refusedSource := loadSlackManagedConnectorInboundEventID(t, backend, "123456793")
-	refusedAttempt := waitForSlackManagedConnectorTerminalActivityAttempt(t, backend, refusedSource)
-	if refusedAttempt.Status != runtimepipeline.ActivityAttemptStatusFailed || refusedAttempt.Failure == nil || refusedAttempt.Failure.Detail.Code != "provider_unauthorized" {
-		t.Fatalf("second 401 must fail the activity attempt: status=%q failure=%+v", refusedAttempt.Status, refusedAttempt.Failure)
+	assertSlackConnectorMissingBotToken(t, backend, managedStore)
+	if fake.providerHTTPRequestCount() != 3 || fake.TokenCalls.Load() != 0 {
+		t.Fatal("duplicate or missing-token Slack activity contacted a provider endpoint")
 	}
-	requireSlackManagedConnectorResultEventEventually(t, backend, refusedAttempt.ResultEventID, refusedAttempt.ResultEventType)
-	waitForInboundBusQuiescence(t, bus)
-	if got := countSlackManagedConnectorActivityAttemptsForSource(t, backend, refusedSource); got != 1 {
-		t.Fatalf("second 401 journal rows = %d, want 1", got)
+	if after, present, err := managedStore.Get(backend.ctx, legacy.Key); err != nil || !present || !reflect.DeepEqual(after, before) {
+		t.Fatal("Slack changed the legacy managed connection")
 	}
-	if requests, refreshes := fake.providerHTTPRequestCount()-beforeCalls, fake.refreshCount()-beforeRefreshes; requests != 2 || refreshes != 1 || len(fake.RefusedAuth) != 2 {
-		t.Fatalf("second 401 target requests=%d refreshes=%d recorded headers=%d, want 2/1/2", requests, refreshes, len(fake.RefusedAuth))
-	}
-	if first, second := <-fake.RefusedAuth, <-fake.RefusedAuth; first != "Bearer fresh-token" || second != "Bearer after-401-token" {
-		t.Fatal("second 401 did not use the refreshed credential on the second request")
-	}
-
-	assertSlackManagedConnectorMissingCredential(t, backend, fake.Server.URL)
 	_ = pc
-	for _, secret := range []string{"expired-token", "fresh-token", "after-401-token", "refresh-secret", "client-secret"} {
+	for _, secret := range []string{connectorapi.SlackBotToken, "expired-token", "refresh-secret", "client-secret"} {
 		assertSlackManagedConnectorNoStoredSecret(t, backend, secret)
 	}
 }
@@ -256,10 +238,6 @@ func (f *fakeSlackManagedConnectorServer) requireNoSideEffectCall(t *testing.T, 
 		t.Fatalf("%s %s: unexpected fake Slack side effect: auth=%s body=%s", backend, context, call.Auth, call.Raw)
 	default:
 	}
-}
-
-func (f *fakeSlackManagedConnectorServer) refreshCount() int {
-	return int(f.TokenCalls.Load())
 }
 
 func (f *fakeSlackManagedConnectorServer) providerHTTPRequestCount() int {
@@ -321,6 +299,7 @@ func startSlackManagedConnectorBusAndCoordinator(t *testing.T, backend slackMana
 		RunLifecycle:        backend.runLifecycle,
 		PipelineObligations: backend.obligations,
 		DeliveryStore:       backend.deliveryStore,
+		Credentials:         backend.credentials,
 		ManagedCredentials:  managedStore,
 	})
 
@@ -328,22 +307,22 @@ func startSlackManagedConnectorBusAndCoordinator(t *testing.T, backend slackMana
 	return bus, pc
 }
 
-func assertSlackManagedConnectorMissingCredential(t *testing.T, backend slackManagedConnectorBackend, baseURL string) {
+func assertSlackConnectorMissingBotToken(t *testing.T, backend slackManagedConnectorBackend, managedStore runtimemanagedcredentials.Store) {
 	t.Helper()
 	source := backend.source
-	bus, pc := startSlackManagedConnectorBusAndCoordinator(t, backend, source, runtimemanagedcredentials.NewMemoryStore())
+	bus, pc := startSlackManagedConnectorBusAndCoordinator(t, backend, source, managedStore)
 	backend.activityAttempts = pc
 	gateway := newCapturedProviderGateway(t, bus, source, backend.inboundStore)
 	webhookPath := fmt.Sprintf("/webhooks/%s/telegram", backend.entityID)
 	publishTelegramMessageToSlack(t, backend, bus, gateway, webhookPath, "123456791", "missing credential")
 	inboundEventID := loadSlackManagedConnectorInboundEventID(t, backend, "123456791")
 	if attempt := waitForSlackManagedConnectorTerminalActivityAttempt(t, backend, inboundEventID); attempt.Status != runtimepipeline.ActivityAttemptStatusFailed {
-		t.Fatalf("%s missing managed credential activity status = %q, want failed", backend.name, attempt.Status)
+		t.Fatalf("%s missing bot token activity status = %q, want failed", backend.name, attempt.Status)
 	}
 	if got := countSlackManagedConnectorActivityAttemptsForSource(t, backend, inboundEventID); got != 1 {
-		t.Fatalf("%s missing managed credential activity attempts = %d, want one failed claim", backend.name, got)
+		t.Fatalf("%s missing bot token activity attempts = %d, want one failed claim", backend.name, got)
 	}
-	requireManagedConnectorFailureEventCountEventually(t, backend, "missing managed credential", inboundEventID, countSlackManagedConnectorFailureEventsForSource)
+	requireManagedConnectorFailureEventCountEventually(t, backend, "missing bot token", inboundEventID, countSlackManagedConnectorFailureEventsForSource)
 }
 
 func loadSlackManagedConnectorInboundEventID(t *testing.T, backend slackManagedConnectorBackend, providerEventID string) string {

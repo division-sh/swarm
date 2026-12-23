@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -427,6 +428,13 @@ func TestCapabilitySubjectsEnumerateExactInstalledInventoryWithoutMakingToolsEff
 	}
 	if len(source.ToolEntries()) != 0 {
 		t.Fatalf("installed inventory became effective tools: %#v", source.ToolEntries())
+	}
+	slack, ok := testBuiltinTool(t, "slack", "slack.post_message")
+	if !ok || !slices.Equal(slack.Credentials(), []string{"slack.bot_token"}) {
+		t.Fatal("embedded Slack sender must declare its exact static bot token")
+	}
+	if _, managed := slack.ManagedCredentialExecution(); managed {
+		t.Fatal("embedded Slack sender still exposes managed OAuth")
 	}
 }
 
