@@ -13,9 +13,44 @@ import (
 // SetServedActivityResultPublicationFaultForTest fences one synthetic release
 // proof result. No SQL handle or ability to choose other events escapes.
 func SetServedActivityResultPublicationFaultForTest(ctx context.Context, backend, location, runID string, success, enabled bool) error {
-	if id, err := uuid.Parse(runID); err != nil || id == uuid.Nil || id.String() != runID {
+	if !validServedActivityFixtureID(runID) {
 		return fmt.Errorf("activity proof requires its exact run ID")
 	}
+	result := "send.failed"
+	if success {
+		result = "send.succeeded"
+	}
+	return withServedActivityFixtureStore(backend, location, func(db *sql.DB) error {
+		return applyServedActivityResultFault(ctx, db, backend == "postgres", runID, result, enabled)
+	})
+}
+
+func ReplaceServedActivityFixtureDecisionForTest(ctx context.Context, backend, location, run, request, old, replacement string) error {
+	if old == replacement || !validServedActivityFixtureID(run) || !validServedActivityFixtureID(request) ||
+		!validServedActivityFixtureID(old) || !validServedActivityFixtureID(replacement) {
+		return fmt.Errorf("activity decision fixture requires distinct canonical decision identities and the exact run and request")
+	}
+	return withServedActivityFixtureStore(backend, location, func(db *sql.DB) error {
+		result, err := db.ExecContext(ctx, `UPDATE events SET source_event_id=$1
+			WHERE event_id=$2 AND source_event_id=$3 AND run_id=$4 AND event_name='platform.activity_requested'
+			AND EXISTS (SELECT 1 FROM events decision WHERE decision.event_id=$1 AND decision.run_id=$4 AND decision.event_name='mailbox.card_decided')`,
+			replacement, request, old, run)
+		if err != nil {
+			return err
+		}
+		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+			return fmt.Errorf("replace exactly one fixture request parent, changed=%d: %v", changed, err)
+		}
+		return nil
+	})
+}
+
+func validServedActivityFixtureID(id string) bool {
+	value, err := uuid.Parse(id)
+	return err == nil && value != uuid.Nil && value.String() == id
+}
+
+func withServedActivityFixtureStore(backend, location string, use func(*sql.DB) error) error {
 	switch backend {
 	case "sqlite":
 		path := url.URL{Scheme: "file", Path: location, RawQuery: "mode=rw&_pragma=busy_timeout(3000)"}
@@ -28,12 +63,7 @@ func SetServedActivityResultPublicationFaultForTest(ctx context.Context, backend
 	if err != nil {
 		return fmt.Errorf("open activity proof fixture store")
 	}
-	result := "send.failed"
-	if success {
-		result = "send.succeeded"
-	}
-	err = applyServedActivityResultFault(ctx, db, backend == "postgres", runID, result, enabled)
-	return errors.Join(err, db.Close())
+	return errors.Join(use(db), db.Close())
 }
 
 func applyServedActivityResultFault(ctx context.Context, db *sql.DB, postgres bool, run, result string, enabled bool) error {

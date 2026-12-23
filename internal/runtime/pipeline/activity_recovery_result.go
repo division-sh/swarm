@@ -8,6 +8,7 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
+	"github.com/division-sh/swarm/internal/runtime/decisioncard"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
@@ -16,7 +17,12 @@ import (
 // DisplacedHTTPActivityResult prepares journal content, not execution or recovery
 // authority. The native owner must prove displacement before writing this value.
 func DisplacedHTTPActivityResult(request events.Event, record ActivityAttemptRecord, bundleHash string) (ActivityAttemptRecord, error) {
-	intent, err := admitActivityRecoveryRequest(request, record, bundleHash)
+	return (RecoveredHTTPActivity{Request: request, ActivityAttemptRecord: record, BundleHash: bundleHash}).PrepareResult()
+}
+
+func (recovered RecoveredHTTPActivity) PrepareResult() (ActivityAttemptRecord, error) {
+	record := recovered.ActivityAttemptRecord
+	intent, err := admitActivityRecoveryRequest(recovered)
 	if err != nil {
 		return ActivityAttemptRecord{}, err
 	}
@@ -40,7 +46,8 @@ func DisplacedHTTPActivityResult(request events.Event, record ActivityAttemptRec
 	return record.withTerminal(ActivityAttemptStatusUncertain, publication.eventID, string(publication.eventType), activityFailurePayload(intent, cause), &failure), nil
 }
 
-func admitActivityRecoveryRequest(request events.Event, record ActivityAttemptRecord, bundleHash string) (runtimeengine.ActivityIntent, error) {
+func admitActivityRecoveryRequest(recovered RecoveredHTTPActivity) (runtimeengine.ActivityIntent, error) {
+	request, record, bundleHash := recovered.Request, recovered.ActivityAttemptRecord, recovered.BundleHash
 	if request.Type() != activityRequestEventType || request.ID() != record.RequestEventID || request.RunID() != record.RunID ||
 		request.ExecutionMode() != runtimeeffects.ExecutionModeLive || record.ExecutionMode != runtimeeffects.ExecutionModeLive {
 		return runtimeengine.ActivityIntent{}, fmt.Errorf("activity recovery requires its exact original live request")
@@ -57,11 +64,16 @@ func admitActivityRecoveryRequest(request events.Event, record ActivityAttemptRe
 		(intent.BundleHash == "" && strings.HasPrefix(intent.Tool, runtimecontracts.PrivateChannelActivityPrefix)) {
 		return runtimeengine.ActivityIntent{}, fmt.Errorf("activity recovery differs from its admitted source or start evidence")
 	}
-	constructed, err := activityRequestEmitIntentFromAdmittedSource(intent)
-	if err != nil {
-		return runtimeengine.ActivityIntent{}, err
+	var expected events.Event
+	if recovered.Approval != nil {
+		expected = recovered.Approval.request
+	} else {
+		constructed, err := activityRequestEmitIntentFromAdmittedSource(intent)
+		if err != nil {
+			return runtimeengine.ActivityIntent{}, err
+		}
+		expected = constructed.Event
 	}
-	expected := constructed.Event
 	actualPayload, err := canonicaljson.Decode(request.Payload())
 	if err != nil {
 		return runtimeengine.ActivityIntent{}, err
@@ -84,6 +96,37 @@ func admitActivityRecoveryRequest(request events.Event, record ActivityAttemptRe
 		return runtimeengine.ActivityIntent{}, err
 	}
 	return intent, nil
+}
+
+// ActivityRecoveryApproval freezes the expected request for both comparisons.
+type ActivityRecoveryApproval struct{ request events.Event }
+
+func ProveActivityRecoveryApproval(decision events.Event, card decisioncard.Card, effect decisioncard.ProposedEffectContinuation) (*ActivityRecoveryApproval, error) {
+	if decision.Type() != workflowGateDecisionEventType || decision.RunID() != card.RunID || decision.RunID() != effect.SourceRunID ||
+		card.Status != decisioncard.StatusDecided || card.Verdict != "approve" || card.DecisionEventID != decision.ID() ||
+		effect.State != decisioncard.ProposedEffectRequestReleased || effect.Verdict != "approve" ||
+		effect.DecisionEventID != decision.ID() || effect.RouteEventID != decision.ID() {
+		return nil, fmt.Errorf("activity recovery request differs from canonical construction")
+	}
+	if err := effect.Validate(card); err != nil {
+		return nil, err
+	}
+	source, err := card.Anchor.ExecutionRoutingSource()
+	if err != nil {
+		return nil, err
+	}
+	approvedIntent, err := activityIntentFromProposedEffect(effect, source)
+	if err != nil {
+		return nil, err
+	}
+	request, err := activityRequestEmitIntentWithParent(approvedIntent, decision.ID())
+	if err != nil {
+		return nil, err
+	}
+	if request.Event.ID() != effect.RequestEventID {
+		return nil, fmt.Errorf("activity recovery request differs from canonical construction")
+	}
+	return &ActivityRecoveryApproval{request: request.Event}, nil
 }
 
 func validateActivityRecoveryTerminal(intent runtimeengine.ActivityIntent, record ActivityAttemptRecord) error {

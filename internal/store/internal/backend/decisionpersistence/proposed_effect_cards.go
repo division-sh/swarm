@@ -254,6 +254,10 @@ func (s *DecisionSQLiteOwner) LoadProposedEffectTx(ctx context.Context, attempt 
 	})
 }
 
+func ReadProposedEffectContinuationInTx(ctx context.Context, tx *sql.Tx, cardID string, postgres bool) (decisioncard.ProposedEffectContinuation, error) {
+	return loadProposedEffectContinuation(ctx, tx, cardID, postgres, false)
+}
+
 type proposedEffectProjection struct {
 	RequestEventID              string                                        `json:"request_event_id"`
 	ActivityID                  string                                        `json:"activity_id"`
