@@ -28,17 +28,21 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func startHandedOffRestartModel(t *testing.T, holdFirstRequest func()) (string, func(string) int) {
+func startHandedOffRestartModel(t *testing.T, holdFirstActorRequest func()) (string, func(string) int) {
 	t.Helper()
+	var held atomic.Bool
 	model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "restart-model-key", func(req llmapi.Request) (llmapi.Reply, error) {
-		if req.Number == 1 {
-			holdFirstRequest()
+		if reply, boot := llmapi.StartupAnswer(req); boot {
+			return reply, nil
+		}
+		if held.CompareAndSwap(false, true) {
+			holdFirstActorRequest()
 		}
 		return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "fixture", Text: "restart fixture reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1}, nil
 	})
 	return model.URL, func(marker string) int {
 		calls := 0
-		for _, req := range model.Requests() {
+		for _, req := range llmapi.ActorRequests(model.Requests()) {
 			if strings.Contains(string(req.Body), marker) {
 				calls++
 			}
