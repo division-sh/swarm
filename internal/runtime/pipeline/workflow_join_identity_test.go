@@ -560,15 +560,12 @@ func VerifyNativeRootAndFlowWorkflowJoinStageExitCancelsExactScheduleOnBothStore
 				h := newNativeExactWorkflowJoinHarness(t, storeCase.name, flowID, "awaiting", []any{"a", "b"}, nil, open)
 				schedule := h.armInitial()
 				exit := nativeWorkflowJoinEventForTest(h.ctx, flowID, h.path, h.entityID, "manual.abort", []byte(`{}`), time.Now().UTC().Truncate(time.Microsecond).Add(-time.Second))
-				wakeup, err := schedule.Wakeup()
-				if err != nil {
-					t.Fatal(err)
-				}
+				wakeup, wakeErr := schedule.Wakeup()
 				schedules := h.fixture.Store.(runtimegenericschedule.Store)
 				prepared, err := schedules.PrepareGenericScheduleOccurrence(h.ctx, wakeup)
 				occurrence := prepared.Result.Occurrence
-				if err != nil || !prepared.Acknowledged || prepared.Result.Outcome != runtimegenericschedule.PrepareReady || !exit.CreatedAt().Before(occurrence.AdmittedAt) {
-					t.Fatalf("admit join occurrence after stage-exit event: %+v, %v", prepared, err)
+				if wakeErr != nil || err != nil || !prepared.Acknowledged || prepared.Result.Outcome != runtimegenericschedule.PrepareReady || !exit.CreatedAt().Before(occurrence.AdmittedAt) {
+					t.Fatalf("admit join occurrence after stage-exit event: %+v, wakeup=%v, prepare=%v", prepared, wakeErr, err)
 				}
 				dispatchNativeWorkflowJoinEventForTest(t, h.fixture, h.pc, h.ctx, exit, "dispatcher")
 				if state := h.instance(); state.CurrentState != "dispatching" || !state.EnteredStageAt.Equal(exit.CreatedAt()) {
