@@ -257,6 +257,8 @@ func TestLocalPreflightCIHasNoExpensiveBypass(t *testing.T) {
 					facts := ciEventFacts(event, draft, `{"include":[]}`)
 					facts["needs.ci-preflight.result"] = strconv.Quote(state)
 					facts["needs.ci-plan.result"] = strconv.Quote("skipped")
+					facts["needs.ci-plan.outputs.producer_attempt"] = strconv.Quote("1")
+					facts["github.run_attempt"] = strconv.Quote("2")
 					for _, name := range []string{"ci-plan", "complexity", "static-checks", "sqlite-local-dev", "timing-budget", "ci-tier"} {
 						want := state == "success"
 						if name == "ci-tier" || ((name == "ci-plan" || name == "sqlite-local-dev" || name == "timing-budget") && event == "pull_request" && draft) {

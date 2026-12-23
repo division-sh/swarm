@@ -254,6 +254,7 @@ jobs:
       soak_matrix: ${{ steps.plan.outputs.soak_matrix }}
       profile: ${{ steps.plan.outputs.profile }}
       plan_digest: ${{ steps.plan.outputs.plan_digest }}
+      producer_attempt: ${{ steps.plan.outputs.producer_attempt }}
       execution_sha: ${{ steps.plan.outputs.execution_sha }}
       selection_check: ${{ steps.plan.outputs.selection_check }}
       selection_digest: ${{ steps.plan.outputs.selection_digest }}
@@ -382,6 +383,7 @@ jobs:
           echo "soak_matrix=$(jq -c '{include: [.include[] | select(.budget_class == "soak")]}' test-results/proof-matrix.json)" >> "$GITHUB_OUTPUT"
           echo "profile=$(jq -r .profile test-results/proof-plan.json)" >> "$GITHUB_OUTPUT"
           echo "plan_digest=$(jq -r .digest test-results/proof-plan.json)" >> "$GITHUB_OUTPUT"
+          echo "producer_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "execution_sha=$execution_sha" >> "$GITHUB_OUTPUT"
           cat test-results/proof-plan.md >> "$GITHUB_STEP_SUMMARY"
           cat test-results/ci-selection.md >> "$GITHUB_STEP_SUMMARY"
@@ -973,6 +975,8 @@ jobs:
     permissions:
       contents: read
       actions: read
+    outputs:
+      producer_attempt: ${{ steps.budget.outputs.producer_attempt }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -998,6 +1002,7 @@ jobs:
           path: test-results/evidence
           merge-multiple: false
       - name: Evaluate complete plan-bound evidence
+        id: budget
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1067,6 +1072,7 @@ jobs:
             -result-json test-results/timing-budget-result.json \
             -markdown test-results/timing-budget-result.md
           cat test-results/timing-budget-result.md >> "$GITHUB_STEP_SUMMARY"
+          echo "producer_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Observe full cadence without granting qualification
         if: always() && needs.ci-plan.outputs.profile == 'full'
         run: |
@@ -1122,7 +1128,7 @@ jobs:
         if: needs.ci-preflight.result == 'success' && needs.ci-plan.result == 'success'
         uses: actions/download-artifact@v4
         with:
-          name: ci-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ci-plan-${{ github.run_id }}-${{ github.event_name != 'pull_request' && github.run_attempt || needs.ci-plan.outputs.producer_attempt }}
           path: test-results/plan
       - name: Revalidate current PR tier
         if: needs.ci-preflight.result == 'success' && github.event_name == 'pull_request' && needs.ci-plan.result == 'success'
@@ -1136,6 +1142,18 @@ jobs:
           go run ./cmd/swarm-test-timing -check-ci-tier \
             -plan test-results/plan/proof-plan.json \
             -current-pr-json test-results/current-pr.json -workflow-head-sha "$WORKFLOW_HEAD_SHA"
+      - name: Verify same-run macOS retry history
+        if: needs.ci-preflight.result == 'success' && github.event_name == 'pull_request' && needs.ci-plan.result == 'success' && needs.ci-plan.outputs.producer_attempt != github.run_attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_ATTEMPT: ${{ needs.ci-plan.outputs.producer_attempt }}
+          BUDGET_ATTEMPT: ${{ needs.timing-budget.outputs.producer_attempt }}
+          EXECUTION_SHA: ${{ needs.ci-plan.outputs.execution_sha }}
+          WORKFLOW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PLAN_DIGEST: ${{ needs.ci-plan.outputs.plan_digest }}
+          SELECTION_CHECK: ${{ needs.ci-plan.outputs.selection_check }}
+          SELECTION_DIGEST: ${{ needs.ci-plan.outputs.selection_digest }}
+        run: bash .github/scripts/check-macos-recovery.sh
       - name: Revalidate reused master evidence
         if: needs.ci-preflight.result == 'success' && needs.ci-plan.outputs.master_replay == 'true'
         env:
@@ -1208,12 +1226,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: ci-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ci-plan-${{ github.run_id }}-${{ github.event_name != 'pull_request' && github.run_attempt || needs.ci-plan.outputs.producer_attempt }}
           path: test-results
       - name: Record same-run tier selection and proof outcome
         env:
           TIER: ${{ needs.ci-plan.outputs.profile }}
           PLAN_DIGEST: ${{ needs.ci-plan.outputs.plan_digest }}
+          PLAN_ATTEMPT: ${{ github.event_name != 'pull_request' && github.run_attempt || needs.ci-plan.outputs.producer_attempt }}
+          EXECUTION_SHA: ${{ needs.ci-plan.outputs.execution_sha }}
           SELECTION_CHECK: ${{ needs.ci-plan.outputs.selection_check }}
           SELECTION_DIGEST: ${{ needs.ci-plan.outputs.selection_digest }}
           PROOF_RESULT: ${{ needs.required-tests.result }}
@@ -1222,8 +1242,8 @@ jobs:
           case "$TIER" in core|lifecycle|full) ;; *) exit 1 ;; esac
           case "$PROOF_RESULT" in success|failure|cancelled|skipped) ;; *) exit 1 ;; esac
           jq -e --arg tier "$TIER" --arg plan "$PLAN_DIGEST" --slurpfile source test-results/proof-plan.json \
-            --arg check "$SELECTION_CHECK" --arg selection "$SELECTION_DIGEST" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
-            '.version == 1 and .tier == $tier and .plan_digest == $plan and .execution_sha == $source[0].head_sha and
+            --arg check "$SELECTION_CHECK" --arg selection "$SELECTION_DIGEST" --argjson run "$GITHUB_RUN_ID" --argjson attempt "$PLAN_ATTEMPT" --arg execution "$EXECUTION_SHA" \
+            '.version == 1 and .tier == $tier and .plan_digest == $plan and .execution_sha == $source[0].head_sha and .execution_sha == $execution and
              .tier == $source[0].profile and .plan_digest == $source[0].digest and
              .extra_units == ($source[0].extra_units // []) and .selection_digest == $selection and
              .check_name == $check and .workflow_run_id == $run and .workflow_attempt == $attempt and

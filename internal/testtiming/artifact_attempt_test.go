@@ -1,11 +1,16 @@
 package testtiming
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+const planProducerAttempt = "${{ github.event_name != 'pull_request' && github.run_attempt || needs.ci-plan.outputs.producer_attempt }}"
 
 func TestCIArtifactTransportCensusIsCurrentAttemptAndLossless(t *testing.T) {
 	w := loadAdmissionWorkflow(t)
@@ -19,8 +24,12 @@ func TestCIArtifactTransportCensusIsCurrentAttemptAndLossless(t *testing.T) {
 			pattern, _ := step.With["pattern"].(string)
 			switch {
 			case strings.HasPrefix(name, "ci-plan"):
-				if name != "ci-plan-${{ github.run_id }}-${{ github.run_attempt }}" {
-					t.Fatalf("A03/A04 %s borrows non-current plan %q", jobID, name)
+				attempt := "${{ github.run_attempt }}"
+				if jobID == "required-tests" || jobID == "ci-tier" {
+					attempt = planProducerAttempt
+				}
+				if name != "ci-plan-${{ github.run_id }}-"+attempt {
+					t.Fatalf("A03/A04 %s uses an unbound plan %q", jobID, name)
 				}
 				if strings.Contains(step.Uses, "download-artifact") {
 					plans++
@@ -62,7 +71,7 @@ func TestCIArtifactTransportCensusIsCurrentAttemptAndLossless(t *testing.T) {
 
 func TestCIArtifactNamespaceIgnoresStaleNeedsAndRetainedSuccess(t *testing.T) {
 	w := loadAdmissionWorkflow(t)
-	for _, job := range []string{"proof-unit", "timing-budget", "required-tests", "ci-tier", "publish-timing-model"} {
+	for _, job := range []string{"proof-unit", "timing-budget", "publish-timing-model"} {
 		t.Run(job, func(t *testing.T) {
 			var download *ciWorkflowStep
 			for i := range w.Jobs[job].Steps {
@@ -102,6 +111,104 @@ func TestCIArtifactNamespaceIgnoresStaleNeedsAndRetainedSuccess(t *testing.T) {
 					if err != nil || matches != expected {
 						t.Fatalf("A01/A02/A06/A14 retained acquisition %s: %t %v", name, matches, err)
 					}
+				}
+			}
+		})
+	}
+}
+
+func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T) {
+	script, err := filepath.Abs("../../.github/scripts/check-macos-recovery.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fault := range []string{"", "runner", "step", "null", "omitted", "mac_red", "prior_red", "missing", "foreign", "duplicate", "other_rerun", "producer", "wrong_report", "incomplete_page"} {
+		t.Run(fault, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name string, raw []byte) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), raw, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.MkdirAll(filepath.Join(dir, "test-results", "plan"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			write("test-results/plan/proof-plan.json", []byte(`{"head_sha":"execution","digest":"plan","profile":"lifecycle","batches":[{"id":"batch"}]}`))
+			report := map[string]any{"version": 1, "execution_sha": "execution", "plan_digest": "plan", "selection_digest": "report", "check_name": "tier", "tier": "lifecycle", "extra_units": []any{}, "workflow_run_id": 42, "workflow_attempt": 1}
+			if fault == "wrong_report" {
+				report["workflow_attempt"] = 2
+			}
+			raw, _ := json.Marshal(report)
+			write("test-results/plan/ci-selection.json", raw)
+			job := func(id, attempt int, name, result string) map[string]any {
+				return map[string]any{"id": id, "name": name, "run_id": 42, "run_attempt": attempt, "head_sha": "head", "status": "completed", "conclusion": result}
+			}
+			old := job(1, 1, "macOS SQLite possession", "cancelled")
+			old["runner_id"], old["runner_name"], old["runner_group_id"], old["runner_group_name"], old["steps"] = 0, "", 0, "", []any{}
+			now := job(99, 2, "macOS SQLite possession", "success")
+			now["runner_id"], now["runner_name"], now["steps"] = 7, "runner", []any{map[string]string{"name": "proof"}}
+			prior := []map[string]any{old}
+			for i, name := range []string{"Go proof batch", "CI plan", "CI timing budget", "Exact-head local preflight admission", "Independently measured complexity ratchet", "Static checks", "SQLite local smoke", "Semantic smoke proofs", "Native Linux unused analysis", "Native Darwin unused analysis", "Native union unused checks"} {
+				result := "success"
+				if strings.HasPrefix(name, "Native ") {
+					result = "skipped"
+				}
+				prior = append(prior, job(i+2, 1, name, result))
+			}
+			current, budget := []map[string]any{now}, "1"
+			switch fault {
+			case "runner":
+				old["runner_id"] = 7
+			case "step":
+				old["steps"] = now["steps"]
+			case "null":
+				old["steps"] = nil
+			case "omitted":
+				delete(old, "runner_group_id")
+			case "mac_red":
+				old["conclusion"] = "failure"
+			case "prior_red":
+				prior[1]["conclusion"] = "failure"
+			case "missing":
+				prior = append(prior[:1], prior[2:]...)
+			case "foreign":
+				now["head_sha"] = "other"
+			case "duplicate":
+				prior = append(prior, old)
+			case "other_rerun":
+				current = append(current, job(100, 2, "Go proof batch", "success"))
+			case "producer":
+				budget = "2"
+			}
+			for i, rows := range [][]map[string]any{prior, current} {
+				total := len(rows)
+				if fault == "incomplete_page" {
+					total++
+				}
+				raw, _ := json.Marshal([]any{map[string]any{"total_count": total, "jobs": rows}})
+				write(fmt.Sprintf("attempt-%d.json", i+1), raw)
+			}
+			write("gh", []byte("#!/bin/bash\ncase \"$*\" in *attempts/1/jobs*) cat attempt-1.json;; *attempts/2/jobs*) cat attempt-2.json;; *) exit 2;; esac\n"))
+			cmd := exec.Command("bash", script)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "GITHUB_REPOSITORY=division-sh/swarm", "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=2", "PLAN_ATTEMPT=1", "BUDGET_ATTEMPT="+budget, "EXECUTION_SHA=execution", "WORKFLOW_HEAD_SHA=head", "PLAN_DIGEST=plan", "SELECTION_CHECK=tier", "SELECTION_DIGEST=report", "GITHUB_STEP_SUMMARY=summary")
+			output, err := cmd.CombinedOutput()
+			if (err == nil) != (fault == "") || (err == nil && !strings.Contains(string(output), "macOS proof and summary: attempt 2. CI plan, selection, proof jobs and timing budget: attempt 1.")) {
+				t.Fatalf("unexpected recovery result: %v\n%s", err, output)
+			}
+			const identity = "Run 42, workflow head head, execution SHA execution"
+			want := map[string]string{
+				"":          "Runnerless macOS attempts: 1.",
+				"prior_red": "Go proof batch (job 2, attempt 1, completed/failure)",
+				"mac_red":   "macOS SQLite possession (job 1, attempt 1, completed/failure)",
+				"missing":   "missing required job evidence in producer attempt 1: Go proof batch",
+				"null":      "runnerless evidence is incomplete: macOS SQLite possession (job 1, attempt 1, completed/cancelled)",
+			}[fault]
+			if want != "" {
+				summary, readErr := os.ReadFile(filepath.Join(dir, "summary"))
+				if readErr != nil || !strings.Contains(string(summary), identity) || !strings.Contains(string(summary), want) {
+					t.Fatalf("summary omitted provenance %q or %q: %v\n%s", identity, want, readErr, summary)
 				}
 			}
 		})

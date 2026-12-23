@@ -17,6 +17,9 @@ var preflightCandidates = []TestRoot{
 	preflightRoot("internal/testplanning", "TestCurrentProofPlansBindActiveRequiredRoots"),
 	preflightRoot("internal/store", "TestPersistenceAuthorityFindingRegistry"),
 	preflightRoot("internal/store", "TestPersistenceEffectiveMethodSetsDoNotExposeRawAuthority"),
+	preflightRoot("internal/store/selected", "TestProductionSelectedStoreBoundaryIsClosed"),
+	preflightRoot("internal/store/selected", "TestProductionSelectedStoreBoundaryGuardRejectsOldInterpreters"),
+	preflightRoot("internal/store/internal/startupownership", "TestProductionAdvisoryLocksHaveNamedNonEngineTargets"),
 	preflightRoot("internal/store/internal/backend/authoractivity", "TestOrderingScopeConstructorInventoryIsClosed"),
 	preflightRoot("tests/support/testutil", "TestPostgresTestEnvironmentHasNoCompetingReaderOrProjector"),
 	preflightRoot("internal/testtiming", "TestMacOSPossessionSelectsSQLiteMatrixWithoutPostgres"),
@@ -38,6 +41,8 @@ var preflightCandidates = []TestRoot{
 	preflightRoot("internal/runtime/runforkreadiness", "TestSelectedReadinessRequiresCompleteConstruction"),
 	preflightRoot("internal/runtime/runforkexecution", "TestSelectedForkReceiverOwnershipBoundary"),
 	preflightRoot("internal/runtime/core/worklifetime", "TestProductionAsyncSitesAreClassified"),
+	preflightRoot("internal/runtime/core/worklifetime", "TestProductionWorkLifetimeBoundaries"),
+	preflightRoot("internal/runtime/llm", "TestProductionDoesNotImportCatalogOrFixtureRuntimeOwners"),
 }
 
 var preflightSafetyRoots = []TestRoot{
