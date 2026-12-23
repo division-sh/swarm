@@ -131,6 +131,15 @@ func TestResolveModelNameUsesModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveActiveBackend: %v", err)
 	}
+	for _, cell := range []struct{ alias, model string }{
+		{ModelAliasCheap, "claude-haiku-5-5"},
+		{ModelAliasRegular, "claude-sonnet-5-6"},
+		{ModelAliasFrontier, "claude-opus-5-6"},
+	} {
+		if got, err := ResolveModelName(profile, ModelResolution{Model: cell.alias}); err != nil || got != cell.model {
+			t.Errorf("ResolveModelName(%s) = %q, %v; want %q", cell.alias, got, err, cell.model)
+		}
+	}
 	req := ModelResolution{
 		Model: ModelAliasCheap,
 		Models: ModelAliases{

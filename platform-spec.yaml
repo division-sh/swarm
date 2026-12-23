@@ -8237,17 +8237,17 @@ engine:
         - frontier
         built_in_model_defaults:
           cheap:
-            anthropic: claude-3-5-haiku
+            anthropic: claude-haiku-5-5
             claude_cli: haiku
             openai_compatible: gpt-compatible-mini
             openai_responses: gpt-5.4-nano
           regular:
-            anthropic: claude-3-5-sonnet
+            anthropic: claude-sonnet-5-6
             claude_cli: sonnet
             openai_compatible: gpt-compatible
             openai_responses: gpt-5.4
           frontier:
-            anthropic: claude-3-opus
+            anthropic: claude-opus-5-6
             claude_cli: opus
             openai_compatible: gpt-compatible-frontier
             openai_responses: gpt-5.5

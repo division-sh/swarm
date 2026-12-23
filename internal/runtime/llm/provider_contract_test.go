@@ -77,6 +77,18 @@ func TestProviderContractsValidateShippedRuntimes(t *testing.T) {
 				t.Fatalf("legacy summary route became native or lost its budget: %s", model)
 			}
 		}
+		for _, model := range []string{"claude-sonnet-5-6", "claude-opus-5-6"} {
+			const messages = "https://api.anthropic.com/v1/messages"
+			window, output := llmselection.ContextCompactionBudget(llmselection.BackendAnthropic, messages, model)
+			if method := llmselection.NativeCompactionMethod(llmselection.BackendAnthropic, messages, model); method != "anthropic_native" || window != 1000000 || output != 1024 {
+				t.Errorf("compaction for %s = %q, %d/%d; want anthropic_native, 1000000/1024", model, method, window, output)
+			}
+			const compatible = "https://compatible.example/v1/messages"
+			window, output = llmselection.ContextCompactionBudget(llmselection.BackendAnthropic, compatible, model)
+			if method := llmselection.NativeCompactionMethod(llmselection.BackendAnthropic, compatible, model); method != "" || window != 0 || output != 0 {
+				t.Errorf("wrong endpoint accepted for %s: %q, %d/%d", model, method, window, output)
+			}
+		}
 	})
 	t.Run("only confirmed context rejection retries", func(t *testing.T) {
 		const rejected = `{"error":{"code":"context_length_exceeded"}}`
