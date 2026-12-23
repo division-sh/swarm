@@ -103,11 +103,20 @@ func (s FanOutPlanSemantics) Clone() FanOutPlanSemantics {
 }
 
 func (s FanOutPlanSemantics) ProjectSource(value any) ([]any, error) {
-	items, err := s.CollectionProjection.Project(value)
+	schema, _ := eventSchemaForTypeRef(s.CollectionType.Type, s.CollectionType.Catalog, map[string]struct{}{})
+	return projectFanOutSource(s.CollectionProjection, schema, value)
+}
+
+func (s FanOutPlanSemantics) ProjectDeliveredCollection(value any) ([]any, error) {
+	schema, _ := eventSchemaForTypeRef(s.CollectionType.Type, s.CollectionType.Catalog, map[string]struct{}{})
+	return projectFanOutSource(s.CollectionProjection, schema, eventschema.ProjectConnectedValue(value, schema, schema))
+}
+
+func projectFanOutSource(projection CollectionProjection, schema map[string]any, value any) ([]any, error) {
+	items, err := projection.Project(value)
 	if err != nil {
 		return nil, err
 	}
-	schema, _ := eventSchemaForTypeRef(s.CollectionType.Type, s.CollectionType.Catalog, map[string]struct{}{})
 	if err := eventschema.ValidateValueAgainstSchema(schema, value); err != nil {
 		return nil, fmt.Errorf("fan-out source violates its admitted catalog type: %w", err)
 	}

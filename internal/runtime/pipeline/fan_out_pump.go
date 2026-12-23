@@ -219,7 +219,11 @@ func (pc *PipelineCoordinator) claimAndServeFanOutTurn(ctx context.Context, owne
 	var evaluation *runtimeengine.FanOutEvaluation
 	var preparationErr error
 	if intent.Request.Deployment == nil {
-		evaluation, preparationErr = executor.PrepareFanOutEvaluation(workCtx, intent, input.Trigger)
+		carry, err := pc.fanOutConnectedCarry(workCtx, intent, input.Trigger)
+		if err != nil {
+			return blockClaim("validate_carry", -1, err, nil)
+		}
+		evaluation, preparationErr = executor.PrepareFanOutEvaluationWithCarry(workCtx, intent, input.Trigger, carry)
 	}
 	outcomes := make([]FanOutChunkOutcome, end-intent.Cursor)
 	prepared := make([]runtimeengine.DurablePublicationPlan, 0, end-intent.Cursor)

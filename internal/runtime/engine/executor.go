@@ -1388,7 +1388,8 @@ func (e *Executor) computeModuleValue(frame *executionFrame, spec *runtimecontra
 		if !exists {
 			return nil, &computemodule.Error{Code: computemodule.CodeABI, ModuleID: moduleID, RowID: rowID, Err: fmt.Errorf("input.%s source %s is missing", name, path.String())}
 		}
-		inputs[name] = value
+		target := eventschema.DeclaredValueSchema(module.InputSchema, []string{name})
+		inputs[name] = e.projectPayloadPath(frame, path, value, target)
 	}
 	if err := eventschema.ValidatePayloadAgainstSchema(module.InputSchema, inputs); err != nil {
 		return nil, &computemodule.Error{Code: computemodule.CodeABI, ModuleID: moduleID, RowID: rowID, Err: fmt.Errorf("input schema violation: %w", err)}
@@ -1810,7 +1811,11 @@ func (e *Executor) stepFanOut(frame *executionFrame) (bool, error) {
 		if !present {
 			return nil, fmt.Errorf("fan_out source %s is absent", plan.ItemsFrom)
 		}
-		return plan.SemanticEvidence().ProjectSource(itemsValue)
+		semantics := plan.SemanticEvidence()
+		if plan.ItemsPath.Root == paths.RootPayload && e.connectedReceiverDeclaration(frame).AcceptanceSchema() != nil {
+			return semantics.ProjectDeliveredCollection(itemsValue)
+		}
+		return semantics.ProjectSource(itemsValue)
 	}
 	items, err := resolveItems()
 	if err != nil {
@@ -3051,8 +3056,13 @@ func (e *Executor) emitFieldsPayload(frame *executionFrame, spec runtimecontract
 	}
 	flowID := strings.TrimSpace(frame.req.ExecutionFlowID.String())
 	resolution := semanticview.ResolveEventSchema(e.deps.Source, flowID, strings.TrimSpace(eventType))
-	return emitFieldsPayload(e.currentContext(frame), frame.state, spec, options, func(target string, base workflowexpr.ValueExpressionOptions) workflowexpr.ValueExpressionOptions {
-		return emitFieldExpressionOptions(resolution, target, base)
+	base := e.currentContext(frame)
+	return evaluateEmitFields(spec, func(target string, expression runtimecontracts.ExpressionValue) (any, bool, error) {
+		value, present, err := evalExpressionValue(base, frame.state, expression, emitFieldExpressionOptions(resolution, target, options))
+		if err == nil && present {
+			value = e.projectEmitField(frame, resolution, target, expression, value)
+		}
+		return value, present, err
 	})
 }
 
