@@ -87,7 +87,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		return result.RunID
 	}
 	child := fork("first-fork")
-	var heldEvent string
+	var heldEvent, heldDelivery string
 	if cut.kill {
 		heldEvent = publishRestartFixtureEvent(t, ctx, p, bundle, child, "task.requested", "held-call")
 		select {
@@ -95,6 +95,13 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		case <-ctx.Done():
 			t.Fatal("model call did not enter before the kill")
 		}
+		var event operatorread.OperatorEventFull
+		if err := p.rpc.call(ctx, "event.get", map[string]any{"event_id": heldEvent}, &event); err != nil ||
+			event.RunID != child || len(event.Deliveries) != 1 || event.Deliveries[0].Status != "in_progress" ||
+			event.Deliveries[0].DeliveryID == "" || event.Deliveries[0].RetryCount != 0 {
+			t.Fatalf("model call did not hold the exact first delivery: %+v err=%v", event, err)
+		}
+		heldDelivery = event.Deliveries[0].DeliveryID
 	}
 	wantStatus, waiting, peer := "live", "", ""
 	if cut.paused {
@@ -162,7 +169,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		requireHandedOffRestartAnswer(t, ctx, p, child, waiting, deliveryID)
 	}
 	if cut.kill && cut.paused {
-		requireRestartAgentAnswer(t, ctx, p, model, child, heldEvent, "", "held-call", 2)
+		requireRestartAgentAnswer(t, ctx, p, model, child, heldEvent, heldDelivery, "held-call", 2)
 	}
 	if err := p.stopAndWait(goldenShutdownGrace); err != nil {
 		t.Fatal(err)
@@ -307,7 +314,7 @@ func requireRestartAgentAnswer(t *testing.T, ctx context.Context, p *releaseServ
 			return false, fmt.Errorf("restart lost exact waiting agent delivery: %+v", event)
 		}
 		delivery := event.Deliveries[0]
-		if delivery.RetryCount != 0 || (delivery.Terminal && delivery.Status != "delivered") {
+		if delivery.RetryCount > wantCalls-1 || (delivery.Terminal && (delivery.Status != "delivered" || delivery.RetryCount != wantCalls-1)) {
 			return false, fmt.Errorf("waiting agent delivery did not settle once: %+v", delivery)
 		}
 		if delivery.Status != "delivered" {
