@@ -34,6 +34,11 @@ type selectedForkExecutionFailure struct {
 	diagnostic *SelectedForkFailureDiagnostic
 }
 
+type selectedForkFailureReport struct {
+	diagnostic SelectedForkFailureDiagnostic
+	sink       func(SelectedForkFailureDiagnostic)
+}
+
 func (p *PreparedSelectedFork) retainExecutionFailure(container selectedContractForkLocalRuntimeContainer, cause error) {
 	diagnostic := container.failureDiagnostic
 	if diagnostic == nil && container.req.AgentRuntime.Options.FailureDiagnostic != nil {
@@ -51,48 +56,45 @@ func (p *PreparedSelectedFork) retainExecutionFailure(container selectedContract
 
 // Runtime work is already joined. Keep preparation possession until the exact
 // failure mutation is acknowledged; only an unfinished disposition is retried.
-func (p *PreparedSelectedFork) settleExecutionFailure() error {
+func (p *PreparedSelectedFork) settleExecutionFailure() (*selectedForkFailureReport, error) {
 	p.failureMu.Lock()
-	var report *SelectedForkFailureDiagnostic
-	var sink func(SelectedForkFailureDiagnostic)
+	defer p.failureMu.Unlock()
 	pending := p.pendingExecutionFailure
-	defer func() {
-		p.failureMu.Unlock()
-		if report != nil {
-			go reportSelectedForkFailure(sink, *report)
-		}
-	}()
 	if pending == nil {
-		return nil
+		return nil, nil
 	}
+	var report *selectedForkFailureReport
 	ctx := pending.container.failureDispositionContext(context.WithoutCancel(p.operation.preparation.Context()))
 	if p.operation.stopOwnsDisposition() {
 		// The accepted stop owns the child's terminal outcome, not this executor.
 		acknowledged, err := pending.container.Fail(ctx, context.Canceled)
 		if !acknowledged {
-			return err
+			return nil, err
 		}
 	} else {
 		acknowledged, unclassified, err := pending.container.FailActivated(ctx, pending.cause)
 		if !acknowledged {
-			return errors.Join(errors.New("selected execution failure disposition remains unacknowledged"), err)
+			return nil, errors.Join(errors.New("selected execution failure disposition remains unacknowledged"), err)
 		}
 		pending.container.diagnostics.add(err)
-		report = &SelectedForkFailureDiagnostic{RunID: pending.container.req.ForkRunID}
+		report = &selectedForkFailureReport{diagnostic: SelectedForkFailureDiagnostic{RunID: pending.container.req.ForkRunID}}
 		if unclassified && pending.diagnostic != nil {
-			report = pending.diagnostic
-			sink = pending.container.req.AgentRuntime.Options.FailureDiagnostic
+			report.diagnostic = *pending.diagnostic
+			report.sink = pending.container.req.AgentRuntime.Options.FailureDiagnostic
 		}
 	}
 	p.pendingExecutionFailure = nil
-	return nil
+	return report, nil
 }
 
-func reportSelectedForkFailure(sink func(SelectedForkFailureDiagnostic), diagnostic SelectedForkFailureDiagnostic) {
-	defer func() { _ = recover() }()
-	if sink == nil {
-		diaglog.ProcessLog(diaglog.LevelError, "run_fork", diagnostic.Summary())
+func (r *selectedForkFailureReport) emit() {
+	if r == nil {
 		return
 	}
-	sink(diagnostic)
+	defer func() { _ = recover() }()
+	if r.sink == nil {
+		diaglog.ProcessLog(diaglog.LevelError, "run_fork", r.diagnostic.Summary())
+		return
+	}
+	r.sink(r.diagnostic)
 }

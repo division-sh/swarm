@@ -34,6 +34,8 @@ type asyncSiteLedgerEntry struct {
 // a launch within a function can preserve the count: behavioral tests and review
 // must still establish cancellation, joining, and exactly-once settlement.
 var productionAsyncSiteLedger = map[string]asyncSiteLedgerEntry{
+	"after_func|internal/runtime/runforkexecution/live_execution.go|selectedContractForkLocalRuntimeContainer.finishLiveSelectedWork": {1, asyncSiteCanonicalOwner, "the bridge only forwards idempotent cancellation to the private handoff context; cleanup stops the bridge, cancels the context and settles the acquired ordinary runtime use under retained selection custody without joining the callback"},
+
 	"after_func|internal/runtime/core/worklifetime/stop_deadline.go|WithStopDeadline":                                    {1, asyncSiteCanonicalOwner, "one cancellation-only site binds the exact stop reservation and the original work context; local cleanup stops both subscriptions and the existing owners join their work"},
 	"after_func|internal/runtime/publicingress/exposure.go|Controller.beginUpdate":                                       {1, asyncSiteCanonicalOwner, "an enrolled writer's private context receives idempotent cancellation; finish stops the bridge and counts the writer's completion in the Controller join"},
 	"after_func|internal/runtime/publicingress/exposure.go|Controller.SealUpdates":                                       {1, asyncSiteCanonicalOwner, "the original deadline forwards idempotent cancellation to the retained Controller context while the existing writer and supervisor joins run; the callback itself is not joined"},

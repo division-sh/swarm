@@ -521,7 +521,20 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 			defer release()
 			reports := make(chan SelectedForkFailureDiagnostic, 2)
 			logRelease := make(chan struct{})
-			defer close(logRelease)
+			var retryCloseDone chan error
+			defer func() {
+				close(logRelease)
+				if retryCloseDone != nil {
+					select {
+					case err := <-retryCloseDone:
+						if err != nil {
+							t.Errorf("retry exact failure disposition: %v", err)
+						}
+					case <-time.After(5 * time.Second):
+						t.Error("retry Close did not return after releasing diagnostic output")
+					}
+				}
+			}()
 			if fault == "publication" || fault == "settlement-retry" || fault == "startup" {
 				request.AgentRuntime.FailureDiagnostic = func(report SelectedForkFailureDiagnostic) {
 					reports <- report
@@ -667,7 +680,10 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 								t.Fatalf("%s did not reach the expected capture boundary before acknowledgment", fault)
 							}
 						}
-						if err := retained.Close(); err != nil {
+						if fault == "settlement-retry" {
+							retryCloseDone = make(chan error, 1)
+							go func() { retryCloseDone <- retained.Close() }()
+						} else if err := retained.Close(); err != nil {
 							t.Fatalf("retry exact failure disposition: %v", err)
 						}
 						break
@@ -723,7 +739,13 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 					if fault != "startup" && (report.EventID != activityidentity.ForkLineageEventID(report.RunID, request.At) || report.EventType != "item.received") {
 						t.Fatalf("publication failure reported a different event: %+v", report)
 					}
-					if err := attachment.prepared.settleExecutionFailure(); err != nil || len(reports) != 0 {
+					if fault == "settlement-retry" {
+						if !attachment.prepared.bindMu.TryLock() {
+							t.Fatal("retry Close held the preparation lock during diagnostic output")
+						}
+						attachment.prepared.bindMu.Unlock()
+					}
+					if again, err := attachment.prepared.settleExecutionFailure(); again != nil || err != nil || len(reports) != 0 {
 						t.Fatalf("acknowledged failure was not consumed exactly once: %v", err)
 					}
 				case <-wait.Done():
@@ -841,7 +863,7 @@ func proveRetainedAcknowledgment(t *testing.T, fault string) {
 					t.Fatalf("acknowledged failure class/code = %s/%s, want %s/%s: %v", failure.Class, failure.Detail.Code, wantClass, wantCode, err)
 				}
 				if fault == "classified" {
-					// A detached reporter must have a chance to run after the owner joins.
+					// Check through the same negative observation window after the owner joins.
 					select {
 					case report := <-reports:
 						t.Fatalf("classified failure reached the verbose sink: run=%s event=%s", report.RunID, report.EventID)
