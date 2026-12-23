@@ -125,6 +125,7 @@ func SourceKeyRules() map[string]SourceKeyRule {
 		"budget.global_monthly_cap":               {},
 		"budget.per_entity_monthly_cap":           {},
 		"budget.system_monthly_cap":               {},
+		"budget.model_prices":                     section,
 		"budget.human_tasks":                      section,
 		"budget.human_tasks.max_tasks_per_week":   {},
 		"budget.human_tasks.budget_reset":         {},
