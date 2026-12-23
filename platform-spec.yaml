@@ -24325,6 +24325,7 @@ configuration_source_authority:
             global_monthly_cap: supported
             per_entity_monthly_cap: supported
             system_monthly_cap: supported
+            model_prices: supported
             human_tasks.max_tasks_per_week: supported
             human_tasks.budget_reset: supported
             human_tasks.auto_expire_hours: supported
@@ -24334,6 +24335,12 @@ configuration_source_authority:
             Human task budget controls remain under `budget.human_tasks`, matching the implemented
             `BudgetConfig.HumanTasks` shape. A separate top-level `human_tasks` section is not part of the unified
             schema unless a future migration explicitly promotes and gates that shape.
+            Each `budget.model_prices.<provider>.<model>` entry has required nonnegative numeric
+            `input` and `output` prices in US dollars per million tokens. Zero is a price.
+            Use the higher price if the provider raises rates with request size. There are no tiers or cache prices.
+            The configured input price counts all reported input tokens, including cache reads and writes.
+            Swarm does not ask Anthropic to cache; OpenAI and DeepSeek already include cached input in the input count read by Swarm.
+            Thus a configured flat input price can overcount discounted cache reads or undercount priced cache writes.
         sharding:
           admission: split_unsupported
           keys:
