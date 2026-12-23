@@ -29,6 +29,9 @@ func connectedEventMismatch(sent, wants map[string]any, path string) string {
 	if !connectedEventScalarMatches(sent, wants) {
 		return path
 	}
+	if mismatch := connectedEventItemMismatch(sent["items"], wants["items"], path); mismatch != "" {
+		return mismatch
+	}
 	sendProps, _ := sent["properties"].(map[string]any)
 	recvProps, _ := wants["properties"].(map[string]any)
 	sendRequired, _ := sent["required"].([]string)
@@ -56,6 +59,15 @@ func connectedEventMismatch(sent, wants map[string]any, path string) string {
 	return connectedAdditionalEventMismatch(sent, wants, sendProps, recvProps, path)
 }
 
+func connectedEventItemMismatch(sent, wants any, path string) string {
+	want, typed := wants.(map[string]any)
+	if !typed {
+		return ""
+	}
+	have, _ := sent.(map[string]any)
+	return connectedEventMismatch(have, want, path+"[]")
+}
+
 func connectedEventScalarMatches(sent, wants map[string]any) bool {
 	if sent["nullable"] == true && wants["nullable"] != true {
 		return false
@@ -71,6 +83,10 @@ func connectedEventScalarMatches(sent, wants map[string]any) bool {
 		switch key {
 		case "type", "nullable", "properties", "required", "additionalProperties":
 			continue
+		case "items":
+			if _, typed := want.(map[string]any); typed {
+				continue
+			}
 		case "minLength", "minItems", "minimum", "maxLength", "maxItems", "maximum":
 			a, aOK := sharedjson.AsFloat64(sent[key])
 			b, bOK := sharedjson.AsFloat64(want)

@@ -24,7 +24,8 @@ func (e *Executor) connectedReceiverType(frame *executionFrame) (rc.ResolvedCata
 }
 
 func (e *Executor) appendConnectedEntityWrite(frame *executionFrame, write rc.WorkflowDataWrite, op entityruntime.Mutation) error {
-	if _, object := op.Value.(map[string]any); object {
+	switch op.Value.(type) {
+	case map[string]any, []any:
 		if view, ok := e.connectedReceiverType(frame); ok {
 			if path, direct := workflowexpr.DirectPayloadSelection(write.SourceExpression()); direct {
 				for _, segment := range path.Segments {
@@ -35,7 +36,7 @@ func (e *Executor) appendConnectedEntityWrite(frame *executionFrame, write rc.Wo
 					view = field.Type
 				}
 				if target, ok := e.connectedWriteTargetType(frame, write, op); ok {
-					op.Value = projectReceiverRecord(op.Value, view, target)
+					op.Value = projectReceiverValue(op.Value, view, target)
 				}
 			}
 		}
@@ -68,21 +69,25 @@ func (e *Executor) connectedWriteTargetType(frame *executionFrame, write rc.Work
 	return field.Type, found
 }
 
-// Project a copy only at a record write. Keep unknown fields on the stored
+// Project a copy only at a typed write. Keep unknown fields on the stored
 // event and at JSON destinations, and leave the normal type checks in place.
-func projectReceiverRecord(value any, view, target rc.ResolvedCatalogType) any {
-	record, ok := value.(map[string]any)
-	if !ok || view.Kind != target.Kind {
+func projectReceiverValue(value any, view, target rc.ResolvedCatalogType) any {
+	if view.Kind != target.Kind {
 		return value
 	}
 	switch view.Kind {
+	case rc.CatalogTypeList:
+		return projectReceiverList(value, view.Element, target.Element)
 	case rc.CatalogTypeMap:
-		return projectReceiverMap(record, view.Value, target.Value)
+		if entries, ok := value.(map[string]any); ok {
+			return projectReceiverMap(entries, view.Value, target.Value)
+		}
 	case rc.CatalogTypeObject:
-		return projectReceiverFields(record, view, target)
-	default:
-		return value
+		if record, ok := value.(map[string]any); ok {
+			return projectReceiverFields(record, view, target)
+		}
 	}
+	return value
 }
 
 func projectReceiverFields(record map[string]any, view, target rc.ResolvedCatalogType) map[string]any {
@@ -90,7 +95,7 @@ func projectReceiverFields(record map[string]any, view, target rc.ResolvedCatalo
 	for _, field := range view.Fields {
 		if member, present := record[field.Name]; present {
 			destination, _ := target.Field(field.Name)
-			projected[field.Name] = projectReceiverRecord(member, field.Type, destination.Type)
+			projected[field.Name] = projectReceiverValue(member, field.Type, destination.Type)
 		}
 	}
 	return projected
@@ -102,7 +107,19 @@ func projectReceiverMap(entries map[string]any, view, target *rc.ResolvedCatalog
 	}
 	projected := make(map[string]any, len(entries))
 	for key, member := range entries {
-		projected[key] = projectReceiverRecord(member, *view, *target)
+		projected[key] = projectReceiverValue(member, *view, *target)
+	}
+	return projected
+}
+
+func projectReceiverList(value any, view, target *rc.ResolvedCatalogType) any {
+	items, ok := value.([]any)
+	if !ok || items == nil || view == nil || target == nil {
+		return value
+	}
+	projected := make([]any, len(items))
+	for i, item := range items {
+		projected[i] = projectReceiverValue(item, *view, *target)
 	}
 	return projected
 }
