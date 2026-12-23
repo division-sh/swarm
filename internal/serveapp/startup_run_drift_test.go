@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/operatorread"
@@ -65,7 +66,10 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 		t.Fatal("boot did not name exactly the held run")
 	}
 	assertHeldRunStatus(t, rt.Endpoint, heldID, oldBundle)
-	var sibling struct{ Run operatorread.RunHeader }
+	var sibling struct {
+		Run       operatorread.RunHeader
+		Readiness *apiv1.RunRuntimeReadiness `json:"runtime_readiness"`
+	}
 	requireServedJSONRPCResult(t, rt.Endpoint, "run.get", map[string]any{"run_id": siblingID}, &sibling)
 	if sibling.Run.BundleHash != oldBundle || sibling.Run.Status != "paused" {
 		t.Fatalf("boot did not preserve the healthy paused sibling's source: %+v", sibling.Run)
@@ -79,6 +83,15 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 		t.Fatal("restart or refused continue changed held mutation history")
 	}
 	requireServedOKJSONRPC(t, rt.Endpoint, "run.continue", map[string]any{"run_id": siblingID, "idempotency_key": "continue-healthy-sibling"})
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		requireServedJSONRPCResult(t, rt.Endpoint, "run.get", map[string]any{"run_id": siblingID}, &sibling)
+		if sibling.Readiness != nil && sibling.Readiness.Ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("healthy sibling did not become ready after continue: %+v", sibling.Readiness)
+		}
+	}
 	requireServedOKJSONRPC(t, rt.Endpoint, "mailbox.decide", lifecycleGateDecisionParams(t, rt, siblingID, "approve"))
 	requireServedEventPublishEntityState(t, rt.DB, backend, siblingID, "", "done")
 	requireServedOKJSONRPC(t, rt.Endpoint, "run.stop", map[string]any{"run_id": heldID, "idempotency_key": "stop-held"})
