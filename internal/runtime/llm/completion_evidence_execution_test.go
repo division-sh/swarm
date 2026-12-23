@@ -69,6 +69,15 @@ func TestCompletion2270APIExecutionEvidence(t *testing.T) {
 				if usage.Exactness != runtimeeffects.CompletionUsageExact || *usage.InputTokens != 22 || *usage.OutputTokens != 10 || *usage.CacheReadInputTokens != 3 || *usage.CacheCreationInputTokens != 4 {
 					t.Fatalf("iteration usage lost charge: %+v", usage)
 				}
+				input, output, reported := 1_000_000.0, 2_000_000.0, 9_000_000.0
+				cfg := &config.Config{Extensions: map[string]any{"budget": config.BudgetConfig{ModelPrices: map[string]map[string]config.ModelPrice{
+					"anthropic": {"requested": {Input: &input, Output: &output}, "reported": {Input: &reported, Output: &reported}},
+				}}}}
+				priceCtx := context.WithValue(context.Background(), completionPriceConfigKey{}, cfg)
+				profile := llmselection.Profile{ID: "anthropic", Provider: "anthropic", Transport: "api"}
+				if cost := priceCompletionUsage(priceCtx, profile, request.RequestedModel, &usage); cost != 42 || usage.CostProvenance() != runtimeeffects.CompletionCostEstimated {
+					t.Fatalf("flat price must use the requested model and count cache input once: cost=%g usage=%+v", cost, usage)
+				}
 			} else if usage.Exactness != runtimeeffects.CompletionUsageUnavailable || len(usage.Evidence.Problems) == 0 {
 				t.Fatalf("malformed iterations became zero-cost evidence: %+v", usage)
 			}
@@ -149,12 +158,8 @@ func requireCompletion2270APISettlement(t testing.TB, harness *effecttest.Harnes
 	if usage.ProviderReportedCostUSD != nil {
 		t.Fatal("execution invented reported price")
 	}
-	provenance := runtimeeffects.CompletionCostUnavailable
-	if exact {
-		provenance = runtimeeffects.CompletionCostEstimated
-	}
-	if usage.Evidence.CostProvenance != provenance {
-		t.Fatalf("tokens falsely imply price exactness: %+v", usage.Evidence)
+	if usage.Evidence.CostProvenance != runtimeeffects.CompletionCostUnavailable {
+		t.Fatalf("unpriced request acquired a cost from its token counts or reported model: %+v", usage.Evidence)
 	}
 }
 

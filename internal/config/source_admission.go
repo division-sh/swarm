@@ -104,11 +104,8 @@ func validateConfigValue(value yamlsource.Value, shape reflect.Type, owner strin
 					return fmt.Errorf("serve.public_webhook.%s must be %s", field.Name, kind)
 				}
 			}
-			if shape == reflect.TypeFor[ModelPrice]() {
-				scalar, err := field.Value.Scalar()
-				if err != nil || (scalar.Tag != "!!int" && scalar.Tag != "!!float") {
-					return fmt.Errorf("%s.%s must be a YAML number", owner, field.Name)
-				}
+			if err := validateModelPriceField(shape, owner, field.Name, field.Value); err != nil {
+				return err
 			}
 			if err := validateConfigValue(field.Value, child, owner+"."+field.Name); err != nil {
 				return err
@@ -128,6 +125,17 @@ func validateConfigValue(value yamlsource.Value, shape reflect.Type, owner strin
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func validateModelPriceField(shape reflect.Type, owner, name string, value yamlsource.Value) error {
+	if shape != reflect.TypeFor[ModelPrice]() {
+		return nil
+	}
+	scalar, err := value.Scalar()
+	if err != nil || (scalar.Tag != "!!int" && scalar.Tag != "!!float") {
+		return fmt.Errorf("%s.%s must be a YAML number", owner, name)
 	}
 	return nil
 }

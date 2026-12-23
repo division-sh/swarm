@@ -1412,19 +1412,24 @@ func diagnosticRunInstanceRows(result DiagnosticRunDiagnosisResult) []cliLabeled
 	return rows
 }
 
-func writeDiagnosticRunDiagnosis(out io.Writer, result DiagnosticRunDiagnosisResult) {
-	if out == nil {
-		return
-	}
-	rows := make([]cliLabeledDetailRow, 0)
-	state := stringPointerValue(result.OperationalState)
-	for _, budget := range result.MonthlyBudget {
+func diagnosticMonthlyBudgetRows(budgets []budgetspend.MonthlyScope) []cliLabeledDetailRow {
+	rows := make([]cliLabeledDetailRow, 0, len(budgets))
+	for _, budget := range budgets {
 		scope := string(budget.Scope)
 		if budget.EntityID != "" {
 			scope += " " + budget.EntityID
 		}
 		rows = append(rows, cliLabeledDetailRow{Label: "monthly cap", Value: fmt.Sprintf("%s, %s UTC: $%.2f of $%d known; %d unpriced calls not counted", scope, budget.MonthStartUTC.Format("2006-01"), budget.KnownSpendUSD, budget.CapUSD, budget.UnpricedCalls)})
 	}
+	return rows
+}
+
+func writeDiagnosticRunDiagnosis(out io.Writer, result DiagnosticRunDiagnosisResult) {
+	if out == nil {
+		return
+	}
+	rows := diagnosticMonthlyBudgetRows(result.MonthlyBudget)
+	state := stringPointerValue(result.OperationalState)
 	for _, attribution := range result.Attributions {
 		value := fmt.Sprintf("instance %s", attribution.FlowInstance)
 		if attribution.AgentID != "" {
