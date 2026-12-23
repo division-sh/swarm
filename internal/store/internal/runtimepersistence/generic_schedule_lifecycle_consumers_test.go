@@ -156,7 +156,7 @@ func TestRunControlStopCancelsExactGenericAndWorkflowTimerFamiliesOnBothStores(t
 			runID := runtimecorrelation.RunIDFromContext(seedCtx)
 			ctx := originalStoreFixtureContext(t, authorGenericScheduleConsumerContext(runID), selected)
 			generic, workflow := seedGenericScheduleTimerFamilies(t, selected, db, ctx, runtimegenericschedule.EveryDue(time.Hour))
-			request := runtimeruncontrol.TransitionRequest{RunID: runID, Reason: "test_stop", ControlledBy: "test", Now: time.Now().UTC().Truncate(time.Microsecond).Add(-time.Second)}
+			request := runtimeruncontrol.TransitionRequest{RunID: runID, Reason: "test_stop", ControlledBy: "test", Now: time.Now().UTC().Truncate(time.Microsecond)}
 			wakeup, wakeErr := generic.Wakeup()
 			prepared, err := selected.PrepareGenericScheduleOccurrence(ctx, wakeup)
 			occurrence := prepared.Result.Occurrence
