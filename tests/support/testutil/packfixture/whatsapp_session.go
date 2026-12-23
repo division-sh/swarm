@@ -12,24 +12,11 @@ import (
 	"github.com/division-sh/swarm/internal/providertriggers"
 	contracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/yamlsource"
-	"gopkg.in/yaml.v3"
 )
 
-func WhatsAppSessionProviderMembers(t testing.TB, trigger []byte, emittedEvents []string) map[string][]byte {
-	t.Helper()
-	manifest, err := yaml.Marshal(struct {
-		Version         string                 `yaml:"version"`
-		PlatformVersion string                 `yaml:"platform_version"`
-		Capabilities    packmodel.Capabilities `yaml:"capabilities"`
-	}{Version: "1.0.0", PlatformVersion: "*", Capabilities: packmodel.Capabilities{
-		Can:    packmodel.CanCapabilities{EmitEvents: emittedEvents, CallProviderActions: []string{"fixture_send"}},
-		Cannot: []string{"bypass activity_attempts"},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+func WhatsAppSessionProviderMembers(trigger []byte) map[string][]byte {
 	return map[string][]byte{
-		"manifest.yaml": manifest,
+		"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\n"),
 		"trigger.yaml":  trigger,
 		"connector.yaml": []byte(`tools:
   fixture_send:
@@ -85,14 +72,14 @@ events:
 
 // WhatsAppSessionProvider captures the authored fixture roles together. It
 // grants no account, connection, runtime root or executable authority.
-func WhatsAppSessionProvider(t testing.TB, platformSpecPath string, trigger []byte, emittedEvents []string) (*providertriggers.CatalogSnapshot, packs.SatisfactionPlan) {
+func WhatsAppSessionProvider(t testing.TB, platformSpecPath string, trigger []byte) (*providertriggers.CatalogSnapshot, packs.SatisfactionPlan) {
 	t.Helper()
 	root := t.TempDir()
 	directory := filepath.Join(root, "whatsapp")
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range WhatsAppSessionProviderMembers(t, trigger, emittedEvents) {
+	for name, body := range WhatsAppSessionProviderMembers(trigger) {
 		if err := os.WriteFile(filepath.Join(directory, name), body, 0o600); err != nil {
 			t.Fatal(err)
 		}

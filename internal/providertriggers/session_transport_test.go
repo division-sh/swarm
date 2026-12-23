@@ -157,18 +157,17 @@ func mustInstalledTriggerSubjects(t *testing.T, catalog *CatalogSnapshot) []pack
 	return subjects
 }
 
-func TestSessionTriggerTransportRejectsHTTPPolicyWithExactSource(t *testing.T) {
+func TestSessionProviderRefusesRetiredManifestSigningCapability(t *testing.T) {
 	provider, err := s1LoadProviderMembers("acme", map[string][]byte{
 		"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {verify_secret: webhook_signing_secret}, cannot: [execute code]}\n"),
 		"trigger.yaml":  []byte(sessionTriggerFixture),
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || provider.Valid() || !strings.Contains(err.Error(), "manifest.yaml:3:1: capabilities is not a provider manifest key; remove it") {
+		t.Fatalf("session provider admitted retired manifest signing capability: %v", err)
 	}
-	body, _ := provider.Body(packmodel.BodyTrigger)
-	if _, err := AdmitBody(body); err == nil || !strings.Contains(err.Error(), "verify_secret") || !strings.Contains(err.Error(), "transport: session") {
-		t.Fatalf("session BODY admitted manifest signing capability: %v", err)
-	}
+}
+
+func TestSessionTriggerTransportRejectsHTTPPolicyWithExactSource(t *testing.T) {
 	for _, cell := range []struct{ name, old, replacement string }{
 		{"duplicate transport", "transport: session", "transport: session\ntransport: webhook"},
 		{"secret", "payload_object_required: true", "secret: {required: false}"},
@@ -204,7 +203,7 @@ func TestTriggerWebhookTransportIsExplicitOrOmittedWithoutProviderGuessing(t *te
 		for _, transport := range []string{"", "transport: webhook\n"} {
 			body := transport + "event_name: {literal: raw}\ndelivery_id: {literal: receipt, required: true}\nevent_type: {literal: message, required: true}\n"
 			captured, err := s1LoadProviderMembers(provider, map[string][]byte{
-				"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw]}, cannot: [execute code]}\n"),
+				"manifest.yaml": []byte(testTriggerProviderHeader),
 				"trigger.yaml":  []byte(body),
 			})
 			if err != nil {

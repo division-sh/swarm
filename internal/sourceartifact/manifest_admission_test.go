@@ -184,10 +184,35 @@ func Test2376ManifestAliasMergeProvenance(t *testing.T) {
 	assert2376ManifestAdmission(t, manifest2376+"<<: {version: 1.2.3}\n", "version", false)
 	_, err := newArtifact([]Entry{
 		{label: "trigger.yaml", body: []byte("event_name: {literal: raw}\n")},
-		{label: "manifest.yaml", body: []byte("capabilities: &range {can: {emit_events: [raw]}, cannot: [execute code]}\nversion: 1.2.3\nplatform_version: *range\n")},
+		{label: "manifest.yaml", body: []byte("platform_version: &field {wrong: kind}\n# version aliases the wrongly typed value\nversion: *field\n")},
 	})
-	if err == nil || !strings.Contains(err.Error(), `$["platform_version"]`) || !strings.Contains(err.Error(), "manifest.yaml:3:") || !strings.Contains(err.Error(), "manifest.yaml:1:") {
+	if err == nil || !strings.Contains(err.Error(), `$["version"]`) || !strings.Contains(err.Error(), "manifest.yaml:3:") || !strings.Contains(err.Error(), "manifest.yaml:1:") {
 		t.Fatalf("alias introduction and target evidence missing: %v", err)
+	}
+}
+
+func TestRetiredProviderCapabilitiesRefusedFromDiskAndLogicalSource(t *testing.T) {
+	const legacy = "capabilities:\n  can: {emit_events: [raw]}\n  cannot: [execute code]\n"
+	const location = "team-bot/manifest.yaml:3:1: capabilities is not a provider manifest key; remove it"
+	root := t.TempDir()
+	entries := []Entry{
+		{label: "manifest.yaml", disposition: DispositionManifest, body: []byte(manifest2376)},
+		{label: "schema.yaml", disposition: DispositionDeclaration, body: []byte("stages: []\n")},
+		{label: "team-bot/manifest.yaml", disposition: DispositionManifest, body: []byte(manifest2376 + legacy)},
+		{label: "team-bot/trigger.yaml", disposition: DispositionResource, body: []byte("event_name: {literal: raw}\n")},
+	}
+	for _, entry := range entries {
+		writeTestFile(t, root, entry.label, string(entry.body))
+	}
+	if _, err := AdmitDirectory(root); err == nil || !strings.Contains(err.Error(), location) {
+		t.Fatalf("disk source lost retirement diagnostic: %v", err)
+	}
+	blob, err := encodeLogical(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeLogical(blob); err == nil || !strings.Contains(err.Error(), location) {
+		t.Fatalf("logical source lost retirement diagnostic: %v", err)
 	}
 }
 

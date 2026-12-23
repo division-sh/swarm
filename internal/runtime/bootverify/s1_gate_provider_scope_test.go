@@ -114,7 +114,7 @@ func TestS1HumanGateRequiresScopedChannelDirectory(t *testing.T) {
 // Body vocabulary is checked by its role owner; this fixture proves structural visibility only.
 func writeS1ScopeProvider(t *testing.T, root, directory string, channel bool) {
 	t.Helper()
-	writeBootverifyFixtureFile(t, filepath.Join(root, directory, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [message]}, cannot: [execute code]}\n")
+	writeBootverifyFixtureFile(t, filepath.Join(root, directory, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
 	writeBootverifyFixtureFile(t, filepath.Join(root, directory, "trigger.yaml"), "{}\n")
 	if channel {
 		writeBootverifyFixtureFile(t, filepath.Join(root, directory, "connector.yaml"), "{}\n")

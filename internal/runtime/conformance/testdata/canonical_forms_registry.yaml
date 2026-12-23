@@ -641,7 +641,7 @@ rows:
       fact: [pack IDs/types/versions/platform ranges/capabilities/requirements]
       boundary_snapshot: [manifest hash, import origin hashes, effective/base selection digests]
       annotation: [tests]
-    spelling: {canonical: directory_owned_manifest_version_platform_version_and_provider_capabilities, distinct_overrides: [], retired_duplicates: [pack.yaml, manifest.name, manifest.type, manifest.requires, manifest.secrets, manifest.implements]}
+    spelling: {canonical: directory_owned_manifest_version_and_platform_version, distinct_overrides: [], retired_duplicates: [pack.yaml, manifest.name, manifest.type, manifest.requires, manifest.secrets, manifest.implements, manifest.capabilities]}
     reconciliation: "Paths and information above retain the original census. S1 source/provider directory framing supersedes the former pack envelopes; provider channel runtime activation remains its own owner."
 
   - id: pack.channel

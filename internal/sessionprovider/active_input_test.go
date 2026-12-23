@@ -136,7 +136,7 @@ func newActiveInputFixtureWithTarget(t *testing.T, backend string, outbound, sav
 		"schema.yaml":   []byte("stages: []\ninputs: [inbound.whatsapp.raw, inbound.whatsapp.message, inbound.whatsapp.edit, inbound.whatsapp.revoke]\n"),
 		"policy.yaml":   []byte("operator_account: '+100000000002'\n"),
 	}
-	for name, body := range packfixture.WhatsAppSessionProviderMembers(t, manifest.SourceBytes(), []string{"raw", "edit", "message", "revoke"}) {
+	for name, body := range packfixture.WhatsAppSessionProviderMembers(manifest.SourceBytes()) {
 		members["whatsapp/"+name] = body
 	}
 	artifact, err := sourceartifact.AdmitMembers(members)
@@ -716,7 +716,7 @@ func activeInputChannelFixture(t *testing.T, catalog *providertriggers.CatalogSn
 	if !present {
 		t.Fatal("native input catalog has no WhatsApp trigger")
 	}
-	_, plan := packfixture.WhatsAppSessionProvider(t, "../../platform-spec.yaml", entry.Manifest.SourceBytes(), []string{"raw", "edit", "message", "revoke"})
+	_, plan := packfixture.WhatsAppSessionProvider(t, "../../platform-spec.yaml", entry.Manifest.SourceBytes())
 	return plan
 }
 

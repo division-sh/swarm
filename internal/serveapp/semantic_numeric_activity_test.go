@@ -87,7 +87,7 @@ func proveActivitySemanticResultExecutionParity(t *testing.T, mock bool) {
 				if err := os.Mkdir(filepath.Join(root, "numeric"), 0700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(root, "numeric/manifest.yaml"), []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {call_provider_actions: [fetch]}, cannot: [bypass journal]}\n"), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(root, "numeric/manifest.yaml"), []byte("version: 1.0.0\nplatform_version: '*'\n"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}

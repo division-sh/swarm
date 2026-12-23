@@ -30,12 +30,12 @@ func s1EffectiveProviderScopeMembers() map[string][]byte {
 	}
 	provider := packfixture.NeutralProviderMembers()
 	for _, key := range []string{"team-bot", "team_bot"} {
-		members[key+"/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {call_provider_actions: [send_message]}, cannot: [bypass journal]}\n")
+		members[key+"/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\n")
 		members[key+"/connector.yaml"] = provider["connector.yaml"]
 	}
 	members["child/team-bot/manifest.yaml"] = bytes.Replace(members["team-bot/manifest.yaml"], []byte("1.0.0"), []byte("2.0.0"), 1)
 	members["child/team-bot/connector.yaml"] = bytes.Replace(provider["connector.yaml"], []byte("example.test"), []byte("child.example.test"), 1)
-	members["sibling/team-bot/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw, text_message]}, cannot: [bypass journal]}\n")
+	members["sibling/team-bot/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\n")
 	members["sibling/team-bot/trigger.yaml"] = provider["trigger.yaml"]
 	return members
 }

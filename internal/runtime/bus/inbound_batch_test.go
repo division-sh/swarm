@@ -664,7 +664,7 @@ func loadInboundRawSettlementSource(t testing.TB, admitted, withConsumer bool) s
 			t.Fatal(err)
 		}
 		if label == "manifest.yaml" {
-			body = []byte("version: 0.1.0\nplatform_version: '*'\ncapabilities:\n  can:\n    verify_secret: webhook_signing_secret\n    emit_events: [raw, callback_action, text_message]\n    persist_dedupe_markers: true\n  cannot: [emit_undeclared_events, run_code_before_admission, touch_unbound_resources, expose credential values]\n")
+			body = []byte("version: 0.1.0\nplatform_version: '*'\n")
 		}
 		if err := os.WriteFile(filepath.Join(flow, "telegram", label), body, 0o600); err != nil {
 			t.Fatal(err)

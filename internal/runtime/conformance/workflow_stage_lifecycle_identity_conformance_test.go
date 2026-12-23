@@ -118,7 +118,7 @@ func TestKeyedStageLifecyclePreservesRouteAndEntityAcrossRestartOnBothBackends(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range packfixture.WhatsAppSessionProviderMembers(t, trigger, []string{"raw", "edit", "message", "revoke"}) {
+	for name, body := range packfixture.WhatsAppSessionProviderMembers(trigger) {
 		members["whatsapp/"+name] = body
 	}
 	artifact, err := sourceartifact.AdmitMembers(members)

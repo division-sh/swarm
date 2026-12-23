@@ -69,6 +69,14 @@ func writePackReceive(out io.Writer, receive *PackReceiveDescription) {
 	if len(receive.Secrets) > 0 {
 		fmt.Fprintf(out, "  secret     %s (evaluated per target only)\n", strings.Join(receive.Secrets, ", "))
 	}
+	for _, capability := range receive.Capabilities {
+		if capability.Code == packs.CapabilityPersistDedupeMarkers {
+			fmt.Fprintln(out, "  CAN persist dedupe markers")
+		}
+	}
+	for _, guarantee := range receive.Guarantees {
+		fmt.Fprintln(out, " ", packs.RenderGuarantee(guarantee))
+	}
 	hasNormalized := false
 	for _, event := range receive.Events {
 		fmt.Fprintf(out, "  emits %s -- %s", event.Event, event.Kind)
@@ -128,6 +136,8 @@ func writePackToolDetail(out io.Writer, tool PackToolDescription) {
 	for _, guarantee := range tool.Guarantees {
 		if guarantee.Code == packs.GuaranteeNoAutomaticWriteRetry {
 			fmt.Fprintf(out, "    retry: no automatic write retry (owner %s)\n", guarantee.EnforcedBy)
+		} else {
+			fmt.Fprintln(out, "   ", packs.RenderGuarantee(guarantee))
 		}
 	}
 	fmt.Fprintf(out, "    credentials: %s\n", strings.Join(tool.Credentials, ", "))

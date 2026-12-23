@@ -288,7 +288,7 @@ func runOwnedSessionInputBootstrapBothStores(t *testing.T, targetGeneration uint
 				})
 			}
 			foreignProvider, err := packartifact.LoadProviderFS(fstest.MapFS{
-				"whatsapp/manifest.yaml": {Data: []byte("version: 2.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw, message, edit, revoke]}, cannot: [execute code]}\n")},
+				"whatsapp/manifest.yaml": {Data: []byte("version: 2.0.0\nplatform_version: '*'\n")},
 				"whatsapp/trigger.yaml":  {Data: manifest.SourceBytes()},
 			}, "whatsapp", "0.7.0")
 			if err != nil {
@@ -378,7 +378,7 @@ func sessionInputManifestFixture(t *testing.T) providertriggers.Manifest {
       provider_timestamp_ms:
 `)
 	provider, err := packartifact.LoadProviderFS(fstest.MapFS{
-		"whatsapp/manifest.yaml": {Data: []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw, message, edit, revoke]}, cannot: [execute code]}\n")},
+		"whatsapp/manifest.yaml": {Data: []byte("version: 1.0.0\nplatform_version: '*'\n")},
 		"whatsapp/trigger.yaml":  {Data: []byte(body)},
 	}, "whatsapp", "0.7.0")
 	if err != nil {

@@ -66,6 +66,23 @@ func TestDescribePackOutsideProjectNeedsNoWorkflowOrCredentials(t *testing.T) {
 	if model.Components[0].Receive == nil || len(model.Components[0].Receive.Events) < 2 || len(model.Components[0].Tools) == 0 {
 		t.Fatal("JSON simplified the admitted surface")
 	}
+	receive := model.Components[0].Receive
+	if !reflect.DeepEqual(receive.Guarantees, []packs.Guarantee{
+		{Code: packs.GuaranteeEmitDeclaredEventsOnly, EnforcedBy: "internal/providertriggers.InboundAdmissionPlan.Accept"},
+		{Code: packs.GuaranteeAdmissionBeforeCode, EnforcedBy: "internal/providertriggers.InboundAdmissionPlan.Accept"},
+		{Code: packs.GuaranteeBoundResourcesOnly, EnforcedBy: "internal/runtime.InboundGateway.HandleResolvedWebhook"},
+	}) {
+		t.Fatalf("unexpected trigger guarantees: %+v", receive.Guarantees)
+	}
+	code, text, diagnostic := runPacksCommand(t, root, "describe", "pack", "telegram")
+	if code != 0 || diagnostic != "" || !strings.Contains(text, "CAN persist dedupe markers") {
+		t.Fatalf("trigger readback: %d %s %s", code, text, diagnostic)
+	}
+	for _, guarantee := range receive.Guarantees {
+		if !strings.Contains(text, packs.RenderGuarantee(guarantee)) {
+			t.Fatalf("text omitted enforced fact %+v: %s", guarantee, text)
+		}
+	}
 	for _, tool := range model.Components[0].Tools {
 		if !strings.HasPrefix(tool.ID, "telegram.") || tool.Input["type"] != "object" {
 			t.Fatalf("tool identity/schema lost: %+v", tool)
@@ -245,6 +262,15 @@ func TestDescribePackConnectorAndRawOnlyEmptyStates(t *testing.T) {
 	}
 	if len(description.Components) != 1 || len(description.Components[0].Tools) == 0 {
 		t.Fatal("withheld activity erased the described WhatsApp tool")
+	}
+	receive := description.Components[0].Receive
+	if receive == nil || receive.Transport != packs.ChannelTransportSession || receive.RequiresSecret {
+		t.Fatalf("session readback broadened its trigger policy: %+v", receive)
+	}
+	for _, capability := range receive.Capabilities {
+		if capability.Code == packs.CapabilityReceiveHTTPSRoute || capability.Code == packs.CapabilityVerifySecret {
+			t.Fatalf("session inherited webhook authority: %+v", capability)
+		}
 	}
 	for _, fragment := range description.Fragments {
 		if fragment.Purpose == "tool example: whatsapp.send_text" || strings.Contains(fragment.YAML, "tool: whatsapp.send_text") {

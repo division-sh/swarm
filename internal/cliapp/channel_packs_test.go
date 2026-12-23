@@ -126,7 +126,7 @@ func TestConfiguredChannelRegistrationRequiresOneExactBindingDeclaration(t *test
 		if err := os.MkdirAll(filepath.Join(root, "other"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		writeRuntimeConfigText(t, filepath.Join(root, "other/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\ncapabilities:\n  can:\n    emit_events: [raw]\n  cannot: [execute code]\n")
+		writeRuntimeConfigText(t, filepath.Join(root, "other/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
 		writeRuntimeConfigText(t, filepath.Join(root, "other/trigger.yaml"), "transport: webhook\ndelivery_id: {json_path: $.id, required: true}\nevent_name: {literal: raw}\nack: {mode: durable_before_dispatch}\n")
 		_, bundle, err := NewSwarmWorkflowModule(repo, root)
 		if err != nil {

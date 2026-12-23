@@ -8,6 +8,16 @@ this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Division Swarm is pre-1.0; the public surface may change between minor versions
 until v1.0. Each entry below lists the platform-spec version it ships against.
 
+## [0.8.0]
+
+### Changed
+
+- **Projects whose `platform_version` range ends at `<0.8.0` must update that
+  range before upgrading.**
+- Provider manifests containing `capabilities` are refused until the block is
+  deleted. Ask `swarm describe pack` for the provider's declared and enforced
+  capabilities.
+
 ## [Unreleased]
 
 Release target: v0.7.0 on November 7, 2026, without a second release candidate.

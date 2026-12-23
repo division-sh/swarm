@@ -12,7 +12,6 @@ import (
 	"github.com/division-sh/swarm/internal/packartifact"
 	"github.com/division-sh/swarm/internal/packmodel"
 	"github.com/division-sh/swarm/internal/sourceartifact"
-	"github.com/division-sh/swarm/internal/yamlsource"
 )
 
 func s1TriggerDirectoryMembers(t testing.TB, rawName, normalizedName string) map[string][]byte {
@@ -31,20 +30,8 @@ event_name: {` + rawName + `}
       text: {from: message.text, schema: {type: string, minLength: 1}}
 `
 	}
-	source, err := yamlsource.Load([]byte(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	definition, err := admitTriggerDefinition(source.Document("trigger.yaml").Root())
-	if err != nil {
-		t.Fatal(err)
-	}
-	metadata, err := triggerFixture(definition).metadata()
-	if err != nil {
-		t.Fatal(err)
-	}
 	return map[string][]byte{
-		"manifest.yaml": metadata,
+		"manifest.yaml": []byte(testTriggerProviderHeader),
 		"trigger.yaml":  []byte(body),
 	}
 }

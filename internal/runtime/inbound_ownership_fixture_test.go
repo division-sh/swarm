@@ -96,7 +96,7 @@ func copyInboundTransport(t testing.TB, flows []string, observe bool) string {
 				}
 			}
 		}
-		write(flow+"/custom/manifest.yaml", manifest+"capabilities: {can: {emit_events: [raw]}, cannot: [bypass journal]}\n")
+		write(flow+"/custom/manifest.yaml", manifest)
 		write(flow+"/custom/trigger.yaml", `payload_object_required: true
 delivery_id: {json_path: $.id, required: true}
 event_type: {json_path: $.type, required: true}
