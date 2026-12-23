@@ -103,6 +103,7 @@ type ActivityRecoveryApproval struct{ request events.Event }
 
 func ProveActivityRecoveryApproval(decision events.Event, card decisioncard.Card, effect decisioncard.ProposedEffectContinuation) (*ActivityRecoveryApproval, error) {
 	if decision.Type() != workflowGateDecisionEventType || decision.RunID() != card.RunID || decision.RunID() != effect.SourceRunID ||
+		decision.ExecutionMode() != runtimeeffects.ExecutionModeLive || effect.ExecutionMode != decision.ExecutionMode() ||
 		card.Status != decisioncard.StatusDecided || card.Verdict != "approve" || card.DecisionEventID != decision.ID() ||
 		effect.State != decisioncard.ProposedEffectRequestReleased || effect.Verdict != "approve" ||
 		effect.DecisionEventID != decision.ID() || effect.RouteEventID != decision.ID() {
