@@ -54,6 +54,19 @@ func TestServeRequiredCredentialSourceReadbackBothStores(t *testing.T) {
 					if err := os.CopyFS(filepath.Join(root, "telegram"), os.DirFS(filepath.Join(repoRootForTest(), "packs/providers/telegram"))); err != nil {
 						t.Fatal(err)
 					}
+					writeWorkflowValidationFixtureFile(t, filepath.Join(root, "schema.yaml"), `stages:
+  pending: {}
+  done: {final: true}
+inputs: [task.requested, inbound.telegram.raw, inbound.telegram.text_message]
+`)
+					writeWorkflowValidationFixtureFile(t, filepath.Join(root, "policy.yaml"), "operator_account: '420079'\n")
+					writeWorkflowValidationFixtureFile(t, filepath.Join(root, "nodes.yaml"), `complete-task:
+  task.requested:
+    advances_to: done
+credential-observer:
+  inbound.telegram.text_message:
+    activity: {id: probe_credential, tool: credential_probe, input: {}}
+`)
 					writeWorkflowValidationFixtureFile(t, filepath.Join(root, "tools.yaml"), `credential_probe:
   description: Credential provenance boot fixture; never dispatched.
   handler_type: http
