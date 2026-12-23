@@ -38,7 +38,7 @@
 #     timeout: 1h # Claude CLI request timeout.
 #   models:
 #     regular:
-#       anthropic: claude-sonnet-4-5 # Anthropic model to use for the regular alias.
+#       anthropic: claude-sonnet-5-6 # Anthropic model to use for the regular alias.
 #   openai_compatible:
 #     base_url: https://api.example.com/v1 # OpenAI-compatible endpoint base URL.
 #   openai_responses:
@@ -48,7 +48,7 @@
 #       max_concurrency: 2 # Provider-wide concurrency limit.
 #       max_concurrency_max_wait: 30s # Maximum wait for provider-wide concurrency limiting.
 #       models:
-#         claude-sonnet-4-5:
+#         claude-sonnet-5-6:
 #           rate_limit: 10/m # Model-specific request rate limit.
 #           rate_limit_max_wait: 30s # Maximum wait for model-specific rate limiting.
 #       rate_limit: 30/m # Provider-wide request rate limit.

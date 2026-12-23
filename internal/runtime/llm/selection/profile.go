@@ -135,21 +135,21 @@ const (
 
 var builtInModelAliases = ModelAliases{
 	ModelAliasCheap: {
-		BackendAnthropic:        "claude-3-5-haiku",
+		BackendAnthropic:        "claude-haiku-5-5",
 		BackendClaudeCLI:        "haiku",
 		BackendOpenAICompatible: "gpt-compatible-mini",
 		BackendOpenAIResponses:  "gpt-5.4-nano",
 		BackendMock:             "mock-cheap",
 	},
 	ModelAliasRegular: {
-		BackendAnthropic:        "claude-3-5-sonnet",
+		BackendAnthropic:        "claude-sonnet-5-6",
 		BackendClaudeCLI:        "sonnet",
 		BackendOpenAICompatible: "gpt-compatible",
 		BackendOpenAIResponses:  "gpt-5.4",
 		BackendMock:             "mock-regular",
 	},
 	ModelAliasFrontier: {
-		BackendAnthropic:        "claude-3-opus",
+		BackendAnthropic:        "claude-opus-5-6",
 		BackendClaudeCLI:        "opus",
 		BackendOpenAICompatible: "gpt-compatible-frontier",
 		BackendOpenAIResponses:  "gpt-5.5",
