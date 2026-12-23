@@ -573,7 +573,7 @@ func triggerPredicateTextMap(value yamlsource.Value) (map[string]string, error) 
 }
 
 func validateTriggerRelativePath(text string) error {
-	parsed, err := runtimepaths.ParseStrictRelative(text)
+	parsed, err := runtimepaths.ParseStrictBodyRelative(text)
 	if err != nil {
 		return err
 	}

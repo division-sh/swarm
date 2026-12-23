@@ -13483,16 +13483,17 @@ tool_model:
           is admitted or persisted. Optional `author_subject` must declare its registered subject type and name one
           declared string field; both members are required together.
         paths: >
-          `from`, `when.exists/absent`, `when.equals` and `when.one_of` keys use strict dotted paths relative to the decoded raw provider object. Empty
-          segments, rooted JSONPath, CEL, runtime namespaces, expression syntax, and unsupported segments fail pack load.
+          `from`, `when.exists/absent`, `when.equals` and `when.one_of` keys use strict dotted paths relative to the decoded
+          provider message, where every segment names a provider field and no word is reserved. Empty segments, rooted
+          JSONPath, CEL, expression syntax, and unsupported segments fail pack load.
           Validate authored path identity before building predicate maps. Surrounding or segment whitespace is rejected,
           never trimmed into a competing key; reordered whitespace-distinct declarations cannot choose a winner.
         predicates: >
           Omitted `when` means every required field path exists. Authored `when` may add closed `exists`, `absent`, `equals`,
           and finite exact-text `one_of` constraints. `equals` values are nonempty text matched byte-for-byte, including surrounding spaces;
           there is no trimming or reinterpretation. Separately authored challenge/delivery-condition `normalize` remains
-          an explicit operation. `one_of` requires at least one unique canonical value and narrows runtime matching only;
-          it does not prove branch exclusivity from disjoint value sets. Verification proves every branch pair mutually exclusive; an overlap fails pack load with the two
+          an explicit operation. `one_of` requires at least one unique canonical value. Disjoint exact-text constraints on
+          the same path can prove branch exclusivity. Verification proves every branch pair mutually exclusive; an overlap fails pack load with the two
           events and a remediation naming `when.absent`. Runtime multi-match rejection remains a fail-closed unreachable
           backstop. No match publishes the raw event only.
         extraction: >
