@@ -214,6 +214,11 @@ func registryProofVerify(t *testing.T, options cliapp.ServeOptions, runID, phase
 	for _, obligation := range stage.Validation.BootReport.ExecutionObligations {
 		if obligation.ID == "hold_drifted_run" {
 			holds = append(holds, obligation.Subject)
+			if phase == "drift" && (!strings.Contains(obligation.Reason, "1 mismatches across ") ||
+				!strings.Contains(obligation.Reason, entityID) || !strings.Contains(obligation.Reason, `path="verdict"`) ||
+				strings.Contains(obligation.Reason, "injected-drift")) {
+				t.Fatal("dry-run hold omitted safe mismatch evidence or exposed a compared value")
+			}
 		}
 	}
 	if (phase == "clean" && len(holds) != 0) || (phase == "drift" && !reflect.DeepEqual(holds, []string{"run:" + runID})) {
