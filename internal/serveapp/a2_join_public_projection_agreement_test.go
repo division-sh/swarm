@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/joinruntime"
 	"github.com/division-sh/swarm/internal/runtime/workflowlifecycle"
+	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 )
 
@@ -35,6 +37,7 @@ type a2JoinPublicDiagnosis struct {
 
 func TestA2JoinPublicProjectionAgreementBothStores(t *testing.T) {
 	t.Run("settlement_gate", proveA2JoinPublicSettlementGate)
+	t.Run("join_input_presence", proveA2JoinInputPresence)
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			root := canonicalrouting.CopyServedJoinProof(t)
@@ -195,6 +198,105 @@ func TestA2JoinPublicProjectionAgreementBothStores(t *testing.T) {
 			}
 		})
 	}
+}
+
+func proveA2JoinInputPresence(t *testing.T) {
+	for _, backend := range servedparity.RequiredBackends {
+		t.Run(string(backend), func(t *testing.T) {
+			for _, tc := range []struct{ name, member, result, slot, line string }{
+				{"optional_output", "text", "text?", "join.output", "9"},
+				{"optional_member", "text?", "text", "join.members.by", "8"},
+				{"required", "text", "text", "", ""},
+				{"own_event", "text", "text", "", ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					isolateCLIAPIConfigEnv(t)
+					root := writeA2JoinInputPresenceSource(t, tc.member, tc.result, tc.name == "own_event")
+					var out, diagnostics bytes.Buffer
+					code := executeCLIFrom(t.Context(), root, []string{"verify", ".", "--portable", "--json", "--config", writeTestVerifyRuntimeConfig(t)}, &out, &diagnostics, nil)
+					if tc.slot != "" {
+						finding := out.String() + diagnostics.String()
+						if code != 2 || !strings.Contains(finding, "executable_reader_expression_validation") ||
+							!strings.Contains(finding, "expression slot "+tc.slot+" at nodes.yaml:"+tc.line+":") ||
+							!strings.Contains(finding, "make the field required") || !strings.Contains(finding, "emit an event") ||
+							strings.Contains(finding, ".orValue(") || strings.Contains(finding, "has(payload.") {
+							t.Fatalf("verify optional %s: exit=%d, %s", tc.slot, code, finding)
+						}
+						return
+					}
+					if code != 0 {
+						t.Fatalf("verify %s: exit=%d, %s / %s", tc.name, code, &out, &diagnostics)
+					}
+					var deliveries servedRunDeliveryReader
+					captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { deliveries = p.deps.DeliveryStore.SummarizeRun })
+					rt := startWorkspaceLiveGatewayProofRuntime(t, backend, root, "", nil, "127.0.0.1:0")
+					started := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{
+						"bundle_hash": rt.BundleHash, "event_name": "batch.started", "idempotency_key": "start", "payload": map[string]any{},
+					})
+					waitServedRunDeliveryQuiescence(t, deliveries, started.RunID)
+					name, payload := "item.reported", map[string]any{"member": "m1", "result": "reported"}
+					want := "reported"
+					if tc.name == "own_event" {
+						name, payload, want = "item.incoming", map[string]any{}, "normalized"
+					}
+					requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{
+						"run_id": started.RunID, "event_name": name, "idempotency_key": "report", "payload": payload,
+					})
+					waitServedRunDeliveryQuiescence(t, deliveries, started.RunID)
+					var entity operatorread.OperatorEntityFull
+					requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": started.RunID, "entity_id": started.RunID}, &entity)
+					if entity.Entity.CurrentState == nil || *entity.Entity.CurrentState != "complete" || !reflect.DeepEqual(entity.Fields["results"], []any{want}) {
+						t.Fatalf("join did not complete with %q in its results: %+v", want, entity)
+					}
+				})
+			}
+		})
+	}
+}
+
+func writeA2JoinInputPresenceSource(t *testing.T, member, result string, normalize bool) string {
+	t.Helper()
+	root := t.TempDir()
+	inputs := "[batch.started, item.reported]"
+	eventsYAML := "batch.started:\nitem.reported:\n  member: " + member + "\n  result: " + result + "\n"
+	nodes := `starter:
+  batch.started:
+    advances_to: collecting
+collector:
+  item.reported:
+    join:
+      stage: collecting
+      members: {count: 1, by: payload.member}
+      output: payload.result
+      deadline: {after: 5m, from: stage_entry}
+      on_complete:
+        advances_to: complete
+        data_accumulation:
+          writes: [{target_field: results, value: join.results}]
+      on_deadline: {advances_to: failed}
+`
+	if normalize {
+		inputs = "[batch.started, item.incoming]"
+		eventsYAML += "item.incoming:\n  member: text?\n  result: text?\n"
+		nodes += `normalizer:
+  item.incoming:
+    emit:
+      event: item.reported
+      fields:
+        member: payload.?member.orValue('m1')
+        result: payload.?result.orValue('normalized')
+`
+	}
+	for name, text := range map[string]string{
+		"manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
+		"schema.yaml":   "stages:\n  waiting: {}\n  collecting: {}\n  complete: {final: true}\n  failed: {final: true}\ninputs: " + inputs + "\n",
+		"state.yaml":    "results: [text]\n",
+		"events.yaml":   eventsYAML,
+		"nodes.yaml":    nodes,
+	} {
+		writeWorkflowValidationFixtureFile(t, filepath.Join(root, name), text)
+	}
+	return root
 }
 
 func a2ReadJoinPublicObligation(t *testing.T, rt servedControlProofRuntime, runID string) (operatorread.OperatorEntityFull, joinruntime.Activation) {
