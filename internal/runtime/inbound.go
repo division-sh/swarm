@@ -418,9 +418,7 @@ func (g *InboundGateway) handleResolvedWebhook(w http.ResponseWriter, r *http.Re
 		if err != nil {
 			reportInboundCommittedCleanup(g.logger, requestCtx, provider, target.FlowPath, providerEventID, err)
 		}
-		if commitResult.Record.Created {
-			logInboundRequiredFieldOmissions(g.logger, requestCtx, provider, delivery)
-		}
+		logInboundRequiredFieldOmissions(g.logger, requestCtx, provider, delivery, commitResult.Record.Created)
 		writeJSON(w, http.StatusAccepted, response)
 		return
 	}
@@ -533,7 +531,7 @@ func (g *InboundGateway) handleResolvedWebhook(w http.ResponseWriter, r *http.Re
 		if err := errors.Join(commitErr, cleanupErr); err != nil {
 			reportInboundCommittedCleanup(g.logger, requestCtx, provider, target.FlowPath, providerEventID, err)
 		}
-		logInboundRequiredFieldOmissions(g.logger, requestCtx, provider, delivery)
+		logInboundRequiredFieldOmissions(g.logger, requestCtx, provider, delivery, record.Created)
 		writeJSON(w, http.StatusAccepted, inboundPublicationResponse("accepted", record, admitted.ProviderEventType()))
 		return
 	}
@@ -599,7 +597,7 @@ func (g *InboundGateway) handleResolvedWebhook(w http.ResponseWriter, r *http.Re
 	if commitErr != nil {
 		reportInboundCommittedCleanup(g.logger, requestCtx, provider, target.FlowPath, providerEventID, commitErr)
 	}
-	logInboundRequiredFieldOmissions(g.logger, requestCtx, provider, delivery)
+	logInboundRequiredFieldOmissions(g.logger, requestCtx, provider, delivery, record.Created)
 	writeJSON(w, http.StatusAccepted, inboundPublicationResponse("accepted", record, admitted.ProviderEventType()))
 }
 

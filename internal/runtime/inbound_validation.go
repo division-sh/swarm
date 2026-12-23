@@ -30,7 +30,10 @@ func logInboundPayloadRejection(logger *RuntimeLogger, ctx context.Context, prov
 	}
 }
 
-func logInboundRequiredFieldOmissions(logger *RuntimeLogger, ctx context.Context, provider string, delivery providertriggers.Delivery) {
+func logInboundRequiredFieldOmissions(logger *RuntimeLogger, ctx context.Context, provider string, delivery providertriggers.Delivery, created bool) {
+	if !created {
+		return
+	}
 	const action = "normalized_required_field_missing"
 	for _, missing := range delivery.RequiredFieldOmissions() {
 		diaglog.ProcessLog(diaglog.LevelWarn, "inbound-gateway", "normalized provider event omitted: required field missing",
