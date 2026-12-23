@@ -84,20 +84,7 @@ func (p deliveryPlanner) prepareRootConstruction(ctx context.Context, event even
 		return nil, err
 	}
 	if exists {
-		if accountInput {
-			return nil, nil // Select an existing root only through the native account binding.
-		}
-		if err := observed.ValidateSelection(lookup); err != nil {
-			return nil, err
-		}
-		identity := observed.Identity()
-		if err := p.validateRootConstructionReuse(ctx, event, observed, schema.Instance.Path()); err != nil {
-			return nil, err
-		}
-		if err := selectConnectionConstruction(ctx, identity); err != nil {
-			return nil, err
-		}
-		return nil, nil
+		return nil, p.selectExistingRootConstruction(ctx, event, observed, lookup, schema.Instance.Path(), accountInput)
 	}
 	identity := flowidentity.Stored(source, flowID, event.RunID(), event.RunID(), "", "")
 	if p.connectPlanner.lifecycle.plan == nil {
@@ -116,6 +103,20 @@ func (p deliveryPlanner) prepareRootConstruction(ctx context.Context, event even
 		return nil, fmt.Errorf("prepare root constructor: %w", err)
 	}
 	return []pipeline.FlowInstanceActivationPlan{plan}, nil
+}
+
+func (p deliveryPlanner) selectExistingRootConstruction(ctx context.Context, event events.Event, observed pipeline.FlowInstanceObservation, lookup pipeline.FlowInstanceLookupRequest, key string, accountInput bool) error {
+	if accountInput {
+		return nil // Select an existing root only through the native account binding.
+	}
+	if err := observed.ValidateSelection(lookup); err != nil {
+		return err
+	}
+	identity := observed.Identity()
+	if err := p.validateRootConstructionReuse(ctx, event, observed, key); err != nil {
+		return err
+	}
+	return selectConnectionConstruction(ctx, identity)
 }
 
 func (p deliveryPlanner) reusePreparedRootConstruction(ctx context.Context, event events.Event, lookup pipeline.FlowInstanceLookupRequest, key string) (bool, error) {
