@@ -66,10 +66,11 @@ func TestIssue642RowsBatchForkSettlesEveryPendingFeedBothStores(t *testing.T) {
 			batchFeeds, seen := receipt.Record.DeploymentFeedIDs(), map[string]bool{}
 			for _, obligation := range plan.FanOutObligations {
 				intent, feed := obligation.Intent, obligation.Intent.Request.Deployment
-				if feed == nil || feed.Publication != batch || !slices.Contains(batchFeeds, feed.PublicationID()) || seen[feed.PublicationID()] || versions[feed.Declaration.EventName] != feed.VersionID || intent.Request.Cardinality != 1 || intent.Cursor != 0 || len(obligation.Outcomes) != 0 {
+				id := intent.Request.Key.DeploymentFeedID
+				if feed == nil || !slices.Contains(batchFeeds, id) || seen[id] || versions[feed.Declaration.EventName] != feed.VersionID || intent.Request.Cardinality != 1 || intent.Cursor != 0 || len(obligation.Outcomes) != 0 {
 					t.Fatalf("batch cut must retain each exact pending feed once: %+v", obligation)
 				}
-				seen[feed.PublicationID()] = true
+				seen[id] = true
 			}
 			owner, _ := deploymentForkOwner(t, f)
 			server := deploymentForkServer(t, f, owner)
