@@ -18,6 +18,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/tests/support/testutil/flowactivationfixture"
 )
@@ -68,6 +69,7 @@ func TestQ10EntityDataCursorOrderingBothStores(t *testing.T) {
 				command := runtimebus.ScenarioSetupCommand{
 					Setup:       pipeline.ScenarioSetupRequest{RunID: runID, CreatedAt: at, Entities: entities[:1]},
 					Activations: []runtimebus.FlowInstanceActivationCommand{{Plan: plan}},
+					RunPrice:    runlifecycle.SourcePricesFromContext(ctx).ForRun(runID, "."),
 				}
 				if result, err := f.store.(runtimebus.ScenarioSetupCommitOwner).CommitScenarioSetup(ctx, command); err != nil || !result.Acknowledged {
 					t.Fatalf("cursor cohort setup: %+v %v", result, err)

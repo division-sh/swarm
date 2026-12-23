@@ -283,6 +283,7 @@ func testSetupHandler(t *testing.T, pg *store.PostgresStore, source semanticview
 				root:                     rooted.Admission(),
 			},
 			TestSetupStore: pg,
+			t:              t,
 		},
 		Source:           source,
 		RunBundleContext: pg,
