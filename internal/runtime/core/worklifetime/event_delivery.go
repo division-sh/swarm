@@ -83,18 +83,24 @@ func newEventDelivery(ctx context.Context, event events.Event, route events.Deli
 	if event.Type() == "" {
 		return nil, errors.New("local delivery event is required")
 	}
-	runID := event.RunID()
-	if runID == "" {
-		runID = route.Context.RunID
-	}
-	if runID != "" {
-		ctx = correlation.WithRunID(ctx, runID)
-	}
-	lease, err := begin(ctx)
+	lease, err := begin(withEventDeliveryRun(ctx, event, route))
 	if err != nil {
 		return nil, err
 	}
 	return &EventDelivery{event: event, route: route, lease: lease, ctx: WithOccurrence(lease.Context(), owner)}, nil
+}
+
+// BeginRoutedContinuationDispatch admits work for the same run as its carrier.
+func (r *RuntimeOccurrence) BeginRoutedContinuationDispatch(ctx context.Context, event events.Event, route events.DeliveryRoute) (*Lease, error) {
+	return r.BeginContinuationDispatch(withEventDeliveryRun(ctx, event, route))
+}
+
+func withEventDeliveryRun(ctx context.Context, event events.Event, route events.DeliveryRoute) context.Context {
+	runID := event.RunID()
+	if runID == "" {
+		runID = route.Context.RunID
+	}
+	return correlation.WithRunID(ctx, runID)
 }
 
 func (*RuntimeOccurrence) workOccurrence()      {}

@@ -73,6 +73,55 @@ func TestCoordinatorPublishedDispatchAfterSealKeepsUnstartedRecipientQueued(t *t
 	}
 }
 
+func TestCoordinatorBindsRunBeforeRecipientAdmission(t *testing.T) {
+	for _, from := range []string{"publication", "scan"} {
+		t.Run(from, func(t *testing.T) {
+			event := coordinatorTestEvent("run-transition-" + from)
+			route := publishedDispatchTestNodeRoute(t, "run-transition")
+			dispatched := make(chan bool, 1)
+			f := newPublishedDispatchTestFixture(t, electionDispatcher(func(ctx context.Context, evt events.Event, _ events.DeliveryRoute) DispatchResult {
+				dispatched <- worklifetime.HasAcceptedRun(ctx, evt.RunID())
+				return Transferred()
+			}), nil)
+			if err := f.coordinator.Start(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			reopen, err := f.owner.BeginRunTransition(t.Context(), event.RunID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopen()
+			f.accept(t, event, route)
+			dispatch := func() {
+				t.Helper()
+				if from == "scan" {
+					f.enqueueScan(t, event, route)
+					publishedDispatchTestSynchronize(t, f.coordinator)
+				} else if err := f.coordinator.DispatchPublished(event, []events.DeliveryRoute{route}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dispatch()
+			publishedDispatchTestQuiesce(t, f.owner)
+			select {
+			case <-dispatched:
+				t.Fatal("recipient started while its run was fenced")
+			default:
+			}
+			reopen()
+			dispatch()
+			select {
+			case ownsRun := <-dispatched:
+				if !ownsRun {
+					t.Fatal("recipient dispatched without its run lease")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("recipient did not dispatch after its run reopened")
+			}
+		})
+	}
+}
+
 func TestCoordinatorDispatchUsesExactPreFenceLease(t *testing.T) {
 	for _, variant := range []string{"accepted", "unowned", "foreign", "settled", "retired"} {
 		t.Run(variant, func(t *testing.T) {
