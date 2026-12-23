@@ -22,6 +22,22 @@ type MissingModelPrice struct {
 	Flow     string
 }
 
+type sourcePriceRefusal struct {
+	detail string
+	cause  error
+}
+
+func (e *sourcePriceRefusal) Error() string { return e.detail + ": " + e.cause.Error() }
+func (e *sourcePriceRefusal) Unwrap() error { return e.cause }
+
+func SourcePriceRefusalDetail(err error) (string, bool) {
+	var refusal *sourcePriceRefusal
+	if errors.As(err, &refusal) {
+		return refusal.detail, true
+	}
+	return "", false
+}
+
 // SourcePriceFact belongs to one source/config occurrence. A present entry with
 // no gaps explicitly allows that flow; an absent entry never stands for no cap.
 type SourcePriceFact struct {
@@ -81,7 +97,10 @@ func (f *SourcePriceFact) Check(root sourceartifact.RootAdmissionReference, flow
 		"caps":     caps,
 		"setting":  setting,
 	})
-	return fmt.Errorf("flow %s model %s/%s has no price under %s; set %s: %w", gap.Flow, gap.Provider, gap.Model, strings.Join(caps, ", "), setting, refusal)
+	return &sourcePriceRefusal{
+		detail: fmt.Sprintf("flow %s model %s/%s has no price under %s; set %s", gap.Flow, gap.Provider, gap.Model, strings.Join(caps, ", "), setting),
+		cause:  refusal,
+	}
 }
 
 func (f *SourcePriceFact) CheckAll(root sourceartifact.RootAdmissionReference) error {

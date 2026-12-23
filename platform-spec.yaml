@@ -20180,8 +20180,8 @@ platform_tables:
         Run-scoped LLM token and API cost tracking. external_effect_attempt_id is the exactly-once charge key
         for new completion work. An ordinary-agent row snapshots the complete run-scoped agent identity
         without retaining a live foreign-key selector; fork-chat rows retain their distinct actor token
-        evidence without pretending it is a concrete live agent. accounting_basis distinguishes ordinary accounting from the one
-        pessimistic unavailable-usage exhaustion row without adding a third usage_accounting value.
+        evidence without pretending it is a concrete live agent. A null cost_usd retains measured tokens with no known price;
+        zero is a known amount. accounting_basis marks missing counts for a reported charge or pessimistic reservation exhaustion.
       ddl: |
         CREATE TABLE spend_ledger (
             ledger_id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -20205,10 +20205,10 @@ platform_tables:
             resolved_model             TEXT,
             input_tokens               INTEGER NOT NULL DEFAULT 0,
             output_tokens              INTEGER NOT NULL DEFAULT 0,
-            cost_usd                   NUMERIC(10,6) NOT NULL DEFAULT 0,
+            cost_usd                   NUMERIC(10,6),
             invocation_type            TEXT NOT NULL,
             usage_accounting            TEXT NOT NULL DEFAULT 'estimated' CHECK (usage_accounting IN ('exact', 'estimated')),
-            accounting_basis            TEXT CHECK (accounting_basis IS NULL OR accounting_basis = 'accounting_unavailable_exhaustion'),
+            accounting_basis            TEXT CHECK (accounting_basis IN ('accounting_unavailable_exhaustion', 'reported_cost_without_counts')),
             created_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             CHECK (external_effect_attempt_id IS NOT NULL OR accounting_basis IS NULL),
             CHECK ((external_effect_attempt_id IS NULL) = (completion_evidence IS NULL)),
@@ -33270,6 +33270,20 @@ api_specification:
           attributions:
             type: array
             items: {$ref: '#/components/schemas/RunStallAttribution'}
+          monthly_budget_scopes:
+            type: array
+            description: UTC-month live spending by configured cap scope, not this run's subtotal. Unpriced calls are counted but do not consume known spend.
+            items:
+              type: object
+              additionalProperties: false
+              required: [scope, month_start_utc, cap_usd, known_spend_usd, unpriced_calls]
+              properties:
+                scope: {type: string, enum: [system, global, entity]}
+                entity_id: {$ref: '#/components/schemas/OpaqueId'}
+                month_start_utc: {$ref: '#/components/schemas/Timestamp'}
+                cap_usd: {type: integer, minimum: 1}
+                known_spend_usd: {type: number, minimum: 0}
+                unpriced_calls: {type: integer, minimum: 0}
       EntitySummary:
         description: >-
           Authored-data membership and clocks with nullable header lifecycle. Data-only imports have null for every
@@ -35174,9 +35188,8 @@ api_specification:
         additionalProperties: false
         required:
         - ledger_entries
-        - input_tokens
-        - output_tokens
-        - cost_usd
+        - unpriced_entries
+        - entries_without_token_counts
         - estimated_cost_usd
         - provider_reported_cost_usd
         - reservation_exhaustion_usd
@@ -35185,6 +35198,14 @@ api_specification:
           ledger_entries:
             type: integer
             minimum: 0
+          unpriced_entries:
+            type: integer
+            minimum: 0
+            description: Calls omitted from the known cost subtotal because their price is unavailable.
+          entries_without_token_counts:
+            type: integer
+            minimum: 0
+            description: Calls omitted from the token totals because their counts are unavailable.
           input_tokens:
             type: integer
             minimum: 0
@@ -35198,7 +35219,7 @@ api_specification:
           cost_usd:
             type: number
             minimum: 0
-            description: Total canonical ledger amount. It is not certified provider billing and does not imply token or price exactness.
+            description: Subtotal of known canonical ledger amounts, omitted when no entry has an amount. It is not certified provider billing.
           provider_reported_cost_usd:
             type: number
             minimum: 0

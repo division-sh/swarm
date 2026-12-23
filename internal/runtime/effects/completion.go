@@ -114,7 +114,7 @@ func (u CompletionUsage) CostProvenance() string {
 	if u.ProviderReportedCostUSD != nil {
 		return CompletionCostReported
 	}
-	if u.Exactness != CompletionUsageUnavailable {
+	if u.Exactness != CompletionUsageUnavailable && u.Evidence.CostProvenance != CompletionCostUnavailable {
 		return CompletionCostEstimated
 	}
 	return CompletionCostUnavailable
@@ -434,6 +434,9 @@ func (s CompletionSettlement) validateProviderEvidence(attempt Attempt) error {
 	}
 	if s.Usage.ProviderReportedCostUSD != nil && s.Spend.CostUSD != *s.Usage.ProviderReportedCostUSD {
 		return fmt.Errorf("completion charge contradicts provider-reported total")
+	}
+	if s.Usage.CostProvenance() == CompletionCostUnavailable && s.Spend.CostUSD != 0 {
+		return fmt.Errorf("unpriced completion cannot carry a charge")
 	}
 	return nil
 }
