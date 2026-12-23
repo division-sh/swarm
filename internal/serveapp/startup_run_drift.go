@@ -38,3 +38,7 @@ func (p *serveLifecyclePresenter) reportHeldRun(runID string) {
 	defer p.mu.Unlock()
 	fmt.Fprintf(p.errOut, "error: run %s held: %s\n", runID, mutationlog.StartupHoldReason)
 }
+
+func (s *processLifecycleSupervisor) startupRunHeld(id string) bool {
+	return s != nil && s.startupHeldRuns.Contains(id)
+}

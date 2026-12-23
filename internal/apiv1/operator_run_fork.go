@@ -13,6 +13,7 @@ import (
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/diaglog"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	runtimerunforkexecution "github.com/division-sh/swarm/internal/runtime/runforkexecution"
@@ -217,6 +218,9 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 			if stored.Request.SourceRunID != params.SourceRunID || stored.Request.ForkEventID != params.ForkEventID || stored.Request.PublicationID != params.PublicationID || stored.Request.AtStart != params.AtStart {
 				return nil, runForkError(params.SourceRunID, params.ForkEventID, fmt.Errorf("durable fork operation disagrees with request coordinates"))
 			}
+			if err := refuseHeldForkReplay(opts, stored); err != nil {
+				return nil, runForkError(params.SourceRunID, params.ForkEventID, err)
+			}
 			if stored.Status == runfork.ForkOperationActivated {
 				return projectForkOperationResult(ctx, opts.SourceArtifacts, stored)
 			}
@@ -287,6 +291,11 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 	if lookupErr != nil {
 		return nil, runForkError(params.SourceRunID, params.ForkEventID, lookupErr)
 	}
+	if found {
+		if err := refuseHeldForkReplay(opts, stored); err != nil {
+			return nil, runForkError(params.SourceRunID, params.ForkEventID, errors.Join(executionErr, err))
+		}
+	}
 	if found && stored.Status == runfork.ForkOperationActivated {
 		if executionErr != nil {
 			diaglog.ProcessLog(diaglog.LevelWarn, "api", "acknowledged run.fork cleanup failed",
@@ -298,6 +307,16 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 		return nil, runForkError(params.SourceRunID, params.ForkEventID, executionErr)
 	}
 	return nil, runForkError(params.SourceRunID, params.ForkEventID, fmt.Errorf("run.fork returned without a durable activation result"))
+}
+
+func refuseHeldForkReplay(opts RunForkHandlerOptions, stored runfork.ForkOperationRecord) error {
+	if opts.StartupHeld == nil || !opts.StartupHeld(stored.ForkRunID) {
+		return nil
+	}
+	if err := stored.Validate(); err != nil {
+		return err
+	}
+	return fmt.Errorf("run %s held: %s", stored.ForkRunID, mutationlog.StartupHoldReason)
 }
 
 func loadRunForkOutcomeForRequest(ctx context.Context, reader RunForkOperationReader, request runfork.ForkOperationRequest, executionErr error) (runfork.ForkOperationRecord, bool, error) {

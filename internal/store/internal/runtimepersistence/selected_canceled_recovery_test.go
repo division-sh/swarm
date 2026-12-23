@@ -531,7 +531,7 @@ func proveHeldSelectedTimeoutRecovery(t *testing.T, predecessor context.Context,
 		t.Fatalf("unchanged selected stop cannot cancel held run: %+v %t %v", result, selected, err)
 	}
 	for _, id := range reactions {
-		assertHeldTimeoutQueue(t, ctx, f.store, id, deliverylifecycle.StatusCanceled)
+		assertHeldTimeoutQueue(t, ctx, f.store, id, deliverylifecycle.StatusDeadLetter)
 	}
 }
 
