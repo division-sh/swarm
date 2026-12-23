@@ -167,6 +167,22 @@ func (o SelectedContractExecutionOwner) refreshPrepared(ctx context.Context, req
 	return o.prepareWithOperationForRefresh(ctx, req, previous.operation, previous)
 }
 
+func loadPriceCheckedSelectedForkSource(ctx context.Context, req SelectedContractExecutionRequest, load SelectedContractSourceLoadRequest, owned *PreparedSelectedFork, refreshing bool) (LoadedSelectedContractSource, error) {
+	loaded, err := loadRunForkSelectedContractSource(ctx, req.SourceLoader, load, &owned.loadedSource)
+	if err != nil {
+		return loaded, fmt.Errorf("load selected semantic source for execution: %w", err)
+	}
+	if refreshing || req.Recovery != nil {
+		return loaded, nil
+	}
+	root := loaded.RootedSource.Admission()
+	prices, err := runtimepkg.CompileSourcePrices(req.AgentRuntime.Config, loaded.Source, root, req.AgentRuntime.ExecutionPosture)
+	if err != nil {
+		return loaded, err
+	}
+	return loaded, prices.CheckAll(root.Reference())
+}
+
 func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx context.Context, req SelectedContractExecutionRequest, operation *selectedContractOperation, previous *PreparedSelectedFork) (_ *PreparedSelectedFork, finalErr error) {
 	if err := validateSelectedForkRecoveryRequest(req); err != nil {
 		return nil, err
@@ -203,24 +219,14 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 	if err != nil {
 		return nil, err
 	}
-	loadedSource, err := loadRunForkSelectedContractSource(ctx, req.SourceLoader, SelectedContractSourceLoadRequest{
+	loadedSource, err := loadPriceCheckedSelectedForkSource(ctx, req, SelectedContractSourceLoadRequest{
 		Responsibility:     FreshSelectedSource(expectedBundleHash),
 		BundleHash:         expectedBundleHash,
 		SourceArtifactFact: req.SourceArtifactFact,
 		Selection:          selection,
-	}, &owned.loadedSource)
+	}, owned, previous != nil)
 	if err != nil {
-		return nil, fmt.Errorf("load selected semantic source for execution: %w", err)
-	}
-	if previous == nil && req.Recovery == nil {
-		root := loadedSource.RootedSource.Admission()
-		prices, err := runtimepkg.CompileSourcePrices(req.AgentRuntime.Config, loadedSource.Source, root, req.AgentRuntime.ExecutionPosture)
-		if err != nil {
-			return nil, err
-		}
-		if err := prices.CheckAll(root.Reference()); err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	original, err := loadOriginalLoopCarriage(ctx, req.SourceLoader, req.SourceRunID, owned)
 	if err != nil {
