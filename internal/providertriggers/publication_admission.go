@@ -73,7 +73,15 @@ func (s *CatalogSnapshot) IssuePrivateTestPublication(ctx context.Context, bundl
 }
 
 func (a PublicationAdmission) PrivateTestOutputMatches(eventName string, payload json.RawMessage) bool {
-	if !a.privateTest || len(a.outputs) != 2 || a.outputs[1].name != events.EventType(eventName) {
+	return a.privateTestOutputMatches(1, eventName, payload)
+}
+
+func (a PublicationAdmission) PrivateTestRawOutputMatches(eventName string, payload json.RawMessage) bool {
+	return a.privateTestOutputMatches(0, eventName, payload)
+}
+
+func (a PublicationAdmission) privateTestOutputMatches(index int, eventName string, payload json.RawMessage) bool {
+	if !a.privateTest || len(a.outputs) != 2 || a.outputs[index].name != events.EventType(eventName) {
 		return false
 	}
 	decoded, err := canonicaljson.Decode(payload)
@@ -81,7 +89,7 @@ func (a PublicationAdmission) PrivateTestOutputMatches(eventName string, payload
 		return false
 	}
 	encoded, err := canonicaljson.Bytes(decoded)
-	return err == nil && canonicaljson.HashBytes(encoded) == a.outputs[1].payloadDigest
+	return err == nil && canonicaljson.HashBytes(encoded) == a.outputs[index].payloadDigest
 }
 
 // PublicationAdmission transfers an authenticated plan's exact outputs. It is

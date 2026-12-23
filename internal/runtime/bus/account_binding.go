@@ -8,10 +8,32 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/packadmission"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
+	"github.com/division-sh/swarm/internal/runtime/core/pinrouting"
+	"github.com/division-sh/swarm/internal/runtime/core/provideroutput"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/executionmode"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/scenarioexecution"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
+
+func isPrivateAccountPublication(ctx context.Context, event events.Event, publication authenticatedProviderPublication) bool {
+	scope, ok := scenarioexecution.PrivateRunScopeFromContext(ctx)
+	return ok && event.ExecutionMode() == executionmode.Mock &&
+		scope.RunID == event.RunID() && scope.FlowPath == event.RoutingSource().Route().FlowID &&
+		scope.Source.BundleHash() == publication.admission.SourceBundleHash()
+}
+
+func isPrivateAccountConstructor(ctx context.Context, event events.Event, publication authenticatedProviderPublication) bool {
+	return publication.kind == provideroutput.KindNormalized && isPrivateAccountPublication(ctx, event, publication) &&
+		publication.admission.PrivateTestOutputMatches(string(event.Type()), event.Payload())
+}
+
+func isPrivateUnconsumedAccountReceipt(ctx context.Context, source semanticview.Source, event events.Event, publication authenticatedProviderPublication) bool {
+	return publication.kind == provideroutput.KindRaw && isPrivateAccountPublication(ctx, event, publication) &&
+		publication.admission.PrivateTestRawOutputMatches(string(event.Type()), event.Payload()) &&
+		!pinrouting.ClassifyRoutingSourceOutputConsumer(source, string(event.Type()), event.RoutingSource()).HasRuntimeConsumer()
+}
 
 // selectedAccountInstance consumes the authenticated carrier and the same
 // snapshot index used by ordinary route planning. Customer fields cannot select
@@ -46,6 +68,10 @@ func (p publicationTargetOwnerEvidence) selectedAccountInstance(ctx context.Cont
 	if account.Validate() != nil || p.instances == nil {
 		return flowidentity.Instance{}, true, fmt.Errorf("account-selected ingress requires its authenticated receiving account and native instance index")
 	}
+	// The receipt still needs the inbound batch's independent raw settlement.
+	if isPrivateUnconsumedAccountReceipt(ctx, p.source, event, publication) {
+		return flowidentity.Instance{}, false, nil
+	}
 	fact, present := correlation.SourceArtifactFactFromContext(ctx)
 	if !present {
 		return flowidentity.Instance{}, true, fmt.Errorf("account-selected ingress requires its admitted source")
@@ -79,6 +105,17 @@ func (p publicationTargetOwnerEvidence) selectedAccountInstance(ctx context.Cont
 			return selected, true, fmt.Errorf("account is held by competing flow instances")
 		}
 		selected = observed.Identity()
+	}
+	// Only the private test issuer may use its own newly prepared account root.
+	// The normal native index remains authoritative once a root exists.
+	if len(instances) == 0 && isPrivateAccountConstructor(ctx, event, publication) {
+		for _, prepared := range preparedConnectPlans(ctx) {
+			if prepared.Identity.TemplateID != flow || prepared.Identity.InstancePath != event.RunID() ||
+				prepared.CreatingInput.EventID != event.ID() || prepared.Instance.InstanceKey != account.Account {
+				continue
+			}
+			return prepared.Identity, true, nil
+		}
 	}
 	return selected, true, nil
 }

@@ -1,6 +1,7 @@
 package releasee2e
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,5 +58,45 @@ expect: {events: [work.requested], no_dead_letters: true}
 		if err := os.Remove(filepath.Join(source, label)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, row := range []struct{ provider, event, account, other, message, missing string }{
+		{"telegram", "text_message", "420079", "420080", "provider_message_reference: 73", "requires its authenticated receiving account"},
+		{"whatsapp", "message", "+15550100", "+15550200", "provider_message_reference: 'case-73', provider_timestamp_ms: 1766500000000, ephemeral: false", "operator_account"},
+	} {
+		t.Run(row.provider+"_account_instance", func(t *testing.T) {
+			source := filepath.Join(t.TempDir(), "account")
+			inbound := "inbound." + row.provider + "." + row.event
+			writeReleaseFile(t, filepath.Join(source, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+			writeReleaseFile(t, filepath.Join(source, "schema.yaml"), "instance: operator_account\nstages: []\ninputs: [account.created, "+inbound+"]\noutputs: [account.handled]\n")
+			writeReleaseFile(t, filepath.Join(source, "state.yaml"), "operator_account: text\n")
+			writeReleaseFile(t, filepath.Join(source, "events.yaml"), "account.created:\n  operator_account: text\naccount.handled:\n  text: text\n")
+			writeReleaseFile(t, filepath.Join(source, "nodes.yaml"), "observer:\n  account.created: {}\n  "+inbound+":\n    emit:\n      event: account.handled\n      fields:\n        text: payload.text\n")
+			copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "packs/providers", row.provider), filepath.Join(source, row.provider))
+			for _, cell := range []struct{ name, setup, account, event, refusal string }{
+				{"named", "", row.account, "account.handled", ""},
+				{"mismatch", "  - publish: account.created\n    payload: {operator_account: " + fmt.Sprintf("%q", row.account) + "}\n", row.other, inbound, "requested_target_detail:account_unclaimed"},
+				{"missing", "", "", inbound, row.missing},
+			} {
+				t.Run(cell.name, func(t *testing.T) {
+					accountField := ""
+					if cell.account != "" {
+						accountField = fmt.Sprintf("operator_account: %q, ", cell.account)
+					}
+					doc := "steps:\n" + cell.setup + "  - publish: " + inbound + "\n    payload: {" + accountField +
+						"text: hello, external_account: '84001', conversation_reference: '84001', conversation_scope: direct, " + row.message +
+						"}\nexpect: {events: [" + cell.event + "], no_dead_letters: true}\n"
+					path := filepath.Join("tests", cell.name+".yaml")
+					writeReleaseFile(t, filepath.Join(source, path), doc)
+					got := runReleaseCommand(t, 30*time.Second, source, env, "", binary, "test", path, "--timeout", "10s", "--poll-interval", "25ms")
+					if cell.refusal == "" {
+						if got.err != nil || !strings.Contains(got.output, "swarm test ok: scenarios=1") {
+							t.Fatalf("private account scenario: %v\n%s", got.err, got.output)
+						}
+					} else if got.err == nil || !strings.Contains(got.output, cell.refusal) {
+						t.Fatalf("expected %q: %v\n%s", cell.refusal, got.err, got.output)
+					}
+				})
+			}
+		})
 	}
 }
