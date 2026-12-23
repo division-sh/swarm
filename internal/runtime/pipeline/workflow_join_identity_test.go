@@ -564,10 +564,10 @@ func VerifyNativeRootAndFlowWorkflowJoinStageExitCancelsExactScheduleOnBothStore
 				if err != nil {
 					t.Fatal(err)
 				}
-				schedules := h.fixture.Store.(genericschedule.Store)
+				schedules := h.fixture.Store.(runtimegenericschedule.Store)
 				prepared, err := schedules.PrepareGenericScheduleOccurrence(h.ctx, wakeup)
 				occurrence := prepared.Result.Occurrence
-				if err != nil || !prepared.Acknowledged || prepared.Result.Outcome != genericschedule.PrepareReady || !exit.CreatedAt().Before(occurrence.AdmittedAt) {
+				if err != nil || !prepared.Acknowledged || prepared.Result.Outcome != runtimegenericschedule.PrepareReady || !exit.CreatedAt().Before(occurrence.AdmittedAt) {
 					t.Fatalf("admit join occurrence after stage-exit event: %+v, %v", prepared, err)
 				}
 				dispatchNativeWorkflowJoinEventForTest(t, h.fixture, h.pc, h.ctx, exit, "dispatcher")
@@ -585,7 +585,7 @@ func VerifyNativeRootAndFlowWorkflowJoinStageExitCancelsExactScheduleOnBothStore
 				}
 				stale, err := schedules.PrepareGenericScheduleOccurrence(h.ctx, wakeup)
 				retained := stale.Result.Activation
-				if err != nil || !stale.Acknowledged || stale.Result.Outcome != genericschedule.PrepareStaleCancelled ||
+				if err != nil || !stale.Acknowledged || stale.Result.Outcome != runtimegenericschedule.PrepareStaleCancelled ||
 					retained.ID != schedule.ID || retained.CurrentEventID != occurrence.EventID || !retained.CurrentEventAdmittedAt.Equal(occurrence.AdmittedAt) ||
 					!retained.CancelledAt.Equal(occurrence.AdmittedAt) || !reflect.DeepEqual(retained.Canonical(), cancellations[0].Canonical()) || h.fixture.EventIDCount(h.ctx, occurrence.EventID) != 0 {
 					t.Fatalf("replayed cancelled join occurrence: %+v, %v", stale, err)
