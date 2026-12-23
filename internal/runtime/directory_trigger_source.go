@@ -44,10 +44,8 @@ func sourceWithDirectoryTriggerSchemas(source semanticview.Source, providers pac
 		}
 	}
 	if len(owners) == 0 {
-		if _, err := bundle.BindConnectedProviderInputPins(nil); err != nil {
-			return nil, err
-		}
-		return source, nil
+		_, err := bundle.BindConnectedProviderInputPins(nil)
+		return source, err
 	}
 	encoded, err := canonicaljson.Bytes(evidence)
 	if err != nil {
