@@ -14,8 +14,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
 type handedOffRestartEvent struct {
@@ -61,18 +59,15 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 	entered, release := make(chan struct{}), make(chan struct{})
 	finish := sync.OnceFunc(func() { close(release) })
 	defer finish()
-	model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "restart-model-key", func(req llmapi.Request) (llmapi.Reply, error) {
-		if req.Number == 1 {
-			close(entered)
-			<-release
-		}
-		return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "fixture", Text: "restart fixture reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1}, nil
+	modelURL, modelRequests := startHandedOffRestartModel(t, func() {
+		close(entered)
+		<-release
 	})
 	store := goldenSQLiteStore(root)
 	if backend == "postgres" {
 		store = goldenPostgresStore(t, os.Getenv(goldenPostgresEnv))
 	}
-	spec := handedOffRestartSpec(t, binary, root, backend, store, model.URL, secret, cut)
+	spec := handedOffRestartSpec(t, binary, root, backend, store, modelURL, secret, cut)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	start := func() *releaseServeProcess {
@@ -153,7 +148,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		if waiting != "" && cut.paused && requireRestartMessageParked(t, ctx, p, child, waiting) != deliveryID {
 			t.Fatal("startup replaced the exact queued delivery")
 		}
-		if cut.kill && cut.paused && len(model.Requests()) != 1 {
+		if cut.kill && cut.paused && modelRequests("") != 1 {
 			t.Fatal("startup executed a paused provider turn")
 		}
 		if boot == 1 {
@@ -170,7 +165,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 	}
 	if cut.source == "" {
 		if cut.kill && !cut.paused {
-			requireRestartAgentAnswer(t, ctx, p, model, child, waiting, deliveryID, "queued-live-before-restart", 1)
+			requireRestartAgentAnswer(t, ctx, p, modelRequests, child, waiting, deliveryID, "queued-live-before-restart", 1)
 			waiting, deliveryID = "", ""
 		}
 		if waiting == "" {
@@ -179,7 +174,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		requireHandedOffRestartAnswer(t, ctx, p, child, waiting, deliveryID)
 	}
 	if cut.kill && cut.paused {
-		requireRestartAgentAnswer(t, ctx, p, model, child, heldEvent, heldDelivery, "held-call", 2)
+		requireRestartAgentAnswer(t, ctx, p, modelRequests, child, heldEvent, heldDelivery, "held-call", 2)
 	}
 	if err := p.stopAndWait(goldenShutdownGrace); err != nil {
 		t.Fatal(err)
@@ -313,7 +308,7 @@ func requireHandedOffRestartAnswer(t *testing.T, ctx context.Context, p *release
 	}
 }
 
-func requireRestartAgentAnswer(t *testing.T, ctx context.Context, p *releaseServeProcess, model *llmapi.Server, runID, eventID, deliveryID, marker string, wantCalls int) {
+func requireRestartAgentAnswer(t *testing.T, ctx context.Context, p *releaseServeProcess, modelRequests func(string) int, runID, eventID, deliveryID, marker string, wantCalls int) {
 	t.Helper()
 	if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
 		var event handedOffRestartEvent
@@ -330,13 +325,7 @@ func requireRestartAgentAnswer(t *testing.T, ctx context.Context, p *releaseServ
 		if delivery.Status != "delivered" {
 			return false, nil
 		}
-		calls := 0
-		for _, req := range model.Requests() {
-			if strings.Contains(string(req.Body), marker) {
-				calls++
-			}
-		}
-		if calls != wantCalls {
+		if calls := modelRequests(marker); calls != wantCalls {
 			return false, fmt.Errorf("agent input %q reached the model %d times, want %d", marker, calls, wantCalls)
 		}
 		return true, nil
