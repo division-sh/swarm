@@ -160,9 +160,9 @@ func TestConnectedOutputBindingCompilesProducerSchemaIntoReceiverPin(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	row, found, ambiguous := connectedEventSchemaOwnershipRow(bundle, "consumer", "work.ready")
-	if !found || ambiguous {
-		t.Fatalf("connected producer row = found:%t ambiguous:%t row:%#v", found, ambiguous, row)
+	row, found, conflict := connectedEventSchemaOwnershipRow(bundle, "consumer", "work.ready")
+	if !found || conflict != nil {
+		t.Fatalf("connected producer row = found:%t conflict:%v row:%#v", found, conflict, row)
 	}
 	if row.producerFlowID != "producer" || row.producerName != "producer/work.ready" {
 		t.Fatalf("connected producer = flow:%q declaration:%q, want producer/work.ready", row.producerFlowID, row.producerName)
@@ -190,8 +190,8 @@ func TestConnectedSchemaReadersUseRetainedReceiverCoordinates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, found, ambiguous := connectedEventSchemaOwnershipRow(bundle, "consumer", "consumer/work.ready")
-	if !found || ambiguous {
+	want, found, conflict := connectedEventSchemaOwnershipRow(bundle, "consumer", "consumer/work.ready")
+	if !found || conflict != nil {
 		t.Fatal("missing initial qualified receiver binding")
 	}
 	pin, ok := bundle.flowInputEventPinForResolvedEvent("consumer", "consumer/work.ready")
@@ -205,9 +205,9 @@ func TestConnectedSchemaReadersUseRetainedReceiverCoordinates(t *testing.T) {
 		view.Schema.Pins = FlowPins{}
 	}
 	for _, event := range []string{"work.ready", "consumer/work.ready"} {
-		got, found, ambiguous := connectedEventSchemaOwnershipRow(bundle, "consumer", event)
-		if !found || ambiguous || !sameEventSchemaProducerOwner(got, want) {
-			t.Fatalf("%s lost retained ownership: found=%t ambiguous=%t", event, found, ambiguous)
+		got, found, conflict := connectedEventSchemaOwnershipRow(bundle, "consumer", event)
+		if !found || conflict != nil || !sameEventSchemaProducerOwner(got, want) {
+			t.Fatalf("%s lost retained ownership: found=%t conflict=%v", event, found, conflict)
 		}
 		gotPin, ok := bundle.flowInputEventPinForResolvedEvent("consumer", event)
 		if !ok || gotPin.value != pin.value {
@@ -477,6 +477,34 @@ func TestEffectiveEventResolutionPreservesConnectedRenameOwnership(t *testing.T)
 }
 
 func TestConnectedEventSchemaOwnershipRejectsDistinctProducersIndependentOfConnectOrder(t *testing.T) {
+	t.Run("equal acceptance preserves both sender keys", func(t *testing.T) {
+		root := t.TempDir()
+		for _, flow := range []string{".", "producer-a", "producer-b", "consumer"} {
+			writeFixtureFile(t, filepath.Join(root, flow, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+		}
+		writeFixtureFile(t, filepath.Join(root, "schema.yaml"), "connect:\n  - {event: work.ready, from: producer-b, to: consumer}\n  - {event: work.ready, from: producer-a, to: consumer}\n")
+		writeFixtureFile(t, filepath.Join(root, "consumer/schema.yaml"), "inputs: [work.ready]\n")
+		for flow, key := range map[string]string{"producer-a": "request_id", "producer-b": "batch_id"} {
+			writeFixtureFile(t, filepath.Join(root, flow, "schema.yaml"), "outputs: [work.ready]\n")
+			writeFixtureFile(t, filepath.Join(root, flow, "events.yaml"), "work.ready:\n  _key: "+key+"\n  request_id: text\n  batch_id: text\n")
+		}
+		repo := repoRootForContractsTest(t)
+		bundle, err := LoadWorkflowContractBundleWithOverrides(repo, root, DefaultPlatformSpecFile(repo))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(bundle.Semantics.CompositionConnects) != 2 {
+			t.Fatal("equal sender acceptance must not collapse routing edges")
+		}
+		for flow, want := range map[string]string{"producer-a": "request_id", "producer-b": "batch_id"} {
+			pin, _ := bundle.FlowOutputEventPin(flow, "work.ready")
+			schema, _ := pin.EventSchema()
+			key, _ := schema.BusinessKey()
+			if key.Field != want || schema.FlowPath() != flow {
+				t.Fatalf("sender %s lost exact schema/key: %+v", flow, key)
+			}
+		}
+	})
 	t.Run("unbound producers retain distinct ownership", func(t *testing.T) {
 		root := t.TempDir()
 		for _, flow := range []string{".", "producer-a", "producer-b", "consumer"} {
@@ -583,6 +611,9 @@ func TestConnectedEventSchemaOwnershipRejectsDistinctProducersIndependentOfConne
 			if len(errs) != 1 || !strings.Contains(errs[0].Error(), "multiple connected producer schema owners") || !strings.Contains(errs[0].Error(), "producer-a") || !strings.Contains(errs[0].Error(), "producer-b") {
 				t.Fatalf("ownership errors = %v, want deterministic distinct-producer rejection", errs)
 			}
+			if !strings.Contains(errs[0].Error(), "payload.value") {
+				t.Fatalf("differing payload field missing: %v", errs)
+			}
 			for _, endpoint := range []string{"producer-a", "producer-b"} {
 				if !strings.Contains(errs[0].Error(), endpoint+"/events.yaml:1") {
 					t.Fatalf("producer declaration coordinate missing: %v", errs)
@@ -610,9 +641,9 @@ func TestConnectedEventSchemaOwnershipPreservesPortfolioInputs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			row, ok, ambiguous := connectedEventSchemaOwnershipRow(bundle, "operating", "operating.report.requested")
-			if !ok || ambiguous || row.producerFlowID != "ingress" || row.receiverFlowID != "operating" {
-				t.Fatalf("portfolio input owner = %#v, found=%t ambiguous=%t", row, ok, ambiguous)
+			row, ok, conflict := connectedEventSchemaOwnershipRow(bundle, "operating", "operating.report.requested")
+			if !ok || conflict != nil || row.producerFlowID != "ingress" || row.receiverFlowID != "operating" {
+				t.Fatalf("portfolio input owner = %#v, found=%t conflict=%v", row, ok, conflict)
 			}
 			entry, _, ok := bundle.ResolveFlowEventCatalogEntry("operating", "operating.report.requested")
 			if !ok || entry.Payload.Properties["operating_id"].Type != tc.operatingIDType || entry.Payload.Properties[tc.instanceField].Type != "uuid" {
