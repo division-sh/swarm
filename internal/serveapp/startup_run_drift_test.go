@@ -34,8 +34,7 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 	captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { selected = p.deps.EventStore })
 	first, rt := start()
 	oldBundle := rt.BundleHash
-	sibling := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{"event_name": "work.requested", "bundle_hash": oldBundle, "payload": map[string]any{"seed": true}, "idempotency_key": "drift-sibling"})
-	siblingID := sibling.RunID
+	siblingID := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{"event_name": "work.requested", "bundle_hash": oldBundle, "payload": map[string]any{"seed": true}, "idempotency_key": "drift-sibling"}).RunID
 	requireServedEventPublishEntityState(t, rt.DB, backend, siblingID, "", "review")
 	waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, siblingID)
 	if landing := pauseServedLandingForCreation(t, rt.Endpoint, oldBundle, "."); landing != siblingID {
