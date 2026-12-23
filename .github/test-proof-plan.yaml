@@ -777,6 +777,23 @@ units:
       TestDeclaredClockFiniteAndPublicReadbackBothStores: [sqlite, postgres]
       TestDeclaredClockNestedBinaryDeliveryBothStores: [sqlite, postgres]
       TestDurableDataOperationAggregatePublicRestartBothStores: [sqlite, postgres]
+      TestHandedOffForkStandingRestartBothStores:
+        - sqlite/live
+        - sqlite/live_waiting_kill
+        - sqlite/paused_empty
+        - sqlite/paused_waiting
+        - sqlite/paused_beside_live
+        - sqlite/paused_open_call_kill
+        - sqlite/nonstanding_live
+        - sqlite/nonstanding_paused
+        - postgres/live
+        - postgres/live_waiting_kill
+        - postgres/paused_empty
+        - postgres/paused_waiting
+        - postgres/paused_beside_live
+        - postgres/paused_open_call_kill
+        - postgres/nonstanding_live
+        - postgres/nonstanding_paused
       TestPayloadlessEventPublicPersistenceJourneyBothStores: [sqlite, postgres]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
