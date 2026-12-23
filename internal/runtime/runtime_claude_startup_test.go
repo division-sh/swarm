@@ -610,6 +610,8 @@ func TestValidateClaudeMCPToolsForManagedAgents_StartupPromptMatchesCanonicalNor
 		ExecutionMode: "live",
 		ID:            "campaign-coordinator",
 		Role:          "campaign_coordinator",
+		Model:         llmselection.ModelAliasRegular,
+		ResolvedModel: "sonnet",
 		Config:        json.RawMessage(`{}`),
 	})
 	if err := registerRuntimeTestAgent(manager, agentCfg); err != nil {
