@@ -738,6 +738,9 @@ func insertCompletionSpendSQLite(ctx context.Context, tx *sql.Tx, attempt runtim
 }
 
 func completionSpendValuesPostgres(ctx context.Context, tx *sql.Tx, attempt runtimeeffects.Attempt, settlement runtimeeffects.CompletionSettlement) (float64, string, string, bool, error) {
+	if settlement.Usage.Exactness == runtimeeffects.CompletionUsageUnavailable && settlement.Usage.ProviderReportedCostUSD != nil {
+		return *settlement.Usage.ProviderReportedCostUSD, "estimated", "reported_cost_without_counts", true, nil
+	}
 	if settlement.Settlement.State == runtimeeffects.StateTerminalFailure && settlement.Usage.Exactness == runtimeeffects.CompletionUsageUnavailable {
 		return 0, "", "", false, nil
 	}
@@ -752,6 +755,9 @@ func completionSpendValuesPostgres(ctx context.Context, tx *sql.Tx, attempt runt
 }
 
 func completionSpendValuesSQLite(ctx context.Context, tx *sql.Tx, attempt runtimeeffects.Attempt, settlement runtimeeffects.CompletionSettlement) (float64, string, string, bool, error) {
+	if settlement.Usage.Exactness == runtimeeffects.CompletionUsageUnavailable && settlement.Usage.ProviderReportedCostUSD != nil {
+		return *settlement.Usage.ProviderReportedCostUSD, "estimated", "reported_cost_without_counts", true, nil
+	}
 	if settlement.Settlement.State == runtimeeffects.StateTerminalFailure && settlement.Usage.Exactness == runtimeeffects.CompletionUsageUnavailable {
 		return 0, "", "", false, nil
 	}
@@ -790,6 +796,10 @@ func insertCompletionSpendRow(ctx context.Context, tx *sql.Tx, postgres bool, at
 		return fmt.Errorf("completion spend concrete agent run does not match target run")
 	}
 	evidence := settlement.Usage.Evidence.Clone()
+	var amount any = cost
+	if settlement.Usage.Exactness != runtimeeffects.CompletionUsageUnavailable && settlement.Usage.CostProvenance() == runtimeeffects.CompletionCostUnavailable {
+		amount = nil
+	}
 	if basis == "accounting_unavailable_exhaustion" {
 		evidence.CostProvenance = runtimeeffects.CompletionCostReservation
 	}
@@ -798,7 +808,7 @@ func insertCompletionSpendRow(ctx context.Context, tx *sql.Tx, postgres bool, at
 		return err
 	}
 	query := `INSERT INTO spend_ledger (ledger_id,external_effect_attempt_id,execution_mode,run_id,entity_id,flow_instance,agent_id,agent_name_owner,agent_name_source,agent_route_presence,agent_flow_scope_key,agent_flow_instance_id,model,model_alias,backend_profile,provider,transport,resolved_model,input_tokens,output_tokens,cost_usd,invocation_type,usage_accounting,accounting_basis,created_at,completion_evidence) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-	args := []any{uuid.NewString(), attempt.AttemptID, attempt.Authority.ExecutionMode, runID, sqliteNullString(s.EntityID), s.FlowInstance, s.AgentID, sqliteNullString(identityFields.NameOwner), sqliteNullString(identityFields.NameSource), sqliteNullString(identityFields.RoutePresence), sqliteNullString(identityFields.FlowScopeKey), sqliteNullString(identityFields.FlowInstanceID), s.Model, defaultCompletionIdentity(s.ModelAlias), s.BackendProfile, s.Provider, s.Transport, s.ResolvedModel, input, output, cost, s.InvocationType, accounting, sqliteNullString(basis), settlement.Now.UTC()}
+	args := []any{uuid.NewString(), attempt.AttemptID, attempt.Authority.ExecutionMode, runID, sqliteNullString(s.EntityID), s.FlowInstance, s.AgentID, sqliteNullString(identityFields.NameOwner), sqliteNullString(identityFields.NameSource), sqliteNullString(identityFields.RoutePresence), sqliteNullString(identityFields.FlowScopeKey), sqliteNullString(identityFields.FlowInstanceID), s.Model, defaultCompletionIdentity(s.ModelAlias), s.BackendProfile, s.Provider, s.Transport, s.ResolvedModel, input, output, amount, s.InvocationType, accounting, sqliteNullString(basis), settlement.Now.UTC()}
 	args = append(args, string(evidenceJSON))
 	if postgres {
 		query = `INSERT INTO spend_ledger (ledger_id,external_effect_attempt_id,execution_mode,run_id,entity_id,flow_instance,agent_id,agent_name_owner,agent_name_source,agent_route_presence,agent_flow_scope_key,agent_flow_instance_id,model,model_alias,backend_profile,provider,transport,resolved_model,input_tokens,output_tokens,cost_usd,invocation_type,usage_accounting,accounting_basis,created_at,completion_evidence) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,NULLIF($5,'')::uuid,$6,$7,NULLIF($8,''),NULLIF($9,''),NULLIF($10,''),NULLIF($11,''),NULLIF($12,''),$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,NULLIF($24,''),$25,$26::jsonb)`
