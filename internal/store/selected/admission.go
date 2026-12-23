@@ -57,6 +57,7 @@ type admissionInspectionPort interface {
 	PipelineObligations() pipelineobligation.Store
 	ObserveOrdinaryRunSource(context.Context, correlation.SourceArtifactFact, string) (bool, error)
 	channelonboarding.RetainedActivationReader
+	DeploymentChannelOperations() channelonboarding.OperationStore
 	channelonboarding.PendingTeardownReader
 }
 
@@ -234,6 +235,15 @@ func (s *AdmissionSnapshot) ListCurrentConnectedChannelActivations(ctx context.C
 	}
 	defer done()
 	return s.store.ListCurrentConnectedChannelActivations(ctx)
+}
+
+func (s *AdmissionSnapshot) ListDeploymentChannelOnboardingOperations(ctx context.Context) ([]channelonboarding.Operation, error) {
+	ctx, done, err := s.readContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return s.store.DeploymentChannelOperations().ListChannelOnboardingOperations(ctx)
 }
 
 func (s *AdmissionSnapshot) ListChannelTeardowns(ctx context.Context) ([]channelonboarding.TeardownOperation, error) {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/division-sh/swarm/internal/cli/argcount"
+	"github.com/division-sh/swarm/internal/runtime"
 	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
 	runtimellm "github.com/division-sh/swarm/internal/runtime/llm"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
@@ -51,8 +52,9 @@ type secretsListResult struct {
 }
 
 type secretsCheckResult struct {
-	OK      bool           `json:"ok"`
-	Missing []secretRecord `json:"missing"`
+	OK         bool                               `json:"ok"`
+	Missing    []secretRecord                     `json:"missing"`
+	NotChecked []runtime.UncheckedStandingAccount `json:"not_checked,omitempty"`
 }
 
 func newSecretsCommand(ctx context.Context, root InvocationRoot) *cobra.Command {
@@ -172,7 +174,7 @@ func newSecretsCheckCommand(ctx context.Context, repo string) *cobra.Command {
 				return returnSecretsRuntimeError(cmd.ErrOrStderr(), fmt.Errorf("configure credential store: %w", err))
 			}
 			configPath, _ := rootConfigFlag(cmd)
-			providerRequirements, err := loadSecretsProviderRequirements(RuntimeConfigLoadOptions{RepoRoot: repo, ExplicitPath: configPath})
+			providerRequirements, unchecked, err := loadSecretsCheckRequirements(ctx, repo, configPath)
 			if err != nil {
 				return returnSecretsRuntimeError(cmd.ErrOrStderr(), err)
 			}
@@ -186,16 +188,13 @@ func newSecretsCheckCommand(ctx context.Context, repo string) *cobra.Command {
 			}
 			missing := missingSecretDescriptors(descriptors)
 			records := secretRecordsFromDescriptors(missing)
-			result := secretsCheckResult{OK: len(records) == 0, Missing: records}
+			result := secretsCheckResult{OK: len(records) == 0, Missing: records, NotChecked: unchecked}
 			if opts.asJSON {
 				if err := encodeSecretsJSON(cmd.OutOrStdout(), result); err != nil {
 					return err
 				}
-			} else if result.OK {
-				fmt.Fprintln(cmd.OutOrStdout(), "all configured secret requirements present")
 			} else {
-				fmt.Fprintln(cmd.OutOrStdout(), "missing required secrets:")
-				writeSecretsTable(cmd.OutOrStdout(), records)
+				writeSecretsCheck(cmd.OutOrStdout(), result)
 			}
 			if !result.OK {
 				return commandExitError{code: CLIExitRuntime}
@@ -205,6 +204,23 @@ func newSecretsCheckCommand(ctx context.Context, repo string) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&opts.asJSON, "json", false, "Render successful output as one JSON document")
 	return cmd
+}
+
+func writeSecretsCheck(out io.Writer, result secretsCheckResult) {
+	if !result.OK {
+		fmt.Fprintln(out, "missing required secrets:")
+		writeSecretsTable(out, result.Missing)
+	}
+	for _, account := range result.NotChecked {
+		fmt.Fprintf(out, "not checked: %s account at %s; its credentials belong to the connection, and swarm serve checks them at start\n", account.Provider, account.Folder)
+	}
+	if result.OK {
+		if len(result.NotChecked) == 0 {
+			fmt.Fprintln(out, "all configured secret requirements present")
+		} else {
+			fmt.Fprintln(out, "all checked secrets are present")
+		}
+	}
 }
 
 func newSecretsRemoveCommand(ctx context.Context, repo string) *cobra.Command {
@@ -297,11 +313,15 @@ func trimSecretInputTerminator(value string) string {
 }
 
 func loadSecretsProviderRequirements(opts RuntimeConfigLoadOptions) (map[string][]runtimecredentials.Requirement, error) {
-	requirements := map[string][]runtimecredentials.Requirement{}
 	configResult, err := LoadRuntimeConfigWithOptions(opts)
 	if err != nil {
 		return nil, fmt.Errorf("load runtime config for provider secret requirements: %w", err)
 	}
+	return secretsProviderRequirements(configResult)
+}
+
+func secretsProviderRequirements(configResult RuntimeConfigLoadResult) (map[string][]runtimecredentials.Requirement, error) {
+	requirements := map[string][]runtimecredentials.Requirement{}
 	profile, err := configResult.Config.LLMBackendProfile()
 	if err != nil {
 		return nil, fmt.Errorf("resolve provider secret requirement: %w", err)

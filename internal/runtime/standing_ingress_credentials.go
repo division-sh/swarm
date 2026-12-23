@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/operatorchannel"
 	"github.com/division-sh/swarm/internal/packs"
 	"github.com/division-sh/swarm/internal/providertriggers"
+	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
@@ -225,13 +226,13 @@ func validateEnabledStandingAliases(admission *standingCredentialAdmission) erro
 	return nil
 }
 
-func (rt *Runtime) standingBindingCredentialRoles(selector string, binding StandingIngressBinding) (map[string]string, string, error) {
+func standingBindingCredentialRoles(bindings []packs.OutboundBindingPlan, selector string, binding StandingIngressBinding) (map[string]string, string, error) {
 	keys := map[string]string{}
 	if binding.AdmissionPlan.RequiresSecret() {
 		keys["signing"] = binding.SigningSecret
 	}
 	signingRole := "signing"
-	for _, outbound := range rt.Options.DeclaredChannelPublication.Bindings() {
+	for _, outbound := range bindings {
 		if outbound.RegistrationTarget() != selector {
 			continue
 		}
@@ -253,12 +254,94 @@ func (rt *Runtime) standingBindingCredentialRoles(selector string, binding Stand
 	return keys, signingRole, nil
 }
 
+func selectStandingCredentialRoles(bindings []packs.OutboundBindingPlan, selector string, binding StandingIngressBinding, learned map[string]standingLearnedCredentials) (map[string]string, string, error) {
+	keys, signingRole, err := standingBindingCredentialRoles(bindings, selector, binding)
+	if err != nil {
+		return nil, "", err
+	}
+	if current, present := learned[selector]; present {
+		keys = make(map[string]string, len(current.admissions))
+		for _, credential := range current.admissions {
+			keys[credential.Role] = credential.StoreKey
+		}
+		signingRole = current.signingRole
+	}
+	return keys, signingRole, nil
+}
+
+type UncheckedStandingAccount struct {
+	Provider string `json:"provider"`
+	Folder   string `json:"folder"`
+}
+
+// ReadStandingCredentialRequirements reads the selected project's keys, not
+// credential values or permission to activate a binding. When registration can
+// supply learned keys, retained must come from the selected store snapshot
+// unless that store is known absent or fresh.
+func ReadStandingCredentialRequirements(ctx context.Context, source semanticview.Source, plans []packs.SatisfactionPlan, bindings []packs.OutboundBindingPlan, retained channelonboarding.RetainedActivationReader, registered []channelonboarding.Operation) (map[string][]runtimecredentials.Requirement, []UncheckedStandingAccount, error) {
+	declarations, err := ResolveStandingTargetDeclarations(source, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	bundle, _ := semanticview.Bundle(source)
+	hash, err := runtimecontracts.BundleHash(bundle)
+	if err != nil {
+		return nil, nil, err
+	}
+	learned, err := readStandingCredentialAdmissions(ctx, retained, plans, source, hash)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := map[string][]runtimecredentials.Requirement{}
+	var unchecked []UncheckedStandingAccount
+	for _, declaration := range declarations {
+		for _, binding := range declaration.Ingress {
+			selector := standingIngressSelector(declaration.FlowPath, binding.Provider)
+			if hasDeploymentRegistration(plans, registered, declaration.FlowPath, binding.Provider) {
+				unchecked = append(unchecked, UncheckedStandingAccount{Provider: binding.Provider, Folder: declaration.FlowPath})
+				continue
+			}
+			if binding.AdmissionPlan.Transport() == packs.ChannelTransportSession {
+				continue
+			}
+			keys, _, err := selectStandingCredentialRoles(bindings, selector, binding, learned)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, key := range keys {
+				out[key] = append(out[key], runtimecredentials.Requirement{Kind: "channel", Name: selector})
+			}
+		}
+	}
+	sort.Slice(unchecked, func(i, j int) bool {
+		if unchecked[i].Folder == unchecked[j].Folder {
+			return unchecked[i].Provider < unchecked[j].Provider
+		}
+		return unchecked[i].Folder < unchecked[j].Folder
+	})
+	return out, unchecked, nil
+}
+
+func hasDeploymentRegistration(plans []packs.SatisfactionPlan, operations []channelonboarding.Operation, flow, provider string) bool {
+	for _, op := range operations {
+		if !op.DeploymentRegistration || op.Provider != provider {
+			continue
+		}
+		for _, plan := range plans {
+			if profile, ok := plan.OnboardingProfile(); ok && profile.Provider() == provider && plan.MatchesCapturedHolder(flow) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (rt *Runtime) observeStandingBindingCredentials(ctx context.Context, projection *runtimecredentials.SecretBindingProjection, declaration StandingTargetDeclaration, binding StandingIngressBinding, learned map[string]standingLearnedCredentials) (standingBindingCredentials, error) {
 	if binding.AdmissionPlan.Transport() == packs.ChannelTransportSession {
 		return rt.observeStandingSessionBinding(ctx, declaration, binding)
 	}
 	selector := standingIngressSelector(declaration.FlowPath, binding.Provider)
-	keys, signingRole, err := rt.standingBindingCredentialRoles(selector, binding)
+	keys, signingRole, err := selectStandingCredentialRoles(rt.Options.DeclaredChannelPublication.Bindings(), selector, binding, learned)
 	if err != nil {
 		return standingBindingCredentials{}, err
 	}
@@ -266,12 +349,9 @@ func (rt *Runtime) observeStandingBindingCredentials(ctx context.Context, projec
 	result := standingBindingCredentials{alias: declaration.Alias, plan: binding.AdmissionPlan, enabled: true, signingKey: binding.SigningSecret}
 	if current, present := learned[selector]; present {
 		result.admissions = append([]channelonboarding.CredentialAdmission(nil), current.admissions...)
-		keys = map[string]string{}
 		for _, credential := range current.admissions {
-			keys[credential.Role] = credential.StoreKey
 			sealed[credential.Role] = credential
 		}
-		signingRole = current.signingRole
 		result.operationID, result.recoveryCommand = current.operationID, current.recoveryCommand
 		if current.awaitingAdmission {
 			result.enabled, result.blockReason = false, runtimerunlifecycle.StandingBindingRecoveryRequired
@@ -325,8 +405,11 @@ type standingLearnedCredentials struct {
 }
 
 func (rt *Runtime) currentStandingCredentialAdmissions(ctx context.Context) (map[string]standingLearnedCredentials, error) {
+	return readStandingCredentialAdmissions(ctx, rt.Options.ChannelOnboardingStore, rt.Options.ChannelPlans, rt.Options.WorkflowModule.SemanticSource(), rt.Options.SourceArtifactFact.BundleHash())
+}
+
+func readStandingCredentialAdmissions(ctx context.Context, store channelonboarding.RetainedActivationReader, plans []packs.SatisfactionPlan, source semanticview.Source, bundleHash string) (map[string]standingLearnedCredentials, error) {
 	out := map[string]standingLearnedCredentials{}
-	store := rt.Options.ChannelOnboardingStore
 	if store == nil {
 		return out, nil
 	}
@@ -348,12 +431,12 @@ func (rt *Runtime) currentStandingCredentialAdmissions(ctx context.Context) (map
 		}
 		operationsByID[operation.OperationID] = operation
 	}
-	bundle, ok := semanticview.Bundle(rt.Options.WorkflowModule.SemanticSource())
+	bundle, ok := semanticview.Bundle(source)
 	if !ok || bundle == nil || bundle.PackInventory == nil {
 		return nil, fmt.Errorf("learned standing credentials require the exact admitted source inventory")
 	}
-	for _, plan := range rt.Options.ChannelPlans {
-		scope, present, err := rt.standingCredentialPlanScope(plan, bundle.PackInventory.Digest())
+	for _, plan := range plans {
+		scope, present, err := admitStandingCredentialPlanScope(plan, bundleHash, bundle.PackInventory.Digest())
 		if err != nil {
 			return nil, err
 		}
@@ -379,6 +462,10 @@ type standingCredentialPlanScope struct {
 }
 
 func (rt *Runtime) standingCredentialPlanScope(plan packs.SatisfactionPlan, inventory string) (standingCredentialPlanScope, bool, error) {
+	return admitStandingCredentialPlanScope(plan, rt.Options.SourceArtifactFact.BundleHash(), inventory)
+}
+
+func admitStandingCredentialPlanScope(plan packs.SatisfactionPlan, bundleHash, inventory string) (standingCredentialPlanScope, bool, error) {
 	profile, present := plan.OnboardingProfile()
 	if !present || channelonboarding.ActivationPosture(profile.ActivationPosture()) != channelonboarding.ActivationWebhookRegistration {
 		return standingCredentialPlanScope{}, false, nil
@@ -396,7 +483,7 @@ func (rt *Runtime) standingCredentialPlanScope(plan packs.SatisfactionPlan, inve
 		return standingCredentialPlanScope{}, false, fmt.Errorf("webhook channel plan has no compiled registration credential owner")
 	}
 	return standingCredentialPlanScope{provider: profile.Provider(), identity: identity,
-		coordinate: channelonboarding.ChannelRuntimeContextCoordinate{BundleHash: rt.Options.SourceArtifactFact.BundleHash(), PackInventoryGeneration: inventory, PlanGeneration: generation},
+		coordinate: channelonboarding.ChannelRuntimeContextCoordinate{BundleHash: bundleHash, PackInventoryGeneration: inventory, PlanGeneration: generation},
 		required:   append(registration.ProviderCredentials(), registration.SigningCredential()), signingRole: registration.SigningCredential()}, true, nil
 }
 

@@ -270,6 +270,31 @@ func TestStandingLearnedAuthorityCredentialMatrix(t *testing.T) {
 					operation = pending
 				}
 				store.operations = append(store.operations, operation)
+				switch state {
+				case "current", "completed_activation_pending_reconnect", "preparing_after_reset", "competing_pending_owners", "owner_read_error":
+					requirements, unchecked, err := ReadStandingCredentialRequirements(ctx, source, []packs.SatisfactionPlan{plan}, nil, store, nil)
+					if len(unchecked) != 0 {
+						t.Fatalf("ordinary learned operations were classified as deployment registrations: %v", unchecked)
+					}
+					switch state {
+					case "owner_read_error":
+						if !errors.Is(err, observationErr) {
+							t.Fatalf("credential check obscured retained read error: %v", err)
+						}
+					case "competing_pending_owners":
+						if err == nil {
+							t.Fatal("credential check chose between competing learned owners")
+						}
+					case "preparing_after_reset":
+						if err != nil || len(requirements) != 0 {
+							t.Fatalf("credential check guessed declaration keys during recovery: %v %v", requirements, err)
+						}
+					default:
+						if err != nil || len(requirements) != 2 || len(requirements[selected.StoreKey]) != 1 || len(requirements[sibling.StoreKey]) != 1 {
+							t.Fatalf("credential check lost the retained role keys: %v %v", requirements, err)
+						}
+					}
+				}
 				rt := &Runtime{Options: RuntimeOptions{WorkflowModule: semanticOnlyWorkflowRuntime{source: source},
 					ProviderTriggerCatalog: catalog, ChannelPlans: []packs.SatisfactionPlan{plan}, ProviderCredentials: credentials,
 					ChannelOnboardingStore: store, SourceArtifactFact: fact}}
