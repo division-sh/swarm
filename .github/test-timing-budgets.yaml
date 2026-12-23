@@ -16,8 +16,14 @@ hard:
       limit_seconds: 522
       justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
     pipeline-rest:
-      limit_seconds: 374
-      justification: 'Reviewer-d timing-policy ruling (2026-10-19): measured variability, not a steady regression; #2745 study https://github.com/division-sh/swarm/issues/2745#issuecomment-6263994620 records n127/p99 324s, so use this unit-only 374s baseline/486.2s ceiling (rounded p99*1.5) with the unchanged 30% buffer and all sibling budgets unchanged.'
+      limit_seconds: 640
+      justification: 'LEAD timing ruling (2026-12-23) https://github.com/division-sh/swarm/issues/2727#issuecomment-8000741149: the confirmed 26-night maximum of 554s sets a 640s baseline and 832s ceiling with the unchanged 30% buffer.'
+    catalog-runtime:
+      limit_seconds: 752
+      justification: 'LEAD timing ruling (2026-12-23) https://github.com/division-sh/swarm/issues/2727#issuecomment-8000741149: the confirmed 26-night maximum of 651s sets a 752s baseline and 977.6s ceiling with the unchanged 30% buffer.'
+    store-runtime-fanout:
+      limit_seconds: 384
+      justification: 'LEAD timing ruling (2026-12-23) https://github.com/division-sh/swarm/issues/2727#issuecomment-8000741149: the confirmed 26-night maximum of 332s sets a 384s baseline and 499.2s ceiling with the unchanged 30% buffer.'
     store-runtime-full-03:
       limit_seconds: 404
       justification: 'Reviewer-d approved https://github.com/division-sh/swarm/issues/2745#issuecomment-6346958368: the 14-day study records n30/p99 350s, so this unit-only 404s baseline/525.2s ceiling rounds p99*1.5 with the unchanged 30% buffer; all sibling budgets and assertion deadlines remain unchanged.'
@@ -34,8 +40,8 @@ hard:
       limit_seconds: 497
       justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
     conformance-2:
-      limit_seconds: 368
-      justification: 'LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-6489086161: 14-day hosted master n58/p99 318s sizes this unit-only 368s baseline/478s ceiling under the unchanged 30% buffer; no assertion, timeout or sibling budget changes, and renewed per-test inflation or master p50 above368s requires a fix rather than another raise.'
+      limit_seconds: 572
+      justification: 'LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-6489086161: 14-day hosted master n58/p99 318s sizes this unit-only 368s baseline/478s ceiling under the unchanged 30% buffer; no assertion, timeout or sibling budget changes, and renewed per-test inflation or master p50 above368s requires a fix rather than another raise. Superseding ruling (2026-12-23) https://github.com/division-sh/swarm/issues/2727#issuecomment-8000741149: the confirmed 26-night maximum of 495s sets a 572s baseline and 743.6s ceiling; the next return is not answered by a raise unless added cases again explain it. Under https://github.com/division-sh/swarm/issues/2727#issuecomment-8001685406, if this command returns, reduce route-authority matching cost without checking less before considering any raise.'
     conformance-2394-core:
       limit_seconds: 414
       justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'

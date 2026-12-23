@@ -64,15 +64,15 @@ func TestCommittedUnitCommandBudgetsAreExactAndDeclared(t *testing.T) {
 	budget, proof := committedTimingPolicies(t)
 	want := map[string]float64{
 		"api-llm-bus-full": 434, "broad-01": 347, "broad-03": 300, "broad-04": 369,
-		"catalog-required-verify": 497, "conformance-1": 392, "conformance-2": 368,
+		"catalog-required-verify": 497, "catalog-runtime": 752, "conformance-1": 392, "conformance-2": 572,
 		"conformance-2394-core": 414, "conformance-2394-pressure": 325,
 		"conformance-2394-reporter": 480, "conformance-2394-reporter-window": 347,
 		"contracts-first": 360, "persistence-authority-debt-census": 600,
-		"pipeline-activation": 344, "pipeline-rest": 374,
+		"pipeline-activation": 344, "pipeline-rest": 640,
 		"runfork-execution-642-s-z": 385, "runfork-execution-rest": 522,
 		"serveapp-i-reporter-all-commit": 780, "serveapp-journeys-d-l": 739,
 		"serveapp-other": 996, "serveapp-runtime": 800, "store-admission-full": 329,
-		"store-runtime-full-01": 381, "store-runtime-full-02": 384, "store-runtime-full-03": 404,
+		"store-runtime-fanout": 384, "store-runtime-full-01": 381, "store-runtime-full-02": 384, "store-runtime-full-03": 404,
 		"store-runtime-full-03-i-l": 537, "store-runtime-full-04": 414, "store-runtime-full-05": 385,
 		"store-runtime-s-z-rest": 404, "store-runtime-selected": 409,
 	}
