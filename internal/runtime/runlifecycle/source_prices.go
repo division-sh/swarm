@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/sourceartifact"
@@ -16,6 +17,7 @@ type MissingModelPrice struct {
 	Provider string
 	Model    string
 	Cap      string
+	Flow     string
 }
 
 // SourcePriceFact belongs to one source/config occurrence. A present entry with
@@ -51,13 +53,22 @@ func (f *SourcePriceFact) Check(root sourceartifact.RootAdmissionReference, flow
 		return nil
 	}
 	gap := gaps[0]
+	var caps []string
+	for _, row := range gaps {
+		if row.Provider == gap.Provider && row.Model == gap.Model && row.Flow == gap.Flow && !slices.Contains(caps, row.Cap) {
+			caps = append(caps, row.Cap)
+		}
+	}
+	slices.Sort(caps)
 	setting := fmt.Sprintf("budget.model_prices.%s.%s", gap.Provider, gap.Model)
 	refusal := runtimefailures.New(runtimefailures.ClassSchemaInvalid, "run_model_price_missing", "run-lifecycle", "create_run", map[string]any{
-		"model":   gap.Model,
-		"cap":     gap.Cap,
-		"setting": setting,
+		"provider": gap.Provider,
+		"model":    gap.Model,
+		"flow":     gap.Flow,
+		"caps":     caps,
+		"setting":  setting,
 	})
-	return fmt.Errorf("model %s has no price under %s; set %s: %w", gap.Model, gap.Cap, setting, refusal)
+	return fmt.Errorf("flow %s model %s/%s has no price under %s; set %s: %w", gap.Flow, gap.Provider, gap.Model, strings.Join(caps, ", "), setting, refusal)
 }
 
 // RunPriceDecision is process-local carriage for a single would-create run.
