@@ -459,25 +459,11 @@ func compileReceiverEventBindings(bundle *WorkflowContractBundle, pins Connectio
 				continue
 			}
 			schema = commonConnectionReceiverSchema(flowID, pin.EventType(), schema, inputs)
-			for _, name := range uniqueNormalizedEventSchemaKeys(pin.EventType(), pin.QualifiedEventName()) {
-				bindings.scope.bindings[name] = schema
-				bindings.localNames[name] = pin.EventType()
-			}
+			bindings.bindEvent(pin.EventType(), pin.QualifiedEventName(), schema)
 		}
 		for _, row := range eventSchemaOwnershipRowsForReceiver(bundle, flowID) {
-			if schema, owned := authoredReceiverEventSchema(bundle, row); owned {
-				for _, name := range uniqueNormalizedEventSchemaKeys(row.receiverEvent, row.receiverQualifiedName) {
-					bindings.scope.bindings[name] = schema
-					bindings.localNames[name] = row.receiverEvent
-				}
-				continue
-			}
-			if output := inherited[connectedOutput{row.producerFlowID, row.producerEvent}]; output.err == nil && output.schema.value != nil {
-				schema := commonConnectionReceiverSchema(flowID, row.receiverEvent, output.schema, inputs)
-				for _, name := range uniqueNormalizedEventSchemaKeys(row.receiverEvent, row.receiverQualifiedName) {
-					bindings.scope.bindings[name] = schema
-					bindings.localNames[name] = row.receiverEvent
-				}
+			if schema, bound := authoredOrInheritedReceiverSchema(bundle, flowID, row, inputs, inherited); bound {
+				bindings.bindEvent(row.receiverEvent, row.receiverQualifiedName, schema)
 				continue
 			}
 			if row.receiverEndpoint != "." {
@@ -492,14 +478,29 @@ func compileReceiverEventBindings(bundle *WorkflowContractBundle, pins Connectio
 			if err != nil || !ok {
 				continue
 			}
-			for _, name := range uniqueNormalizedEventSchemaKeys(row.receiverEvent, row.receiverQualifiedName) {
-				bindings.scope.bindings[name] = schema
-				bindings.localNames[name] = row.receiverEvent
-			}
+			bindings.bindEvent(row.receiverEvent, row.receiverQualifiedName, schema)
 		}
 		out[flowID] = bindings
 	}
 	return out
+}
+
+func (b compiledReceiverEvents) bindEvent(local, qualified string, schema CompiledEventSchema) {
+	for _, name := range uniqueNormalizedEventSchemaKeys(local, qualified) {
+		b.scope.bindings[name] = schema
+		b.localNames[name] = local
+	}
+}
+
+func authoredOrInheritedReceiverSchema(bundle *WorkflowContractBundle, flowID string, row eventSchemaOwnershipRow, inputs map[FlowConnect]CompiledConnectionInput, inherited map[connectedOutput]inheritedOutputSchema) (CompiledEventSchema, bool) {
+	if schema, owned := authoredReceiverEventSchema(bundle, row); owned {
+		return schema, true
+	}
+	output := inherited[connectedOutput{row.producerFlowID, row.producerEvent}]
+	if output.err != nil || output.schema.value == nil {
+		return CompiledEventSchema{}, false
+	}
+	return commonConnectionReceiverSchema(flowID, row.receiverEvent, output.schema, inputs), true
 }
 
 func commonConnectionReceiverSchema(flowID, event string, producer CompiledEventSchema, inputs map[FlowConnect]CompiledConnectionInput) CompiledEventSchema {
