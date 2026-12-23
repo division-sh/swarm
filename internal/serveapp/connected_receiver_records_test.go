@@ -1,0 +1,93 @@
+package serveapp
+
+import (
+	"bytes"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
+	"github.com/division-sh/swarm/internal/servedparity"
+)
+
+func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
+	for _, backend := range servedparity.RequiredBackends {
+		t.Run(string(backend), func(t *testing.T) {
+			isolateCLIAPIConfigEnv(t)
+			root := t.TempDir()
+			const manifest = "version: 1.0.0\nplatform_version: '*'\n"
+			for file, body := range map[string]string{
+				"manifest.yaml":          manifest,
+				"schema.yaml":            "inputs: [order.placed]\noutputs: [order.placed]\nconnect:\n  - {event: order.placed, from: ., to: receiver}\n",
+				"events.yaml":            "order.placed:\n  order_id: text\n  detail: FullDetail\n  customer_id: text\n",
+				"types.yaml":             "FullDetail:\n  total: integer\n  internal_note: text\n",
+				"receiver/manifest.yaml": manifest,
+				"receiver/schema.yaml":   "stages:\n  collecting: {}\ninputs: [order.placed]\n",
+				"receiver/events.yaml":   "order.placed:\n  _embed: [Order]\n",
+				"receiver/types.yaml":    "Order:\n  order_id: text\n  detail: Detail\nDetail:\n  total: integer\n",
+				"receiver/state.yaml":    "items: [Order]\nrecord: Order?\npart: Detail?\nparts: map[text]Detail\nraw: json?\n",
+				"receiver/nodes.yaml": `collector:
+  order.placed:
+    accumulate: {target: items, key: order_id}
+    data_accumulation:
+      writes:
+        - {target_field: record, value: payload}
+        - {target_field: part, value: payload.detail}
+        - {op: set, target: state.parts, key: payload.order_id, value: payload.detail}
+        - {target_field: raw, value: payload.detail}
+`,
+			} {
+				writeWorkflowValidationFixtureFile(t, filepath.Join(root, file), body)
+			}
+			if backend == servedparity.BackendDefaultSQLite {
+				config := filepath.Join(t.TempDir(), "swarm.yaml")
+				writeWorkflowValidationFixtureFile(t, config, "llm: {backend: anthropic}\n")
+				for _, location := range []string{filepath.Join(root, "receiver"), root} {
+					var out, diagnostics bytes.Buffer
+					if code := executeCLIFrom(t.Context(), location, []string{"verify", ".", "--config", config, "--portable", "--json"}, &out, &diagnostics, nil); code != 0 {
+						t.Fatalf("portable verify of %s: exit=%d, %s / %s", filepath.Base(location), code, &out, &diagnostics)
+					}
+				}
+			}
+			rt := startServedLiveFlowProofRuntimeFromSource(t, backend, root)
+			var runID string
+			for i, extra := range []string{"original", "changed"} {
+				params := map[string]any{
+					"event_name": "order.placed", "bundle_hash": rt.BundleHash,
+					"idempotency_key": fmt.Sprintf("receiver-record-%d", i),
+					"payload": map[string]any{"order_id": "same-order", "customer_id": extra,
+						"detail": map[string]any{"total": 12, "internal_note": extra}},
+				}
+				if runID != "" {
+					params["run_id"] = runID
+				}
+				result := requireServedEventPublishRPCResult(t, rt.Endpoint, params)
+				if runID != "" && result.RunID != runID {
+					t.Fatal("duplicate did not reuse the run")
+				}
+				runID = result.RunID
+				waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, runID)
+				var stored operatorread.OperatorEventFull
+				requireServedJSONRPCResult(t, rt.Endpoint, "event.get", map[string]any{"event_id": result.EventID}, &stored)
+				detail, _ := stored.Payload["detail"].(map[string]any)
+				if stored.Payload["customer_id"] != extra || detail["internal_note"] != extra || len(stored.Deliveries) != 1 || stored.Deliveries[0].Status != "delivered" {
+					t.Fatalf("event %d lost payload or exact successful delivery: %+v", i, stored)
+				}
+			}
+			var entity operatorread.OperatorEntityFull
+			requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": runID, "entity_id": flowidentity.EntityID("receiver")}, &entity)
+			part := map[string]any{"total": float64(12)}
+			record := map[string]any{"order_id": "same-order", "detail": part}
+			for field, want := range map[string]any{
+				"items": []any{record}, "record": record, "part": part, "parts": map[string]any{"same-order": part},
+				"raw": map[string]any{"total": float64(12), "internal_note": "original"},
+			} {
+				if !reflect.DeepEqual(entity.Fields[field], want) {
+					t.Fatalf("stored %s = %#v, want %#v", field, entity.Fields[field], want)
+				}
+			}
+		})
+	}
+}

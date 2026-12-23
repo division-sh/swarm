@@ -1,0 +1,86 @@
+package engine
+
+import (
+	rc "github.com/division-sh/swarm/internal/runtime/contracts"
+	"github.com/division-sh/swarm/internal/runtime/entityruntime"
+	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/runtime/workflowexpr"
+)
+
+func (e *Executor) connectedReceiverType(frame *executionFrame) (rc.ResolvedCatalogType, bool) {
+	bundle, ok := semanticview.Bundle(e.deps.Source)
+	if !ok {
+		return rc.ResolvedCatalogType{}, false
+	}
+	eventType := frame.req.HandlerEventKey
+	if eventType == "" {
+		eventType = string(frame.req.Event.Type())
+	}
+	view, ok := bundle.ConnectedReceiverDeclaration(frame.req.Node.FlowPath(), eventType)
+	if !ok {
+		return rc.ResolvedCatalogType{}, false
+	}
+	return view.StructuralType()
+}
+
+func (e *Executor) appendConnectedEntityWrite(frame *executionFrame, write rc.WorkflowDataWrite, op entityruntime.Mutation) error {
+	if _, object := op.Value.(map[string]any); object {
+		if view, ok := e.connectedReceiverType(frame); ok {
+			if path, direct := workflowexpr.DirectPayloadSelection(write.SourceExpression()); direct {
+				for _, segment := range path.Segments {
+					field, found := view.Field(segment)
+					if !found {
+						return e.appendEntityMutation(frame, op)
+					}
+					view = field.Type
+				}
+				if target, ok := e.connectedWriteTargetType(frame, write, op); ok {
+					op.Value = projectReceiverRecord(op.Value, view, target)
+				}
+			}
+		}
+	}
+	return e.appendEntityMutation(frame, op)
+}
+
+func (e *Executor) connectedWriteTargetType(frame *executionFrame, write rc.WorkflowDataWrite, op entityruntime.Mutation) (rc.ResolvedCatalogType, bool) {
+	if write.IsContainedOperation() {
+		contract, found := entityruntime.ResolveForFlow(e.deps.Source, frame.req.ExecutionFlowID.String())
+		if !found {
+			return rc.ResolvedCatalogType{}, false
+		}
+		target, err := entityruntime.ResolveContainedOperationTarget(contract, op.Target, op.Operation, op.HasKey, op.HasIndex)
+		if err != nil {
+			return rc.ResolvedCatalogType{}, false
+		}
+		typeName := target.TargetType
+		if op.Operation == entityruntime.ContainedOperationAppend || op.Operation == entityruntime.ContainedOperationUpdate {
+			typeName = target.ListItemType
+		}
+		resolved, err := (rc.CatalogTypeReference{Type: typeName, Catalog: contract.Types}).Resolve()
+		return resolved, err == nil
+	}
+	path, entity, err := entityruntime.EntityWritePath(op.Target)
+	if err != nil || !entity || frame.entityType == nil {
+		return rc.ResolvedCatalogType{}, false
+	}
+	field, found := frame.entityType.FieldPath(path)
+	return field.Type, found
+}
+
+// Project a copy only at a record write. Keep unknown fields on the stored
+// event and at JSON destinations, and leave the normal type checks in place.
+func projectReceiverRecord(value any, view, target rc.ResolvedCatalogType) any {
+	record, ok := value.(map[string]any)
+	if !ok || view.Kind != rc.CatalogTypeObject || target.Kind != rc.CatalogTypeObject {
+		return value
+	}
+	projected := make(map[string]any, len(view.Fields))
+	for _, field := range view.Fields {
+		if member, present := record[field.Name]; present {
+			destination, _ := target.Field(field.Name)
+			projected[field.Name] = projectReceiverRecord(member, field.Type, destination.Type)
+		}
+	}
+	return projected
+}

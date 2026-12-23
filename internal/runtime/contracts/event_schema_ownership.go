@@ -170,22 +170,9 @@ func validateCompiledConnectEventSchemaOwnership(bundle *WorkflowContractBundle)
 			}
 			ownersByReceiver[receiverKey][producerKey] = row
 		}
-		if !row.receiverRestatement {
-			continue
+		if err := bundle.connectionInputs.SchemaConflict(row.connect); err != nil {
+			errs = append(errs, err)
 		}
-		producerLocation := eventDeclarationLocation(bundle, row.producerFlowID, row.producerEvent)
-		receiverLocation := eventDeclarationLocation(bundle, row.receiverFlowID, row.receiverEvent)
-		errs = append(errs, fmt.Errorf(
-			"%w: event %s consumer %s under schema owner %s restates producer-owned schema %s at %s with %s at %s; remove the consumer declaration so its compiled projection derives from the producer",
-			ErrInvalidField,
-			row.producerEvent,
-			packageEndpointLabel(row.receiverEndpoint),
-			row.ownerFlowPath,
-			row.producerName,
-			producerLocation,
-			row.receiverName,
-			receiverLocation,
-		))
 	}
 	receiverKeys := make([]string, 0, len(ownersByReceiver))
 	for receiverKey := range ownersByReceiver {
