@@ -110,6 +110,7 @@ func TestConnectedOutputBindingCompilesProducerSchemaIntoReceiverPin(t *testing.
 		writeFixtureFile(t, filepath.Join(root, "schema.yaml"), "inputs: [root_received]\nconnect:\n  - {event: work.ready, from: producer, to: consumer, rename: received}\n  - {event: work.ready, from: producer, to: ., rename: root_received}\n")
 		writeFixtureFile(t, filepath.Join(root, "producer/schema.yaml"), "outputs: [work.ready]\n")
 		writeFixtureFile(t, filepath.Join(root, "consumer/schema.yaml"), "inputs: [received]\n")
+		writeFixtureFile(t, filepath.Join(root, "consumer/events.yaml"), "received:\n  value: text\n")
 		bundle, err := LoadWorkflowContractBundleWithOverrides(repo, root, DefaultPlatformSpecFile(repo))
 		if err != nil {
 			t.Fatal(err)
@@ -147,6 +148,27 @@ func TestConnectedOutputBindingCompilesProducerSchemaIntoReceiverPin(t *testing.
 				t.Fatal("late binding mutated the original compiled pin")
 			}
 		}
+		late := *bundle
+		late.Semantics.flowInputEventPins = bound
+		late.Semantics.flowOutputEventPins = map[string][]CompiledFlowOutputPin{"producer": {output}}
+		if err := CompileConnectionInputs(&late, &late).ValidateBindings(); err != nil {
+			t.Fatalf("compatible provider evidence did not replace inheritance: %v", err)
+		}
+		incompatible, err := CompileImportedEventSchema("producer", "work.ready", EventCatalogEntry{Payload: EventPayloadSpec{
+			Type: "object", Required: []string{"value"}, Properties: map[string]EventFieldSpec{"value": {Type: "integer"}},
+		}}, CompiledEventSchemaSource{Layer: "provider_trigger_pack", File: "producer/provider/trigger.yaml"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		unbound, _ := bundle.FlowOutputEventPin("producer", "work.ready")
+		wrong, err := unbound.BindImportedEventSchema(incompatible)
+		if err != nil {
+			t.Fatal(err)
+		}
+		late.Semantics.flowOutputEventPins = map[string][]CompiledFlowOutputPin{"producer": {wrong}}
+		if err := CompileConnectionInputs(&late, &late).ValidateBindings(); err == nil || !strings.Contains(err.Error(), "payload.value") {
+			t.Fatalf("compiled incompatible provider was hidden by inherited evidence: %v", err)
+		}
 		foreign, err := CompileFlowOutputPin(FlowPinCompilationContext{FlowID: "consumer", FlowPath: "consumer", SourceFile: "consumer/schema.yaml", EventSchema: schema}, FlowOutputEventPin{Event: "work.ready"})
 		if err != nil {
 			t.Fatal(err)
@@ -182,6 +204,45 @@ func TestConnectedOutputBindingCompilesProducerSchemaIntoReceiverPin(t *testing.
 		return
 	}
 	t.Fatal("consumer work.ready input pin not found")
+}
+
+func TestConnectedEventSilentSenderRequiresOneReceiverDescription(t *testing.T) {
+	repo := repoRootForContractsTest(t)
+	for _, mode := range []string{"one", "equal", "unequal"} {
+		t.Run(mode, func(t *testing.T) {
+			root := canonicalrouting.CopyExample(t, canonicalrouting.ParentConnect)
+			if err := os.Remove(filepath.Join(root, "producer/events.yaml")); err != nil {
+				t.Fatal(err)
+			}
+			writeFixtureFile(t, filepath.Join(root, "consumer/events.yaml"), "work.ready:\n  work_id: text?\n")
+			if mode != "one" {
+				copyTree(t, filepath.Join(root, "consumer"), filepath.Join(root, "other"))
+				schema, err := os.ReadFile(filepath.Join(root, "schema.yaml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFixtureFile(t, filepath.Join(root, "schema.yaml"), string(schema)+"  - {event: work.ready, from: producer, to: other}\n")
+				if mode == "unequal" {
+					writeFixtureFile(t, filepath.Join(root, "other/events.yaml"), "work.ready:\n  work_id: uuid?\n")
+				}
+			}
+			bundle, err := LoadWorkflowContractBundleWithOverrides(repo, root, DefaultPlatformSpecFile(repo))
+			if mode == "unequal" {
+				if err == nil || !contractErrorContains(err, "describe the event at sender") ||
+					!contractErrorContains(err, "consumer/events.yaml") || !contractErrorContains(err, "other/events.yaml") {
+					t.Fatalf("conflicting descriptions not reported: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent, found, err := bundle.ResolveEffectiveCompiledFlowEventSchema("producer", "work.ready")
+			if !found || err != nil || sent.Source().File != "consumer/events.yaml" {
+				t.Fatalf("silent sender lost the agreed receiver description: %v %t %v", sent.Source(), found, err)
+			}
+		})
+	}
 }
 
 func TestConnectedSchemaReadersUseRetainedReceiverCoordinates(t *testing.T) {
@@ -653,18 +714,42 @@ func TestConnectedEventSchemaOwnershipPreservesPortfolioInputs(t *testing.T) {
 	}
 }
 
-func TestCompiledConnectEventConsumerRestatementFailsClosed(t *testing.T) {
+func TestCompiledConnectEventUsesReceiverDeclarationWithoutNarrowingSend(t *testing.T) {
 	repo := repoRootForContractsTest(t)
-	source := filepath.Join(repo, "examples", "routing", "parent-connect")
-	root := filepath.Join(t.TempDir(), "parent-connect")
-	copyTree(t, source, root)
-	consumerEvents := filepath.Join(root, "consumer", "events.yaml")
-	if err := os.WriteFile(consumerEvents, []byte("work.ready:\n  work_id: text?\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := LoadWorkflowContractBundleWithOverrides(repo, root, DefaultPlatformSpecFile(repo))
-	if err == nil || !contractErrorContains(err, "restates producer-owned schema") || !contractErrorContains(err, "remove the consumer declaration") {
-		t.Fatalf("load error = %v, want compiled-connect restatement teaching error", err)
+	for _, row := range []struct {
+		name, receiverType string
+		reject             bool
+	}{
+		{"extra_sender_field", "text?", false},
+		{"missing_guarantee", "text", true},
+		{"incompatible_format", "uuid?", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			root := canonicalrouting.CopyExample(t, canonicalrouting.ParentConnect)
+			writeFixtureFile(t, filepath.Join(root, "producer/events.yaml"), "work.ready:\n  work_id: text?\n  private_note: text?\n")
+			writeFixtureFile(t, filepath.Join(root, "consumer/events.yaml"), "work.ready:\n  work_id: "+row.receiverType+"\n")
+			bundle, err := LoadWorkflowContractBundleWithOverrides(repo, root, DefaultPlatformSpecFile(repo))
+			if row.reject {
+				if err == nil || !contractErrorContains(err, "payload.work_id") ||
+					!contractErrorContains(err, "producer/events.yaml") || !contractErrorContains(err, "consumer/events.yaml") {
+					t.Fatalf("load error = %v, want exact field and both declarations", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent, _, _ := bundle.ResolveCompiledFlowEventSchema("producer", "work.ready")
+			received, _, _ := bundle.ResolveEffectiveCompiledFlowEventSchema("consumer", "work.ready")
+			input, _ := bundle.FlowInputEventPin("consumer", "work.ready")
+			delivered, _ := input.ReceiverEventSchema()
+			if _, found := sent.StructuralField("private_note"); !found || delivered.AcceptanceSchemaDigest() != sent.AcceptanceSchemaDigest() {
+				t.Fatal("sender admission or delivery dropped an extra field")
+			}
+			if _, found := received.StructuralField("private_note"); found || received.FlowPath() != "consumer" {
+				t.Fatal("handler did not receive its own declared view")
+			}
+		})
 	}
 }
 
