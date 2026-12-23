@@ -10,61 +10,51 @@ import (
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 )
 
-// SelectedPublicationCutForTest decorates the fixture's existing writer binding
-// before serving. It lends neither a transaction nor a mutation callback.
-type SelectedPublicationCutForTest struct {
-	writer           SelectedForkCommitTxOwner
-	fixture          context.Context
-	hold             bool
-	started, release chan struct{}
-	releaseOnce      sync.Once
-	mu               sync.Mutex
-	first            string
-	entries          []time.Time
+// selectedPublicationObserver keeps the writer within its native owner.
+type selectedPublicationObserver struct {
+	writer  SelectedForkCommitTxOwner
+	fixture context.Context
+	started chan<- struct{}
+	release <-chan struct{}
+	entries chan<- time.Time
+	mu      sync.Mutex
+	first   string
 }
 
-func (s *PipelinePostgresOwner) ObserveSelectedPublicationCutForTest(ctx context.Context, hold bool) (*SelectedPublicationCutForTest, error) {
-	if s == nil || s.selectedFork == nil || ctx == nil {
-		return nil, errors.New("selected publication cut requires the fixture's bound native writer")
+// ObserveSelectedPublicationCutForTest installs the observer before serving.
+// The fixture can only observe entry and release its first-attempt hold.
+func (s *PipelinePostgresOwner) ObserveSelectedPublicationCutForTest(ctx context.Context, started chan<- struct{}, release <-chan struct{}, entries chan<- time.Time) error {
+	if s == nil || s.selectedFork == nil || ctx == nil || started == nil || release == nil || cap(entries) < 3 {
+		return errors.New("selected publication cut requires the fixture's bound native writer and bounded observation")
 	}
-	if _, decorated := s.selectedFork.(*SelectedPublicationCutForTest); decorated {
-		return nil, errors.New("selected publication cut already installed on this fixture")
+	if _, decorated := s.selectedFork.(*selectedPublicationObserver); decorated {
+		return errors.New("selected publication cut already installed on this fixture")
 	}
-	cut := &SelectedPublicationCutForTest{
-		writer: s.selectedFork, fixture: ctx, hold: hold, started: make(chan struct{}), release: make(chan struct{}),
+	s.selectedFork = &selectedPublicationObserver{
+		writer: s.selectedFork, fixture: ctx, started: started, release: release, entries: entries,
 	}
-	s.selectedFork = cut
-	return cut, nil
+	return nil
 }
 
-func (c *SelectedPublicationCutForTest) Started() <-chan struct{} { return c.started }
-
-func (c *SelectedPublicationCutForTest) Release() { c.releaseOnce.Do(func() { close(c.release) }) }
-
-func (c *SelectedPublicationCutForTest) Entries() []time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]time.Time(nil), c.entries...)
-}
-
-func (c *SelectedPublicationCutForTest) CommitSelectedForkTx(ctx context.Context, attempt *mutationprotocol.Attempt, request bus.CommitSelectedForkEventRequest) (bus.CommittedSelectedForkEvent, error) {
+func (c *selectedPublicationObserver) CommitSelectedForkTx(ctx context.Context, attempt *mutationprotocol.Attempt, request bus.CommitSelectedForkEventRequest) (bus.CommittedSelectedForkEvent, error) {
 	c.mu.Lock()
 	first := c.first == ""
 	if first {
 		c.first = request.Commit.Event.ID()
 	}
 	if c.first == request.Commit.Event.ID() {
-		c.entries = append(c.entries, time.Now())
+		select {
+		case c.entries <- time.Now():
+		default: // Three entries already falsify the fixture's two-attempt invariant.
+		}
 	}
 	c.mu.Unlock()
 	if first {
 		close(c.started)
-		if c.hold {
-			select {
-			case <-c.release:
-			case <-c.fixture.Done():
-				return bus.CommittedSelectedForkEvent{}, c.fixture.Err()
-			}
+		select {
+		case <-c.release:
+		case <-c.fixture.Done():
+			return bus.CommittedSelectedForkEvent{}, c.fixture.Err()
 		}
 	}
 	return c.writer.CommitSelectedForkTx(ctx, attempt, request)

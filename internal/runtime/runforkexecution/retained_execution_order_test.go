@@ -188,16 +188,19 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			fixture := newActivityForkFixture(t, backend)
 			owner, selected := fixture.owner, fixture.owner.ports.fork
 			ctx, request, _ := q1GateComponentSource(t, owner, false, true, true)
-			var nativeCut *storetest.SelectedPublicationCut
+			var nativeStarted chan struct{}
+			var nativeEntries chan time.Time
+			var releaseNative func()
 			if backend == "postgres" {
 				cutCtx, cancelCut := context.WithTimeout(ctx, 15*time.Second)
 				defer cancelCut()
-				var err error
-				nativeCut, err = storetest.ObserveSelectedPublicationCut(cutCtx, selected, true)
-				if err != nil {
+				nativeStarted, nativeEntries = make(chan struct{}), make(chan time.Time, 3)
+				allow := make(chan struct{})
+				releaseNative = sync.OnceFunc(func() { close(allow) })
+				defer releaseNative()
+				if err := storetest.ObserveSelectedPublicationCut(cutCtx, selected, nativeStarted, allow, nativeEntries); err != nil {
 					t.Fatal(err)
 				}
-				defer nativeCut.Release()
 			}
 			loaded, err := request.SourceLoader.LoadRunForkSelectedContractSourceForRequest(ctx, SelectedContractSourceLoadRequest{
 				Responsibility: OriginalRunSource(request.SourceRunID), Selection: request.ContractSelection,
@@ -319,14 +322,14 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 				t.Fatal(err)
 			}
 			release()
-			if nativeCut != nil {
-				snapshot := forceOrdinaryChildWritesDuringSelectedAttempt(t, ingressCtx, selected, delivery, ordinary.Bus, admitted, nativeCut)
+			if nativeStarted != nil {
+				snapshot := forceOrdinaryChildWritesDuringSelectedAttempt(t, ingressCtx, selected, delivery, ordinary.Bus, admitted, nativeStarted, releaseNative)
 				defer func() {
-					entries := nativeCut.Entries()
-					if len(entries) != 2 {
-						t.Errorf("selected publication should enter two native attempts, got %d", len(entries))
+					if n := len(nativeEntries); n != 2 {
+						t.Errorf("selected publication should enter two native attempts, got %d", n)
 					} else {
-						t.Logf("forced selected native entries: first=%s second=%s", entries[0].UTC().Format(time.RFC3339Nano), entries[1].UTC().Format(time.RFC3339Nano))
+						first, second := <-nativeEntries, <-nativeEntries
+						t.Logf("forced selected native entries: first=%s second=%s", first.UTC().Format(time.RFC3339Nano), second.UTC().Format(time.RFC3339Nano))
 					}
 				}()
 				pending = append(pending, snapshot...)
@@ -368,7 +371,7 @@ func TestSelectedForkAcknowledgmentPrecedesBusinessDrainBothStores(t *testing.T)
 			if attempts != 0 {
 				t.Fatalf("acknowledged transfer cleanup error invoked selected failure %d times", attempts)
 			}
-			if nativeCut != nil {
+			if nativeStarted != nil {
 				counts, err := storetest.ReadSelectedReplyReturnPublicationCounts(ctx, selected, selectedRequest)
 				want := storetest.SelectedReplyReturnPublicationCounts{Events: 1, Deliveries: len(selectedRequest.Commit.DeliveryRoutes), Lineages: 1, Scopes: 1}
 				if err != nil || counts != want {
@@ -413,11 +416,11 @@ func requireOrdinaryChildClaimParked(t *testing.T, ctx context.Context, selected
 	return snapshots
 }
 
-func forceOrdinaryChildWritesDuringSelectedAttempt(t *testing.T, ctx context.Context, selected any, delivery deliverylifecycle.Store, ordinary *bus.EventBus, earlier events.Event, cut *storetest.SelectedPublicationCut) []deliverylifecycle.Snapshot {
+func forceOrdinaryChildWritesDuringSelectedAttempt(t *testing.T, ctx context.Context, selected any, delivery deliverylifecycle.Store, ordinary *bus.EventBus, earlier events.Event, started <-chan struct{}, release func()) []deliverylifecycle.Snapshot {
 	t.Helper()
-	defer cut.Release()
+	defer release()
 	select {
-	case <-cut.Started():
+	case <-started:
 	case <-ctx.Done():
 		t.Fatalf("selected native cut did not open: %v", ctx.Err())
 	}

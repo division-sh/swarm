@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/bus"
 	private "github.com/division-sh/swarm/internal/store/internal/runtimepersistence"
@@ -9,10 +10,9 @@ import (
 
 type SelectedReplyReturnPublicationCounts = private.SelectedReplyReturnPublicationCounts
 type SelectedReplyReturnPublicationRollbackProof = private.SelectedReplyReturnPublicationRollbackProof
-type SelectedPublicationCut = private.SelectedPublicationCut
 
-func ObserveSelectedPublicationCut(ctx context.Context, selected any, hold bool) (*SelectedPublicationCut, error) {
-	return private.ObserveSelectedPublicationCutForTest(ctx, selected, hold)
+func ObserveSelectedPublicationCut(ctx context.Context, selected any, started chan<- struct{}, release <-chan struct{}, entries chan<- time.Time) error {
+	return private.ObserveSelectedPublicationCutForTest(ctx, selected, started, release, entries)
 }
 
 func ReadSelectedReplyReturnPublicationCounts(ctx context.Context, selected any, request bus.CommitSelectedForkEventRequest) (SelectedReplyReturnPublicationCounts, error) {

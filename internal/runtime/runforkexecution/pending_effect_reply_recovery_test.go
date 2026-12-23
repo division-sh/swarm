@@ -82,20 +82,10 @@ func TestSelectedDecisionControlPublicationSurvivesReopenBothStores(t *testing.T
 		for _, control := range []string{"decide", "defer"} {
 			t.Run(backend+"/"+control, func(t *testing.T) {
 				var dsn string
-				var reopen func() (startupownership.Store, SelectedContractExecutionOwner)
 				if backend == "sqlite" {
-					s, again := storetest.StartSQLiteRuntimeStoreWithReopen(t, t.Context())
-					dsn, reopen = s.Path(), func() (startupownership.Store, SelectedContractExecutionOwner) {
-						s := again()
-						return s, newSelectedContractSQLiteExecutionOwnerForTest(t, s)
-					}
+					dsn = filepath.Join(t.TempDir(), "control.sqlite")
 				} else {
 					dsn = testutil.StartPostgresDSN(t)
-					_, again := storetest.StartPostgresRuntimeStoreWithReopen(t, dsn)
-					reopen = func() (startupownership.Store, SelectedContractExecutionOwner) {
-						s := again()
-						return s, newSelectedContractExecutionOwnerForTest(t, s)
-					}
 				}
 				var calls atomic.Int32
 				var observeOrdinary atomic.Pointer[func(context.Context) error]
@@ -123,7 +113,7 @@ func TestSelectedDecisionControlPublicationSurvivesReopenBothStores(t *testing.T
 				if err != nil || json.Unmarshal(raw, &evidence) != nil || evidence.EventID == "" || evidence.CardID == "" {
 					t.Fatalf("missing exact control commit evidence: %v", err)
 				}
-				selected, owner := reopen()
+				selected, owner := openDecisionControlSuccessor(t, backend, dsn)
 				event := storetest.LoadCanonicalEventRecord(t, t.Context(), selected, evidence.EventID)
 				card, err := selected.(pendingReplyExecutionStore).GetDecisionCard(t.Context(), evidence.CardID)
 				if err != nil || event.RunID() != checkpoint.ForkRun || card.RunID != checkpoint.ForkRun {
@@ -152,6 +142,17 @@ func TestSelectedDecisionControlPublicationSurvivesReopenBothStores(t *testing.T
 			})
 		}
 	}
+}
+
+// The killed process bootstraps the database. Only the successor opens it here.
+func openDecisionControlSuccessor(t *testing.T, backend, dsn string) (startupownership.Store, SelectedContractExecutionOwner) {
+	t.Helper()
+	if backend == "sqlite" {
+		selected, _ := storetest.StartSQLiteRuntimeStoreWithReopen(t, t.Context(), dsn)
+		return selected, newSelectedContractSQLiteExecutionOwnerForTest(t, selected)
+	}
+	selected, _ := storetest.StartPostgresRuntimeStoreWithReopen(t, dsn)
+	return selected, newSelectedContractExecutionOwnerForTest(t, selected)
 }
 
 func proveOrdinaryDecisionSuccessor(t *testing.T, selected startupownership.Store, owner SelectedContractExecutionOwner, child, eventID string, predecessor effects.Authority, calls *atomic.Int32, observer *atomic.Pointer[func(context.Context) error]) {
