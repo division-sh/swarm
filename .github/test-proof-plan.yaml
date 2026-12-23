@@ -1034,7 +1034,7 @@ units:
     run: '^TestServed[A-C].*$'
     required_children:
       TestServedCompatibleProviderFanOutWithSeparateReceiverDescriptionsBothStores: [default_sqlite, explicit_postgres]
-      TestServedConnectedClosedValueDeliveryBothStores: [sqlite/fan_out, sqlite/compute, sqlite/constructor, sqlite/http, postgres/fan_out, postgres/compute, postgres/constructor, postgres/http]
+      TestServedConnectedClosedValueDeliveryBothStores: [sqlite/fan_out, sqlite/compute, sqlite/constructor, sqlite/http, sqlite/retained_join, postgres/fan_out, postgres/compute, postgres/constructor, postgres/http, postgres/retained_join]
       TestServedConnectedReceiverForwardsTypedRecordBothStores: [default_sqlite/equal, default_sqlite/extra, explicit_postgres/equal, explicit_postgres/extra]
       TestServedConnectedReceiverTypedRecordsBothStores: [default_sqlite, default_sqlite/standalone, default_sqlite/missing_list_element_field, explicit_postgres, explicit_postgres/standalone, explicit_postgres/missing_list_element_field]
       TestServedCanceledTurnRecoveryBothStores: [default_sqlite, explicit_postgres]

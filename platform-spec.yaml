@@ -15002,7 +15002,9 @@ flow_model:
       An extra field not described by the receiver is omitted from a direct
       copy only where a closed destination rejects it: an authored emission
       (including a deferred fan-out emission), a payload fan-out collection,
-      a compute module input, or a keyed constructor input.
+      a compute module input, a keyed constructor input, or an arrival join
+      output. On a join hash mismatch, compare both outputs under the current
+      description. Project the result copy without changing saved values or hashes.
       An undeclared delivery-owned key follows the same rule without changing
       the resolved instance key. Missing fields, wrong types, computed values,
       open destinations, agent input, HTTP tool input, and the stored message

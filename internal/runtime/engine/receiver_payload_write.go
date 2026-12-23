@@ -3,11 +3,38 @@ package engine
 import (
 	rc "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/paths"
+	"github.com/division-sh/swarm/internal/runtime/core/timeridentity"
 	"github.com/division-sh/swarm/internal/runtime/entityruntime"
 	"github.com/division-sh/swarm/internal/runtime/eventschema"
+	"github.com/division-sh/swarm/internal/runtime/joinruntime"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/workflowexpr"
 )
+
+func (e *Executor) arrivalOutputProjection(ref timeridentity.JoinRef) func(any) any {
+	plan, found := semanticview.WorkflowJoinPlanForRef(e.deps.Source, ref)
+	bundle, ok := semanticview.Bundle(e.deps.Source)
+	if !found || !ok {
+		return nil
+	}
+	receiver, described := bundle.ConnectedReceiverDeclaration(ref.Node().FlowPath(), ref.HandlerEvent())
+	if !described {
+		return nil
+	}
+	schema := eventschema.DeclaredValueSchema(receiver.AcceptanceSchema(), plan.Spec.OutputPath.Segments)
+	return func(value any) any { return eventschema.ProjectConnectedValue(value, schema, schema) }
+}
+
+func (e *Executor) arrivalJoinContext(activation joinruntime.Activation) (map[string]any, error) {
+	context, err := activation.Context()
+	project := e.arrivalOutputProjection(activation.JoinRef())
+	if results, _ := context["results"].([]any); project != nil {
+		for i, value := range results {
+			results[i] = project(value)
+		}
+	}
+	return context, err
+}
 
 func (e *Executor) connectedReceiverType(frame *executionFrame) (rc.ResolvedCatalogType, bool) {
 	return e.connectedReceiverDeclaration(frame).StructuralType()

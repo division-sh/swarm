@@ -44,8 +44,7 @@ func (pc *PipelineCoordinator) fanOutConnectedCarry(ctx context.Context, intent 
 	}
 	target := recorded.Target.Route()
 	if runID := intent.Request.Key.RunID; delivery.RunID != runID {
-		// Native hydration already checked ancestry. Project the original
-		// receiver with the same root-only remapping used by fork materialization.
+		// Native hydration checked ancestry; use the materializer's root remap.
 		projected, err := runfork.ProjectEntityOwnership(delivery.RunID, runID, target.EntityID, target.FlowInstance)
 		if err != nil {
 			return noCarry, err
