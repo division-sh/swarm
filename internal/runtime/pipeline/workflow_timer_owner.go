@@ -25,6 +25,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/executionmode"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/google/uuid"
 )
@@ -104,6 +105,7 @@ const (
 // WorkflowTimerLifecycle owns workflow activation identity, row transitions,
 // scheduler projection, fire publication, restore, and handler authorization.
 type WorkflowTimerLifecycle struct {
+	startupHolds mutationlog.StartupRunHolds
 	storeOwner   *workflowInstanceStore
 	source       semanticview.Source
 	logger       systemNodeRuntimeLogger
@@ -1014,6 +1016,9 @@ func (l *WorkflowTimerLifecycle) ReconcileWakeup(ctx context.Context, ref timeri
 	if !found || activation.Ref != ref || activation.Status != workflowTimerStatusActive {
 		return l.retireWakeup(ref)
 	}
+	if l.startupHolds.Contains(activation.RunID) || mutationlog.StartupHeld(ctx, activation.RunID) {
+		return l.retireWakeup(ref)
+	}
 	if err := l.posture.Admit(activation.ExecutionMode, "workflow timer wakeup projection"); err != nil {
 		return err
 	}
@@ -1187,6 +1192,9 @@ func (l *WorkflowTimerLifecycle) loadCurrentFireWakeup(ctx context.Context, stor
 	}
 	if !hint.FireAt.Equal(occurrence.DueAt) {
 		return WorkflowTimerActivation{}, false, WorkflowTimerFireTerminal, nil
+	}
+	if l.startupHolds.Contains(hint.RunID) || mutationlog.StartupHeld(ctx, hint.RunID) {
+		return WorkflowTimerActivation{}, false, WorkflowTimerFireTerminal, l.retireWakeup(occurrence.Activation)
 	}
 	if err := l.posture.Admit(hint.ExecutionMode, "workflow timer occurrence preparation"); err != nil {
 		return WorkflowTimerActivation{}, false, WorkflowTimerFireRetry, err

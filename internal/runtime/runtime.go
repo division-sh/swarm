@@ -56,6 +56,7 @@ import (
 	runtimemanagedcredentials "github.com/division-sh/swarm/internal/runtime/managedcredentials"
 	runtimemanager "github.com/division-sh/swarm/internal/runtime/manager"
 	runtimemcp "github.com/division-sh/swarm/internal/runtime/mcp"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	runtimepipelineobligation "github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	runtimeruncontrol "github.com/division-sh/swarm/internal/runtime/runcontrol"
@@ -1422,6 +1423,7 @@ func newRuntime(ctx context.Context, deps RuntimeDeps) (*Runtime, error) {
 			PipelineObligations:       runtimeDeps.PipelineObligations,
 			RunBundleAvailability:     runtimeDeps.RunBundleAvailability,
 			TimerScheduler:            rt.Scheduler,
+			StartupRunHolds:           mutationlog.StartupHeldRuns(ctx),
 			GenericSchedules:          rt.GenericSchedules,
 			TimerObligationReader:     runtimeDeps.TimerObligationReader,
 			DecisionCards:             runtimeDeps.DecisionCards,

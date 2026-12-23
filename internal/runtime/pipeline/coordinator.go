@@ -32,6 +32,7 @@ import (
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	runtimelifecycleprobe "github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	runtimemanagedcredentials "github.com/division-sh/swarm/internal/runtime/managedcredentials"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimepipelineobligation "github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	"github.com/division-sh/swarm/internal/runtime/plangeneration"
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
@@ -109,6 +110,7 @@ type PipelineCoordinator struct {
 type WorkflowNodeHandlerStartHook func(context.Context, string, events.Event) error
 
 type PipelineCoordinatorOptions struct {
+	StartupRunHolds                  mutationlog.StartupRunHolds
 	ExecutionPosture                 executionposture.Posture
 	ShardPlanner                     any
 	Module                           WorkflowModule
@@ -430,6 +432,7 @@ func newPipelineCoordinatorWithOptions(bus Bus, opts PipelineCoordinatorOptions,
 	coordinator.workflowStore = workflowStore
 	if workflowStore != nil {
 		coordinator.workflowTimers = newWorkflowTimerLifecycle(workflowStore, coordinator.SemanticSource(), bus, opts.WorkOwner, opts.TimerScheduler, opts.ExecutionPosture)
+		coordinator.workflowTimers.startupHolds = opts.StartupRunHolds
 	}
 	coordinator.timerCancellations = runtimetimercancellation.NewReconciler(coordinator.genericSchedules, coordinator.workflowTimers)
 	return coordinator

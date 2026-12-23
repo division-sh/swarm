@@ -393,12 +393,24 @@ func inspectVerifyRunDrift(ctx context.Context, snapshot *storeselected.Admissio
 			ids = append(ids, item.Run.RunID)
 			result.BootReport.ExecutionObligations = append(result.BootReport.ExecutionObligations, bootverify.AdmissionExecutionObligation{
 				ID: "hold_drifted_run", Owner: owner, Subject: "run:" + item.Run.RunID,
-				Reason: mutationlog.StartupHoldReason + "; boot rechecks this before holding the run",
+				Reason: describeStartupRunDrift(item.Report),
 			})
 		}
 		return nil
 	})
 	return mutationlog.WithStartupHeldRuns(ctx, mutationlog.NewStartupRunHolds(ids))
+}
+
+func describeStartupRunDrift(report mutationlog.DriftReport) string {
+	var detail strings.Builder
+	fmt.Fprintf(&detail, "%s (%d mismatches across %d checked entities); boot rechecks before holding the run", mutationlog.StartupHoldReason, len(report.Rows), report.EntitiesChecked)
+	for _, row := range report.Rows {
+		fmt.Fprintf(&detail, "; %s entity=%q", row.Kind, row.EntityID)
+		if row.Path != nil {
+			fmt.Fprintf(&detail, " domain=%s path=%q", row.Domain, *row.Path)
+		}
+	}
+	return detail.String()
 }
 
 func PrepareBundleUpgrade(ctx context.Context, reader runbundle.UpgradeReader, artifacts runforkexecution.SourceArtifactSelectedContractSourceStore, repo string, candidate semanticview.Source, packBases packartifact.PlatformPackBaseResolver) (*runbundle.UpgradePlan, error) {

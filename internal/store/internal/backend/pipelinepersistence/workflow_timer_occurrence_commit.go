@@ -8,6 +8,7 @@ import (
 	"time"
 
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
@@ -28,6 +29,9 @@ func commitWorkflowTimerOccurrence(
 	plan, ok := command.Publication.(runtimebus.EnginePublicationPlan)
 	if !ok {
 		return runtimepipeline.CommittedWorkflowTimerOccurrence{}, fmt.Errorf("workflow timer publication has unexpected type %T", command.Publication)
+	}
+	if mutationlog.StartupHeld(ctx, command.Activation.RunID) {
+		return runtimepipeline.CommittedWorkflowTimerOccurrence{Outcome: runtimepipeline.WorkflowTimerOccurrenceTerminal}, ctx.Err()
 	}
 	outcome := run(ctx, func(txctx context.Context, attempt *mutationprotocol.Attempt) (runtimepipeline.CommittedWorkflowTimerOccurrence, error) {
 		result := runtimepipeline.CommittedWorkflowTimerOccurrence{}
