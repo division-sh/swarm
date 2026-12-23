@@ -51,6 +51,19 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
 					}
 				}
 			}
+			part := map[string]any{"total": float64(12)}
+			record := map[string]any{"order_id": "same-order", "detail": part}
+			t.Run("standalone", func(t *testing.T) {
+				rt := startServedLiveFlowProofRuntimeFromSource(t, backend, filepath.Join(root, "receiver"))
+				result := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{
+					"event_name": "order.placed", "bundle_hash": rt.BundleHash,
+					"payload": record, "idempotency_key": "receiver-standalone",
+				})
+				waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, result.RunID)
+				var entity operatorread.OperatorEntityFull
+				requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": result.RunID, "entity_id": result.RunID}, &entity)
+				requireReceiverRecordFields(t, entity, record, part, part)
+			})
 			rt := startServedLiveFlowProofRuntimeFromSource(t, backend, root)
 			var runID string
 			for i, extra := range []string{"original", "changed"} {
@@ -78,16 +91,19 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
 			}
 			var entity operatorread.OperatorEntityFull
 			requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": runID, "entity_id": flowidentity.EntityID("receiver")}, &entity)
-			part := map[string]any{"total": float64(12)}
-			record := map[string]any{"order_id": "same-order", "detail": part}
-			for field, want := range map[string]any{
-				"items": []any{record}, "record": record, "part": part, "parts": map[string]any{"same-order": part},
-				"raw": map[string]any{"total": float64(12), "internal_note": "original"},
-			} {
-				if !reflect.DeepEqual(entity.Fields[field], want) {
-					t.Fatalf("stored %s = %#v, want %#v", field, entity.Fields[field], want)
-				}
-			}
+			requireReceiverRecordFields(t, entity, record, part, map[string]any{"total": float64(12), "internal_note": "original"})
 		})
+	}
+}
+
+func requireReceiverRecordFields(t *testing.T, entity operatorread.OperatorEntityFull, record, part, raw map[string]any) {
+	t.Helper()
+	for field, want := range map[string]any{
+		"items": []any{record}, "record": record, "part": part,
+		"parts": map[string]any{"same-order": part}, "raw": raw,
+	} {
+		if !reflect.DeepEqual(entity.Fields[field], want) {
+			t.Fatalf("stored %s = %#v, want %#v", field, entity.Fields[field], want)
+		}
 	}
 }
