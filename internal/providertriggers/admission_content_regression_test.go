@@ -57,9 +57,9 @@ func TestSignedFormProjectionBindsBothContentViews(t *testing.T) {
 					t.Fatalf("raw output no longer consumes form values: %+v", delivery)
 				}
 				if normalized {
-					want := map[string]any{"text": request.Form.Encode(), "nested_text": "nested", "number": json.Number("1000")}
+					want := map[string]any{"text": "authenticated"}
 					if len(delivery.Events) != 2 || !reflect.DeepEqual(delivery.Events[1].Payload, want) {
-						t.Fatalf("normalization changed its payload view or numeric lexemes: %+v", delivery)
+						t.Fatalf("normalization did not consume the authenticated form body: %+v", delivery)
 					}
 				} else if len(delivery.Events) != 1 {
 					t.Fatalf("raw-only form gained normalized output: %+v", delivery)
@@ -92,9 +92,7 @@ ack: {mode: durable_before_dispatch}
 		body += `normalized_events:
   - event: message
     fields:
-      text: {from: raw, schema: {type: string}}
-      nested_text: {from: nested.text, schema: {type: string}}
-      number: {from: number, schema: {type: number}}
+      text: {from: Body, schema: {type: string}}
 `
 	}
 	provider, err := s1LoadProviderMembers("twilio", map[string][]byte{
@@ -247,7 +245,7 @@ func checkTriggerReadbackReceiverMatrix(t *testing.T, mode string, plan InboundA
 	}
 }
 
-// The three reviewer probes are retained verbatim from the f92da4ee8 review.
+// The reviewer probes still exercise the authenticated projection fence.
 func TestReviewerSignedFormProjectionMutation(t *testing.T) {
 	body := `payload_source: form
 secret: {required: true}
@@ -258,7 +256,7 @@ event_name: {literal: raw}
 normalized_events:
   - event: message
     fields:
-      text: {from: raw, schema: {type: string}}
+      text: {from: Body, schema: {type: string}}
 ack: {mode: durable_before_dispatch}
 `
 	provider, err := s1LoadProviderMembers("twilio", map[string][]byte{

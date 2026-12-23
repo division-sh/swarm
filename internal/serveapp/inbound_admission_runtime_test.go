@@ -23,8 +23,10 @@ import (
 
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/config"
+	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/packartifact"
 	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
+	"github.com/division-sh/swarm/internal/runtime/scenarioexecution"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/division-sh/swarm/internal/store"
@@ -41,6 +43,24 @@ func TestInboundAdmissionSupportedSurfacePolicyMatrixSQLiteAndPostgres(t *testin
 		t.Run(backend, func(t *testing.T) {
 			runInboundAdmissionSupportedSurfacePolicyMatrix(t, backend)
 		})
+	}
+}
+
+func TestPrivateScenarioProviderPublicationResolvesTemplatedRawName(t *testing.T) {
+	ctx, err := scenarioexecution.WithPrivateHostScope(t.Context(), "ab983bda-f736-434a-9766-ab923b69d8f8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const eventName = "inbound.github.issue_opened"
+	payload := map[string]any{"installation_id": 1, "repository_owner": "example", "repository_name": "demo", "issue_number": 2, "title": "Synthetic issue"}
+	delivery, _, handled, err := packfixture.TriggerCatalog(t).IssuePrivateTestPublication(ctx, "bundle-v2:sha256:"+strings.Repeat("a", 64),
+		".", "fixture-receipt", eventName, "", payload, time.Now())
+	if !handled || err != nil {
+		t.Fatalf("private GitHub issue_opened publication handled=%t: %v", handled, err)
+	}
+	if len(delivery.Events) != 2 || delivery.Events[0].Name != "inbound.github.raw.issue_opened" ||
+		string(delivery.Events[1].Name) != eventName || delivery.Events[1].Payload["title"] != payload["title"] {
+		t.Fatalf("private GitHub publication lost its exact raw/typed pair: %+v", delivery.Events)
 	}
 }
 
@@ -253,6 +273,69 @@ func runInboundAdmissionSupportedSurfacePolicyMatrix(t *testing.T, backend strin
 	}
 	baseURL := "http://" + serveRuntimeAPIListenerFromOutput(t, process.outputString())
 
+	t.Run("typed_form", func(t *testing.T) {
+		const text = "hello + goodbye & thanks"
+		body := []byte(url.Values{"MessageSid": {"SM_matrix_typed"}, "Body": {text}, "Mode": {"typed"}, "Masked": {"fixture-redaction"}}.Encode())
+		headers := signedInboundAdmissionProviderHeaders(t, "twilio", "twilio-secret", baseURL+"/webhooks/"+alias+"/twilio", body,
+			map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+		status, response := sendInboundAdmissionSupportedRequest(t, baseURL, alias, "twilio", body, headers)
+		if status != http.StatusAccepted {
+			t.Fatalf("signed form status=%d response=%s, want 202", status, response)
+		}
+		accepted := decodeInboundAdmissionPublicationResponse(t, response)
+		if !slices.Equal(accepted.EventNames, []string{"inbound.twilio.raw", "inbound.twilio.message"}) || len(accepted.EventIDs) != 2 {
+			t.Fatalf("signed form returned 202 with events=%v, want raw and typed", accepted.EventNames)
+		}
+		var raw, typed struct {
+			Payload map[string]any `json:"payload"`
+		}
+		requireServedJSONRPCResult(t, baseURL+"/v1/rpc", "event.get", map[string]any{"event_id": accepted.EventIDs[0]}, &raw)
+		requireServedJSONRPCResult(t, baseURL+"/v1/rpc", "event.get", map[string]any{"event_id": accepted.EventIDs[1]}, &typed)
+		form, ok := raw.Payload["payload"].(map[string]any)
+		if !ok || form["Body"] != text || typed.Payload["text"] != text {
+			t.Fatalf("accepted raw and typed events disagree on decoded form text: raw=%v typed=%v", raw.Payload, typed.Payload)
+		}
+		if form["Masked"] != "[redacted]" || typed.Payload["masked"] != form["Masked"] {
+			t.Fatal("typed form projection did not preserve the raw body's redaction")
+		}
+	})
+	bundleHash := servedEventPublishFixtureBundleHash(t, sourceRoot)
+	t.Run("missing_required_field", func(t *testing.T) {
+		const canary = "synthetic-webhook-value-must-not-be-logged"
+		body := []byte(`{"update_id":903,"message":{"message_id":903,"from":{"id":7},"chat":{"id":42,"type":"private"}},"unmapped":"` + canary + `"}`)
+		headers := map[string]string{"X-Telegram-Bot-Api-Secret-Token": "telegram-secret"}
+		status, response := sendInboundAdmissionSupportedRequest(t, baseURL, alias, "telegram", body, headers)
+		if status != http.StatusAccepted {
+			t.Fatalf("missing required field status=%d response=%s, want 202", status, response)
+		}
+		accepted := decodeInboundAdmissionPublicationResponse(t, response)
+		if !slices.Equal(accepted.EventNames, []string{"inbound.telegram.raw"}) || len(accepted.EventIDs) != 1 {
+			t.Fatalf("missing required field published %v, want raw only", accepted.EventNames)
+		}
+		status, response = sendInboundAdmissionSupportedRequest(t, baseURL, alias, "telegram", body, headers)
+		if status != http.StatusOK || !slices.Equal(decodeInboundAdmissionPublicationResponse(t, response).EventIDs, accepted.EventIDs) {
+			t.Fatalf("missing-field replay changed acceptance: status=%d response=%s", status, response)
+		}
+		var logs operatorread.OperatorRuntimeLogListResult
+		requireServedJSONRPCResult(t, baseURL+"/v1/rpc", "runtime.logs", map[string]any{
+			"bundle_hash": bundleHash, "component": "inbound-gateway", "limit": 100,
+		}, &logs)
+		rawLogs, err := json.Marshal(logs)
+		if err != nil || bytes.Contains(rawLogs, []byte(canary)) || strings.Contains(process.outputString(), canary) {
+			t.Fatal("gateway log failed encoding or exposed a request value")
+		}
+		matches := 0
+		for _, row := range logs.Logs {
+			if row.Level == "warn" && row.Action == "normalized_required_field_missing" && row.CanonicalDetail["provider"] == "telegram" &&
+				row.CanonicalDetail["event"] == "inbound.telegram.text_message" && row.CanonicalDetail["field"] == "text" {
+				matches++
+			}
+		}
+		if matches != 1 {
+			t.Fatalf("raw-only 202 produced %d warnings identifying the provider, typed event and missing text field, want one", matches)
+		}
+	})
+
 	tests := []struct {
 		provider      string
 		body          []byte
@@ -362,7 +445,6 @@ func runInboundAdmissionSupportedSurfacePolicyMatrix(t *testing.T, backend strin
 	if code := process.stop(); code != 0 {
 		t.Fatalf("serve exit=%d\n%s", code, process.outputString())
 	}
-	bundleHash := servedEventPublishFixtureBundleHash(t, sourceRoot)
 	if err := os.RemoveAll(sourceRoot); err != nil {
 		t.Fatal(err)
 	}
@@ -454,6 +536,11 @@ func runInboundAdmissionSupportedSurfacePolicyMatrix(t *testing.T, backend strin
 			want := 1
 			if test.provider == "telegram" {
 				want = 2
+				if eventName == "inbound.telegram.raw" {
+					want++
+				}
+			} else if test.provider == "twilio" {
+				want++
 			}
 			if err != nil || count != want {
 				t.Fatalf("%s persisted count=%d err=%v, want %d", eventName, count, err, want)

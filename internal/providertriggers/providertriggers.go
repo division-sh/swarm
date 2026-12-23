@@ -65,6 +65,17 @@ type Delivery struct {
 	Events                    []DeliveryEvent
 	Response                  *Response
 	AcknowledgeBeforeDispatch bool
+	requiredFieldOmissions    []RequiredFieldOmission
+}
+
+// RequiredFieldOmission identifies declared names, never request data.
+type RequiredFieldOmission struct {
+	Event string
+	Field string
+}
+
+func (d Delivery) RequiredFieldOmissions() []RequiredFieldOmission {
+	return append([]RequiredFieldOmission(nil), d.requiredFieldOmissions...)
 }
 
 type DeliveryEvent struct {
@@ -963,7 +974,12 @@ func (m manifestDefinition) projectAdmission(admitted manifestAdmission) (Delive
 	deliveryID := admitted.deliveryID
 	eventType := admitted.eventType
 	payload := m.buildPublishPayload(provider, deliveryID, eventType, req)
-	normalized, err := m.normalizedDeliveryEvents(req.Payload)
+	body := req.Payload
+	if strings.TrimSpace(m.PayloadSource) == "form" {
+		body = payload["payload"]
+	}
+	var omissions []RequiredFieldOmission
+	normalized, err := m.normalizedDeliveryEvents(body, &omissions)
 	if err != nil {
 		return Delivery{}, err
 	}
@@ -977,6 +993,7 @@ func (m manifestDefinition) projectAdmission(admitted manifestAdmission) (Delive
 		ProviderEventType:         eventType,
 		Events:                    outputs,
 		AcknowledgeBeforeDispatch: strings.TrimSpace(m.Ack.Mode) == "durable_before_dispatch",
+		requiredFieldOmissions:    omissions,
 	}, nil
 }
 

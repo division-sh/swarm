@@ -21,6 +21,7 @@ import (
 	"github.com/division-sh/swarm/internal/config"
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/packartifact"
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/identitytest"
@@ -36,6 +37,7 @@ import (
 	"github.com/division-sh/swarm/internal/store/testsql"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil"
+	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
 	"github.com/gorilla/websocket"
 
 	storebackend "github.com/division-sh/swarm/internal/store/backendselection"
@@ -45,6 +47,41 @@ func TestSwarmTestPrivateSQLiteNoLiveLLMProof(t *testing.T) {
 	isolateCLIAPIConfigEnv(t)
 	unsetStoreSelectorEnv(t)
 	t.Setenv("PATH", t.TempDir())
+	t.Run("github_templated_raw", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "typed-github")
+		for file, body := range map[string]string{
+			"manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
+			"schema.yaml":   "stages: []\ninputs: [inbound.github.issue_opened]\noutputs: [issue.received]\n",
+			"events.yaml":   "issue.received:\n  title: text\n",
+			"nodes.yaml": `
+receiver:
+  inbound.github.issue_opened:
+    emit: {event: issue.received, fields: {title: payload.title}}
+`,
+			"tests/github.yaml": `
+name: typed GitHub webhook double
+steps:
+  - publish: inbound.github.issue_opened
+    payload: {installation_id: 1, repository_owner: example, repository_name: demo, issue_number: 2, title: Synthetic issue}
+expect:
+  events:
+    include: [inbound.github.issue_opened, issue.received]
+  no_dead_letters: true
+`,
+		} {
+			writeWorkflowValidationFixtureFile(t, filepath.Join(root, file), body)
+		}
+		if _, err := packartifact.ImportEmbeddedPack(root, "github", packfixture.EmbeddedBase(t)); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := executeCLIFrom(t.Context(), repoRootForTest(), []string{
+			"test", root, "--timeout", "10s", "--poll-interval", "25ms",
+		}, &stdout, &stderr, nil)
+		if code != 0 || !strings.Contains(stdout.String(), "swarm test ok: scenarios=1") {
+			t.Fatalf("private GitHub scenario code=%d stderr=%s stdout=%s", code, &stderr, &stdout)
+		}
+	})
 	sourceRoot := writeScenarioRunnerFixture(t)
 	var stdout, stderr bytes.Buffer
 	code := executeCLIFrom(context.Background(), repoRootForTest(), []string{
