@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -993,7 +992,7 @@ event_name: {literal: raw}
 		stopHeldActivityProcess(t, p)
 	case "unpublished_result":
 		resultName = "send.succeeded"
-		removeFault := blockActivityResultPublication(t, ctx, store, run, resultName)
+		removeFault := blockActivityResultPublication(t, ctx, backend, location, run, true)
 		unblock()
 		await("committed success while publication is fenced by the fixture", func() (bool, error) {
 			var found bool
@@ -1044,7 +1043,7 @@ event_name: {literal: raw}
 		}
 	}
 	if cut == "publication_error" {
-		removeFault := blockActivityResultPublication(t, ctx, store, run, resultName)
+		removeFault := blockActivityResultPublication(t, ctx, backend, location, run, false)
 		failed := startReleaseServe(t, options)
 		ready, done := context.WithTimeout(ctx, goldenStartupTimeout)
 		err := failed.waitReady(ready)
@@ -1190,40 +1189,14 @@ func postActivityRecoverySibling(t *testing.T, ctx context.Context, endpoint, si
 
 // Keep exactly one result out of the event log while its real journal writer
 // commits. Remove the fixture gate after the original process has joined.
-func blockActivityResultPublication(t *testing.T, ctx context.Context, store goldenStoreSelection, run, result string) func() {
+func blockActivityResultPublication(t *testing.T, ctx context.Context, backend, location, run string, success bool) func() {
 	t.Helper()
-	db := store.diagnosticDB
-	sqlite := store.name == "sqlite"
-	if sqlite {
-		var err error
-		db, err = sql.Open("sqlite", store.inspectionSQLitePath+"?_pragma=busy_timeout(3000)")
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
-	}
-	statements := []string{fmt.Sprintf(`CREATE TRIGGER test_activity_result_cut BEFORE INSERT ON events
-		WHEN NEW.run_id='%s' AND NEW.event_name='%s'
-		BEGIN SELECT RAISE(ABORT,'test activity result publication blocked'); END`, run, result)}
-	drop := []string{"DROP TRIGGER test_activity_result_cut"}
-	if !sqlite {
-		statements = []string{
-			`CREATE FUNCTION test_activity_result_cut() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test activity result publication blocked'; END $$`,
-			fmt.Sprintf(`CREATE TRIGGER test_activity_result_cut BEFORE INSERT ON events FOR EACH ROW
-				WHEN (NEW.run_id='%s'::uuid AND NEW.event_name='%s') EXECUTE FUNCTION test_activity_result_cut()`, run, result),
-		}
-		drop = []string{"DROP TRIGGER test_activity_result_cut ON events", "DROP FUNCTION test_activity_result_cut()"}
-	}
-	for _, statement := range statements {
-		if _, err := db.ExecContext(ctx, statement); err != nil {
-			t.Fatalf("install exact activity publication cut: %v", err)
-		}
+	if err := storetest.SetServedActivityResultPublicationFault(ctx, backend, location, run, success, true); err != nil {
+		t.Fatalf("install exact activity publication cut: %v", err)
 	}
 	return func() {
-		for _, statement := range drop {
-			if _, err := db.ExecContext(ctx, statement); err != nil {
-				t.Fatalf("remove exact activity publication cut: %v", err)
-			}
+		if err := storetest.SetServedActivityResultPublicationFault(ctx, backend, location, run, success, false); err != nil {
+			t.Fatalf("remove exact activity publication cut: %v", err)
 		}
 	}
 }
