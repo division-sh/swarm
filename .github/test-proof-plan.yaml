@@ -1034,7 +1034,9 @@ units:
     run: '^TestServed[A-C].*$'
     required_children:
       TestServedCompatibleProviderFanOutWithSeparateReceiverDescriptionsBothStores: [default_sqlite, explicit_postgres]
-      TestServedConnectedReceiverTypedRecordsBothStores: [default_sqlite, default_sqlite/standalone, explicit_postgres, explicit_postgres/standalone]
+      TestServedConnectedClosedValueDeliveryBothStores: [sqlite/fan_out, sqlite/compute, sqlite/constructor, sqlite/http, postgres/fan_out, postgres/compute, postgres/constructor, postgres/http]
+      TestServedConnectedReceiverForwardsTypedRecordBothStores: [default_sqlite/equal, default_sqlite/extra, explicit_postgres/equal, explicit_postgres/extra]
+      TestServedConnectedReceiverTypedRecordsBothStores: [default_sqlite, default_sqlite/standalone, default_sqlite/missing_list_element_field, explicit_postgres, explicit_postgres/standalone, explicit_postgres/missing_list_element_field]
       TestServedCanceledTurnRecoveryBothStores: [default_sqlite, explicit_postgres]
       TestServedCompiledTransitionSeedSettlementFenceBothStores: [default_sqlite, explicit_postgres]
       TestServedConstructedDecisionCardDeferralBothStores: [default_sqlite, explicit_postgres]
