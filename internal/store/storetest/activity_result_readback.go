@@ -5,8 +5,13 @@ import (
 	"testing"
 
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/store/internal/backend/eventpersistence"
 	private "github.com/division-sh/swarm/internal/store/internal/runtimepersistence"
 )
+
+func SetServedActivityResultPublicationFault(ctx context.Context, backend, location, runID string, success, enabled bool) error {
+	return eventpersistence.SetServedActivityResultPublicationFaultForTest(ctx, backend, location, runID, success, enabled)
+}
 
 type ActivityResultPublicationStorage = private.ActivityResultPublicationStorage
 
