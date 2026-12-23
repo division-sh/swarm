@@ -1125,7 +1125,11 @@ func (e *Executor) stepAccumulate(frame *executionFrame) (bool, error) {
 		return false, err
 	}
 	acc := runtimeaccumulator.Load(frame.state.State.StateCarrier.Fields[spec.Target])
-	duplicate, err := acc.Admit(spec, frame.payload)
+	payload := frame.payload
+	if view, found := e.connectedReceiverType(frame); found {
+		payload = projectReceiverRecord(payload, view, view).(map[string]any)
+	}
+	duplicate, err := acc.Admit(spec, payload)
 	if err != nil {
 		return false, err
 	}
@@ -2852,7 +2856,7 @@ func (e *Executor) applyDataAccumulation(frame *executionFrame, spec runtimecont
 			if err != nil {
 				return err
 			}
-			if err := e.appendEntityMutation(frame, op); err != nil {
+			if err := e.appendConnectedEntityWrite(frame, write, op); err != nil {
 				return err
 			}
 			continue
@@ -2881,7 +2885,7 @@ func (e *Executor) applyDataAccumulation(frame *executionFrame, spec runtimecont
 				return fmt.Errorf("data_accumulation target %s: value is absent", target)
 			}
 			op.Value = value
-			if err := e.appendEntityMutation(frame, op); err != nil {
+			if err := e.appendConnectedEntityWrite(frame, write, op); err != nil {
 				return fmt.Errorf("data_accumulation target %s: %w", target, err)
 			}
 			continue
@@ -2892,7 +2896,7 @@ func (e *Executor) applyDataAccumulation(frame *executionFrame, spec runtimecont
 		}
 		if value, ok := lookupPath(cloneStringAnyMap(current.Payload.Raw()), source); ok {
 			op.Value = value
-			if err := e.appendEntityMutation(frame, op); err != nil {
+			if err := e.appendConnectedEntityWrite(frame, write, op); err != nil {
 				return fmt.Errorf("data_accumulation target %s: %w", target, err)
 			}
 		} else {

@@ -14977,36 +14977,42 @@ flow_model:
       ownership. Entity contracts stay flow-local; composition does not merge child field grants into shared root
       columns or give a child read/write authority over parent state.
   cross_flow_events:
-    rule: An event schema is defined once in the flow that emits it. A consuming flow declares an input pin, and the nearest
-      common ancestor schema.yaml connects the producer output pin to that receiver input. The compiled connect edge carries
-      the producer schema to the receiver projection; absolute subscription paths, ancestor lookup, all-flow lookup, and
-      schema restatement are not cross-flow authority.
+    rule: Each flow describes its own event inputs and outputs. A consuming flow declares an input pin, and the nearest
+      common ancestor schema.yaml connects the producer output pin to that receiver input. The parent does not repeat either
+      description. Absolute subscription paths, ancestor lookup and all-flow lookup are not cross-flow authority.
     enforcement: >-
-      Cross-flow connect consumers compile their effective payload view from
-      the exact connected producer declaration before any generic same-name
-      declaration lookup. Schema registry, semantic event proof, executable-node
-      proof, emit lowering, pin routing, boot verification, instance-source
-      typing, provider overlays, and operator publication consume this one
-      effective resolver. Its producer catalog key is schema identity only and
-      never selects a receiver pin; receiver endpoint identity remains the
-      exact local event identity and receiver-side compiled event spelling.
-      Raw authored lookup remains private to admission and compilation. A
-      consumer-authored restatement is a hard load
-      error naming both declarations, even when byte-equivalent. Receiver input
-      carries may add delivery-owned fields to the effective consumer projection;
+      The compiled edge checks that the receiver gets every required field with
+      compatible value constraints. A sender's optional field cannot satisfy a
+      required receiver field. Extra sender fields are allowed and remain in the
+      delivered value and stored event. The sender's full description governs
+      publication; the receiver's description governs its handler typing. A
+      side without a description uses the other side's description. If a silent
+      sender has several receivers with different descriptions, verification
+      names them and asks for a description at the sender; it does not merge them.
+      An event without a description on either side is refused. Incompatible
+      declarations name the field and both places. The producer catalog key
+      never selects a receiver pin. Exact receiver input carries may add
+      delivery-owned fields to the delivered schema;
       payload aliases copy the producer field's complete admitted semantics,
       while generated.uuid and event.id lower with intrinsic UUID semantics and
       explicit derived provenance. Cross-flow boundary snapshots are a
       distinct frozen contract concept and are not classified as receiver-authored
       restatements.
+    receiver_record_writes: >-
+      An explicitly described receiver stores only its declared fields when it
+      writes the whole message or a named record in it into a typed record.
+      This includes the stored accumulate list: arrivals with the same key that
+      differ only in discarded fields are the same arrival. JSON fields are
+      unchanged. A computed value is not narrowed and is checked when written.
+      A receiver without its own description still checks exact equality
+      between the accumulate item type and its inherited payload description.
     connected_owner_cardinality: >-
-      One effective receiver event has exactly one connected producer schema
-      owner. Distinct producer declaration identities connected to the same
-      canonical receiver event are a hard load error independent of connect row
-      order, even when their schemas are byte-equivalent. Multiple deliveries or
-      runtime instances from that one producer owner remain valid repeated publications and do
-      not create additional schema owners. An ambiguous connected lookup fails
-      closed and cannot fall through to a generic same-name declaration.
+      Equal compiled producer acceptance descriptions count as one schema
+      owner for the shared receiver view. Distinct descriptions are refused
+      independent of connect row order, naming both declarations and the
+      differing field. Each producer keeps its output pin, route and business
+      key. A conflicting connected lookup cannot fall through to a generic
+      same-name declaration.
     declaration_identity_admission: >-
       Every events.yaml declaration key is admitted before map insertion as
       either one exact canonical concrete event identity or one supported
