@@ -2566,6 +2566,9 @@ func lowerCompositionConnectRoutePlan(source semanticview.Source, connect runtim
 		return ConnectRoutePlan{}, issue
 	}
 	from, to := resolved.from, resolved.to
+	if err := source.ConnectionInputs().SchemaConflict(connect); err != nil {
+		return ConnectRoutePlan{}, ConnectRoutePlanIssue{Connect: connect, Failure: ConnectFailureReceiverEventSchemaMissing, Detail: err.Error()}
+	}
 	sourceEndpoint, producerSchema, issue := connectRoutePlanSourceEndpoint(source, from, connect)
 	if !issue.Failure.Empty() {
 		return ConnectRoutePlan{}, issue
@@ -2576,6 +2579,13 @@ func lowerCompositionConnectRoutePlan(source semanticview.Source, connect runtim
 	receiverEndpoint, receiverSchema, ok := connectRoutePlanReceiverEndpointRole(source, to)
 	if !ok {
 		return ConnectRoutePlan{}, ConnectRoutePlanIssue{Connect: connect, Failure: ConnectFailureReceiverEventSchemaMissing, Detail: to.Pin}
+	}
+	if to.Local {
+		if bundle, present := semanticview.Bundle(source); present {
+			if _, authored := bundle.ConnectedReceiverDeclaration(to.FlowID, to.Pin); authored {
+				receiverSchema = producerSchema
+			}
+		}
 	}
 	if to.Root && (connect.Resolution != runtimecontracts.FlowInputResolutionModeNone || connect.KeyFrom != "") {
 		return ConnectRoutePlan{}, ConnectRoutePlanIssue{Connect: connect, Failure: ConnectFailureRootReceiverResolution, Detail: to.Pin}
@@ -2622,7 +2632,7 @@ func bindConnectReceiverPolicy(source semanticview.Source, connect runtimecontra
 		return ConnectRoutePlanIssue{Connect: connect, Failure: ConnectFailureReceiverResolutionMissing, Detail: to.FlowID}
 	}
 	if !pin.Empty() {
-		receiver, err := compileConnectInputReceiverEventEvidence(source, connect, pin)
+		receiver, err := compileConnectInputReceiverEventEvidence(source, connect, pin, spec.producerEvent)
 		if err != nil {
 			return ConnectRoutePlanIssue{Connect: connect, Failure: ConnectFailureReceiverEventSchemaMissing, Detail: err.Error()}
 		}
@@ -2643,6 +2653,9 @@ func connectRoutePlanSourceEndpoint(source semanticview.Source, from composition
 	}
 	if pin, found := source.FlowOutputEventPin(from.FlowID, from.Pin); found {
 		schema, bound := pin.EventSchema()
+		if !bound {
+			schema, bound, _ = source.ConnectionInputs().InheritedOutputSchema(from.FlowID, from.Pin)
+		}
 		if !bound {
 			return ConnectRoutePlanEndpoint{}, runtimecontracts.CompiledEventSchema{}, ConnectRoutePlanIssue{Connect: connect, Failure: ConnectFailureProducerEventSchemaMissing, Detail: from.Pin}
 		}
@@ -2667,7 +2680,7 @@ func connectEndpointForRef(source semanticview.Source, ref compositionConnectPin
 	return newConnectRoutePlanEndpoint(role, false, ref.FlowID, scope.Path, scope.Mode, ref.Pin, ref.Pin, source.ResolveFlowEventReference(ref.FlowID, ref.Pin)), true
 }
 
-func compileConnectInputReceiverEventEvidence(source semanticview.Source, connect runtimecontracts.FlowConnect, pin runtimecontracts.CompiledFlowInputPin) (*connectProducerEventEvidence, error) {
+func compileConnectInputReceiverEventEvidence(source semanticview.Source, connect runtimecontracts.FlowConnect, pin runtimecontracts.CompiledFlowInputPin, producer *connectProducerEventEvidence) (*connectProducerEventEvidence, error) {
 	input, compiled, err := source.ConnectionInputs().Input(connect)
 	if err != nil {
 		return nil, err
@@ -2681,6 +2694,9 @@ func compileConnectInputReceiverEventEvidence(source semanticview.Source, connec
 	}
 	schema, found := pin.ReceiverEventSchema()
 	if !found {
+		if _, owned, _ := source.ConnectionInputs().ReceiverCommonEventSchema(pin.FlowID(), pin.EventType()); owned {
+			return producer, nil
+		}
 		if bundle, production := semanticview.Bundle(source); production && bundle != nil {
 			return nil, fmt.Errorf("receiver event %s has no immutable compiled schema", pin.EventType())
 		}
@@ -2709,6 +2725,9 @@ func connectRoutePlanReceiverEndpointRole(source semanticview.Source, to composi
 	}
 	if pin, found := source.FlowInputEventPin(to.FlowID, to.Pin); found {
 		schema, bound := pin.ReceiverEventSchema()
+		if !bound {
+			schema, bound, _ = source.ConnectionInputs().ReceiverCommonEventSchema(to.FlowID, to.Pin)
+		}
 		if !bound {
 			return ConnectRoutePlanEndpoint{}, runtimecontracts.CompiledEventSchema{}, false
 		}
