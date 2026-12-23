@@ -1244,6 +1244,8 @@ type EmitSpec struct {
 	Event  string                     `yaml:"event"`
 	From   string                     `yaml:"from,omitempty"`
 	Fields map[string]ExpressionValue `yaml:"fields"`
+
+	fromLocation string
 }
 
 func (e EmitSpec) EventType() string {
@@ -1272,9 +1274,10 @@ func cloneExpressionValueMap(in map[string]ExpressionValue) map[string]Expressio
 
 func cloneEmitSpec(spec EmitSpec) EmitSpec {
 	return EmitSpec{
-		Event:  strings.TrimSpace(spec.Event),
-		From:   strings.TrimSpace(spec.From),
-		Fields: cloneExpressionValueMap(spec.Fields),
+		Event:        strings.TrimSpace(spec.Event),
+		From:         strings.TrimSpace(spec.From),
+		Fields:       cloneExpressionValueMap(spec.Fields),
+		fromLocation: spec.fromLocation,
 	}
 }
 

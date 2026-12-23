@@ -924,8 +924,10 @@ contract_formats:
         and inserts or reads activity_attempts.started in one selected-store
         transaction under the entity lock, before credential resolution or
         outbound preparation. Repeat/close winning first yields stale admission
-        and no call. A committed started claim winning first owns at most one call;
-        its later result remains stamped with that generation. Commit
+        and no call. A committed started claim winning first owns at most one call,
+        except that a complete 401 under a managed credential allows the workflow step
+        one refresh and one more request inside that claim. Its later result
+        remains stamped with that generation. Commit
         acknowledgment ambiguity reconciles by request identity before dispatch;
         started or uncertain rows are never blindly redispatched.
       replay_restart_fork: >
@@ -5079,8 +5081,9 @@ handler_specification:
           tools.yaml or imported as a connector pack, resolve to handler_type http, and include an http block. Every HTTP
           method uses the same conservative execution behavior. All HTTP activities must check the existing
           activity_attempts row for the request identity and, when loop-owned, atomically compare the loop generation and
-          insert/read activity_attempts.started before credential resolution or outbound preparation. It must not automatically retry or re-dispatch once an attempt
-          may have reached the provider, and may consume static credentials through the existing credential-store/import-
+          insert/read activity_attempts.started before credential resolution or outbound preparation. An HTTP activity must not automatically retry or re-dispatch
+          once a request may have reached the provider, except for one refresh and one more request inside the same claim after a complete managed-credential 401.
+          It may consume static credentials through the existing credential-store/import-
           boundary owner or managed credentials through `tool_model.managed_credential_store` when the tool is a
           provider_connector. Missing static or managed credentials fail before provider dispatch. HTTP tools using
           response_success are admitted as a provider response success predicate and fail the activity when the predicate
@@ -5124,7 +5127,9 @@ handler_specification:
             transaction-start time do not produce this immutable fact. Submitted candidate timestamps are ignored.
             Duplicate terminal operations and reopened receipt reads preserve the original fact exactly, even when
             a later caller submits a different clock value; rollback persists neither the result nor its terminal time.
-          dispatch: One physical attempt per admitted request; no authored retry, class or fork-policy field exists. Native attempt1 identity remains an internal atomic fence.
+          dispatch: >-
+            One physical request per admitted workflow activity, except that a complete 401 under a managed credential allows one refresh and one more request
+            inside the same claim. A second 401 is final. No authored retry, class or fork-policy field exists. Native attempt1 identity remains an internal atomic fence.
           fork_evidence: Explicit original-declaration/proposed-effect and recorded-terminal-evidence disposition under runtime.run_fork.selected_contract_execution; never infer fork authorization from source approval or missing proposal rows. Exact unapproved terminal reuse conveys no child provider dispatch authority.
           interruption: After physical launch, timeout, transport failure, interrupted response or process death has an uncertain outcome and never authorizes automatic redispatch. Preparation/admission refusal before launch and complete known provider responses remain distinct. A retained started row alone cannot prove the predecessor has lost commit authority.
           retained_evidence: Historical packets remain immutable evidence; current request/result/card schemas omit retired class, retry and fork-policy fields. Copied terminal evidence conveys no child dispatch or recovery authority.
@@ -10242,7 +10247,7 @@ engine:
           `<internal helper> failed: target_required_missing` with no author-facing contract location, no imperative
           remediation, no evidence for what was checked.
         split_boundaries: >-
-          True YAML file/line/path source mapping remains owned by #1746. Routing-specific remediation language and new routing
+          Routing-specific remediation language and new routing
           nouns remain owned by #1786 and its routing children. Shared typed rendering and hard/error remediation enforcement are
           already owned by the verifier diagnostic renderer and AST guard; future renderer-bypass guards belong to the broader CLI
           output-conformance lane, not this verifier finding authoring guideline.
@@ -10790,8 +10795,9 @@ tool_model:
       managed_credentials: >
         `managed_credential` is resolved after package/import credential binding and before request dispatch. The managed
         credential owner provides only in-flight authorization material. The runtime refreshes before use when the record is
-        expired or near expiry, injects the token into the configured header, and on provider 401 refreshes once and retries
-        the request once. Missing, unconnected, refresh-failed, scope-insufficient, unsupported, grant-type-insufficient,
+        expired or near expiry and injects the token into the configured header. A workflow step receiving a complete provider
+        401 may refresh once and make one more request within the same claim. A second 401 is final. An agent's own tool call
+        does not retry. Missing, unconnected, refresh-failed, scope-insufficient, unsupported, grant-type-insufficient,
         installation-id-mismatched, or unbound managed credentials fail closed before dispatch. The connected record's
         grant_type, grant_model, token_request profile, scopes, and installation selection must match the tool declaration
         before dispatch. A tool may not also configure the same header in `http.headers`; that would create dual
@@ -11103,9 +11109,10 @@ tool_model:
         fails closed before runtime construction and names both sources with remediation to remove one source or rename the
         flow-local tool.
       unbound_requirement_policy: >
-        Pack import may succeed with an unbound credential name. Runtime activity dispatch must fail closed before the
-        provider HTTP call and before creating an `activity_attempts` row when a required static credential or managed
-        credential is unavailable, unconnected, pending, refresh_failed, scope-insufficient, unsupported, or unbound.
+        Pack import may succeed with an unbound credential name. Runtime activity dispatch records `activity_attempts.started`
+        before credential lookup. When a required static credential or managed credential is unavailable, unconnected, pending,
+        refresh_failed, scope-insufficient, unsupported, or unbound, it fails closed with a typed refusal, records that attempt
+        as failed, and makes no business request to the provider.
         Duplicate/redelivered activity requests with an existing activity_attempts row must reuse the journaled result
         before resolving managed credentials and MUST NOT refresh or dispatch again.
     generated_mock_response_compilation:
@@ -11378,8 +11385,9 @@ tool_model:
       forbidden for imported packages.
     refresh_rule: >
       Before request dispatch, the resolver returns a valid access token or fails closed. It refreshes before use when the
-      access token is absent or expires within the configured refresh window. For provider 401 responses, supported HTTP
-      executors refresh once and retry the request once. For non_idempotent_write provider_connector activity execution,
+      access token is absent or expires within the configured refresh window. On a complete provider 401 under a managed
+      credential, a workflow step refreshes once and retries once inside the same claim. A second 401 is final; an agent's
+      own tool call does not retry. For non_idempotent_write provider_connector activity execution,
       the activity_attempts journal must be checked before managed credential resolution on duplicate/redelivered requests;
       an existing row blocks refresh and provider redispatch. Refresh failure sets refresh_failed state with redacted failure
       evidence and returns a redacted runtime error. Auth-code exchange, refresh, and client_credentials all consume the same
@@ -13409,8 +13417,8 @@ tool_model:
         A missing deployment binding for a declared signing secret, static connector secret, or managed connector credential
         does not reject pack import. Runtime webhook admission still fails closed before signature verification, dedupe
         marker persistence, or event publish when a required signing secret is unavailable. Runtime connector activity
-        dispatch still fails closed before provider dispatch and before creating a new activity_attempts row when a required
-        connector credential is unavailable or unusable.
+        dispatch records activity_attempts.started before credential lookup. If a required connector credential is unavailable
+        or unusable, it returns a typed refusal, records that attempt as failed, and makes no business request to the provider.
       first_party_pack_migration: >
         First-party trigger, connector, and channel bodies live under the one binary-owned embedded inventory and load through
         this envelope path. There is no built-in-control exemption, ambient connector registry, package-global default,
@@ -13773,7 +13781,10 @@ tool_model:
     http_interruption_rule: >
       Every flow-made HTTP tool call, from a handler activity or an agent, has one fixed interruption behavior.
       Interruption after launch is outcome-uncertain and never authorizes automatic redispatch, including GET.
-      Complete known responses and prelaunch refusals remain distinct. The retired effect_class key refuses
+      Complete known responses and prelaunch refusals remain distinct. Only a workflow step receiving a complete 401 under
+      a managed credential may refresh once and make one more request within the same claim. A second 401 is final and an
+      agent's own tool call never retries. A timeout, refused connection, lost or cut-off response, 5xx, or restart does not
+      authorize a retry. The retired effect_class key refuses
       through shared source admission with its source coordinate and the flow teaching message:
       effect_class is not a tool key; the runtime attempts each HTTP call once, and an interrupted call is outcome-uncertain.
       Connector declarations use that same closed admission owner with the teaching message:
@@ -31405,7 +31416,7 @@ cli_specification:
         or mutation and teaches serving the directory first. `--bundle-hash` and draft `--bundle` are retired.
         With no selector, the fork uses the latest committed state_revision and re-applies no input.
         --publication currently accepts an event ID; --at-event retains its exact event-point selection.
-        Feed-ID publication policy remains held for the user's ruling and is not implemented by this arm.
+        A fork takes the work pending at its cut. Publications saved together in one step are replayed together; none is parked.
         Fork selects the child as the live run and pauses whichever sibling is currently live for the exact flow,
         including when the source is an older paused sibling. Several forks at one point are allowed.
         No source-freeze confirmation or flag is accepted.

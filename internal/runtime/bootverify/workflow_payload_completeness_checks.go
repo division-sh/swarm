@@ -42,11 +42,15 @@ func (c *checkerContext) payloadCompleteness() []Finding {
 			triggerResolution := semanticview.ResolveEventSchema(c.source, flowID, triggerEventType)
 			for _, emitSite := range payloadCompletenessEmitSites(c.source, node, triggerEventType, handler) {
 				if emitSite.Err != nil {
+					location := runtimecontracts.MissingEmitFromFieldLocation(emitSite.Err)
+					if location == "" {
+						location = nodeID
+					}
 					c.payloadCompletenessFindings = append(c.payloadCompletenessFindings, Finding{
 						CheckID:  "semantic_drift_payload_completeness",
 						Severity: "error",
 						Message:  fmt.Sprintf("node %s handler %s at %s %v", nodeID, triggerEventType, emitSite.Label, emitSite.Err),
-						Location: nodeID,
+						Location: location,
 					})
 					continue
 				}
