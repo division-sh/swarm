@@ -206,8 +206,8 @@
           "event": "candidate.completed",
           "resolved_event": "candidate/candidate.completed",
           "flow_path": "candidate",
-          "schema_digest": "sha256:c411014fdd8937d41df9caf6a0ced9142e2adf34788844740c948aebfe90f260",
-          "pin_digest": "sha256:902995f1b97d555c585d58141bdb8f905cf9d1a6d81984d55c701b651a8f39c0",
+          "schema_digest": "sha256:788e90254cceb03ded062a07384b4bb99fb79d289cea9dc4471dbe21ad3846e5",
+          "pin_digest": "sha256:bfcefcbc000d6ded242b9c2e62e8ddb34c98760bc84743a6a515e50f57889182",
           "source_file": "candidate/schema.yaml",
           "source_line": 1,
           "source_column": 1
@@ -1820,6 +1820,12 @@
     "issues": []
   },
   "diagnostics": [
+    {
+      "check_id": "cross_surface_named_type_use",
+      "severity": "lint_evidence",
+      "location": "global",
+      "message": "authored object shape reuse candidate: identical shape {batch_id:text, candidate_id:text, summary:text} appears in event candidate/candidate.analyzed payload; event candidate/candidate.completed payload; consider extracting or reusing a named type if these represent the same concept"
+    },
     {
       "check_id": "entity_reader_coverage",
       "severity": "lint_evidence",

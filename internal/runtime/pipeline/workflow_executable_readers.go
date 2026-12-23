@@ -351,6 +351,7 @@ func appendJoinExecutableReaders(out *[]WorkflowExecutableReader, ctx executable
 		(*out)[i].CommittedStage = join.Stage
 	}
 	appendExecutableReader(out, "join.members.by", join.Members.By, phase)
+	appendExecutableReader(out, "join.output", join.Output, phase)
 	before := len(*out)
 	appendRulesExecutableReaders(out, ctx, "join.on_complete", []runtimecontracts.HandlerRuleEntry{join.OnComplete})
 	if join.Deadline != nil {
