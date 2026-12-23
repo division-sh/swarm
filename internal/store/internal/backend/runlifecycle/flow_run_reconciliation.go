@@ -51,7 +51,7 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 		return runtimerunlifecycle.FlowRunReconciliation{}, err
 	}
 	out := runtimerunlifecycle.FlowRunReconciliation{LandingRun: current, CommittedMutation: runtimerunlifecycle.MutationExactNoop}
-	if found && mutationlog.StartupHeld(ctx, current.RunID) {
+	if heldLandingRun(ctx, current.RunID, found) {
 		return out, nil
 	}
 	out.RetainedForkHandoff, err = observeStandingLandingHandoff(ctx, tx, current, source)
@@ -107,4 +107,8 @@ func observeStandingLandingHandoff(ctx context.Context, tx sourceadmission.RowQu
 		return false, nil
 	}
 	return sourceadmission.ObserveRetainedLiveHandoff(ctx, tx, landing.RunID, landing.Source.BundleHash())
+}
+
+func heldLandingRun(ctx context.Context, runID string, found bool) bool {
+	return found && mutationlog.StartupHeld(ctx, runID)
 }
