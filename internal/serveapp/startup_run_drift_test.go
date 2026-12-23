@@ -41,7 +41,7 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 	first, rt := start()
 	oldBundle := rt.BundleHash
 	seed := func(key string) (string, string) {
-		published := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{"event_name": "work.requested", "bundle_hash": oldBundle, "payload": map[string]any{"seed": true}, "idempotency_key": key})
+		published := seedServedRunCreatingEvent(t, rt.Runtime, "work.requested", []byte(`{"seed":true}`), key)
 		entity := requireServedEventPublishEntityState(t, rt.DB, backend, published.RunID, "", "review")
 		waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, published.RunID)
 		return published.RunID, entity
