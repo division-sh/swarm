@@ -8901,7 +8901,9 @@ engine:
         callback cannot rewrite it as failure.
       cancellation: >
         Exact/join cancellation, run quiescence and stop, and standing terminalization retain their
-        outer selected-store transaction while delegating generic and workflow rows to distinct private family owners. Each
+        outer selected-store transaction while delegating generic and workflow rows to distinct private family owners.
+        When cancelling an active or parked generic schedule, record the requested cancellation time, raised when necessary
+        to the retained occurrence admission time on the locked row. Each
         returns exact activation evidence for post-commit wakeup retirement. One family-typed post-commit reconciler consumes
         that evidence for every live operation, including public run.stop, and attempts every committed cancellation even if
         one retirement fails. Each family lifecycle attempts exact reconciliation and queues its existing bounded,
