@@ -169,7 +169,7 @@ func (m manifestDefinition) validateNormalizedEvents() error {
 			if !normalizedFieldNamePattern.MatchString(name) {
 				return fmt.Errorf("%s normalized event %q has invalid field name %q", provider, eventName, name)
 			}
-			if _, err := runtimepaths.ParseStrictRelative(field.From); err != nil {
+			if err := validateTriggerRelativePath(field.From); err != nil {
 				return fmt.Errorf("%s normalized event %q field %q: %w", provider, eventName, name, err)
 			}
 			if err := validateNormalizedEventFieldSchema(provider, eventName, name, field.Schema); err != nil {
@@ -245,7 +245,7 @@ func validateNormalizedWhen(provider, eventName string, declared NormalizedEvent
 		if path == "" || strings.TrimSpace(path) != path {
 			return NormalizedEventWhen{}, fmt.Errorf("%s normalized event %q when.one_of path %q must be canonical non-empty text", provider, eventName, path)
 		}
-		if _, err := runtimepaths.ParseStrictRelative(path); err != nil {
+		if err := validateTriggerRelativePath(path); err != nil {
 			return NormalizedEventWhen{}, fmt.Errorf("%s normalized event %q when.one_of path: %w", provider, eventName, err)
 		}
 		if len(values) == 0 {
@@ -264,12 +264,12 @@ func validateNormalizedWhen(provider, eventName string, declared NormalizedEvent
 	}
 	when := declared.normalized(fields)
 	for _, path := range append(append([]string{}, when.Exists...), when.Absent...) {
-		if _, err := runtimepaths.ParseStrictRelative(path); err != nil {
+		if err := validateTriggerRelativePath(path); err != nil {
 			return NormalizedEventWhen{}, fmt.Errorf("%s normalized event %q when path: %w", provider, eventName, err)
 		}
 	}
 	for path, value := range when.Equals {
-		if _, err := runtimepaths.ParseStrictRelative(path); err != nil {
+		if err := validateTriggerRelativePath(path); err != nil {
 			return NormalizedEventWhen{}, fmt.Errorf("%s normalized event %q when.equals path: %w", provider, eventName, err)
 		}
 		if value == "" {
@@ -343,7 +343,33 @@ func normalizedBranchesExclusive(left, right NormalizedEventWhen) bool {
 			}
 		}
 	}
+	for path, value := range left.Equals {
+		if disjointFromWhenValues(right, path, []string{value}) {
+			return true
+		}
+	}
+	for path, values := range left.OneOf {
+		if disjointFromWhenValues(right, path, values) {
+			return true
+		}
+	}
 	return false
+}
+
+func disjointFromWhenValues(other NormalizedEventWhen, path string, values []string) bool {
+	if exact, ok := other.Equals[path]; ok && !containsExactText(values, exact) {
+		return true
+	}
+	allowed := other.OneOf[path]
+	if len(allowed) == 0 {
+		return false
+	}
+	for _, value := range values {
+		if containsExactText(allowed, value) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateNormalizedEventFieldSchema(provider, eventName, fieldName string, schema runtimecontracts.ToolInputSchema) error {
@@ -489,7 +515,7 @@ func normalizedWhenMatches(payload any, when NormalizedEventWhen) bool {
 }
 
 func valueFromRelativePath(value any, path string) (any, bool) {
-	parsed, err := runtimepaths.ParseStrictRelative(path)
+	parsed, err := runtimepaths.ParseStrictBodyRelative(path)
 	if err != nil {
 		return nil, false
 	}
