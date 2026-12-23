@@ -45,6 +45,33 @@ func TestBuildSelectedContractRouteTopologyConsumesRouteAdmissionAsPrerequisite(
 	if !topology.StaticTopologySupported || !topology.DynamicTopologySupported {
 		t.Fatalf("topology support = static:%v dynamic:%v", topology.StaticTopologySupported, topology.DynamicTopologySupported)
 	}
+	t.Run("reconstruction-gate", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			static, dynamic bool
+			canonical       bool
+			want            string
+		}{
+			{"complete", true, true, true, ""},
+			{"static-gap", false, true, true, "selected-contract route resolution requires complete static and dynamic topology proof"},
+			{"dynamic-gap", true, false, true, "selected-contract route resolution requires complete static and dynamic topology proof"},
+			{"foreign-frontier", true, true, false, "selected-contract route resolution requires canonical frontier admission"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cut := admission
+				if !tc.canonical {
+					cut.Owner = "foreign"
+				}
+				projected := topology
+				projected.StaticTopologySupported, projected.DynamicTopologySupported = tc.static, tc.dynamic
+				blocker, blocked := projected.ReconstructionBlocker(cut)
+				if blocked != (tc.want != "") || blocker.Message != tc.want ||
+					(blocked && blocker.Code != runfork.RunForkBlockerSelectedContractRouteRecoveryUnproven) {
+					t.Fatalf("reconstruction gate: blocked=%t blocker=%+v", blocked, blocker)
+				}
+			})
+		}
+	})
 	if len(topology.StaticRouteEvents) != len(routeAdmission.SelectedRouteEvents) {
 		t.Fatalf("static route events = %#v, want route admission evidence", topology.StaticRouteEvents)
 	}

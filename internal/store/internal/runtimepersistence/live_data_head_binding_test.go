@@ -37,6 +37,8 @@ func TestServedLiveRunDeclarationHeadBindingBothStores(t *testing.T) {
 			store := selected.(interface {
 				EnsureSourceArtifactWithData(context.Context, *sourceartifact.AdmittedSourceArtifact, durabledata.Catalog) (sourceartifact.EnsureResult, error)
 				ExecuteDataSourceOperation(context.Context, durabledata.SourceCommand) (durabledata.SourceOperationResult, error)
+				PruneDataResource(context.Context, durabledata.PruneCommand) (durabledata.PruneOperationResult, error)
+				RunDispatchParked(context.Context, string) (bool, error)
 				LoadRunResourceAccess(context.Context, string, []durabledata.DeclarationRef) ([]durabledata.ResourceAccessItem, error)
 				LoadPinnedSource(context.Context, string, string, durabledata.DeclarationRef) (durabledata.PinnedSource, error)
 				ReconcileFlowRun(context.Context, runlifecycle.LiveRunScope, runtimecorrelation.SourceArtifactFact) (runlifecycle.FlowRunReconciliation, error)
@@ -141,6 +143,34 @@ func TestServedLiveRunDeclarationHeadBindingBothStores(t *testing.T) {
 			}
 			v5 := importData(durabledata.VersionHead(v4.Candidate.VersionID), "fifth")
 			read(second.RunID, v4.Candidate.VersionID)
+			plan, err := selected.(runForkOwnerMethods).PlanRunFork(fixture.ctx, runfork.RunForkPlanRequest{SourceRunID: second.RunID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			inspect := func(ctx context.Context, owner runForkOwnerMethods, target string, overrides []durabledata.ExplicitPin) error {
+				t.Helper()
+				blockers, err := owner.InspectSelectedMaterializationReplay(ctx, plan, &runfork.RunForkPinInspection{TargetBundleHash: target, Overrides: overrides})
+				if len(blockers) != 0 {
+					t.Fatalf("unexpected replay blockers: %+v", blockers)
+				}
+				return err
+			}
+			override := []durabledata.ExplicitPin{{Declaration: ref, VersionID: v2.Candidate.VersionID}}
+			if err := inspect(fixture.ctx, selected.(runForkOwnerMethods), catalog.BundleHash, override); err != nil {
+				t.Fatalf("valid pin did not pass inspection: %v", err)
+			}
+			prune, err := store.PruneDataResource(fixture.ctx, durabledata.PruneCommand{PruneInvocationID: uuid.NewString(),
+				Actor: "operator", Declaration: ref, VersionID: override[0].VersionID, ExpectedHead: v5.Head.After})
+			if err != nil || prune.Outcome != "pruned" {
+				t.Fatalf("prune version after inspection: %+v, %v", prune, err)
+			}
+			if err := inspect(fixture.ctx, selected.(runForkOwnerMethods), catalog.BundleHash, override); err == nil ||
+				!strings.Contains(err.Error(), string(durabledata.CodePayloadPruned)) {
+				t.Fatalf("inspection did not refuse the pruned version of an already-paused source: %v", err)
+			}
+			if parked, err := store.RunDispatchParked(fixture.ctx, second.RunID); err != nil || !parked {
+				t.Fatalf("refusal changed the already-paused source: parked=%t, %v", parked, err)
+			}
 			root, present, err := runtimecorrelation.RootAdmissionFromContext(fixture.ctx)
 			if err != nil || !present {
 				t.Fatalf("fork requires captured root admission: %v", err)
@@ -151,6 +181,10 @@ func TestServedLiveRunDeclarationHeadBindingBothStores(t *testing.T) {
 					runfork.RunForkPoint{Kind: runfork.RunForkPointStateRevision, Revision: 1}, time.Now().UTC(), fact, root)
 			}); err != nil {
 				t.Fatalf("materialize selected fork run: %v", err)
+			}
+			if pins, err := MaterializeDataForkPinsForTest(fixture.ctx, selected, second.RunID, forkRunID, catalog.BundleHash, override, false); err == nil ||
+				!strings.Contains(err.Error(), string(durabledata.CodePayloadPruned)) || len(pins) != 0 {
+				t.Fatalf("locked pin check admitted a version pruned after inspection: %+v, %v", pins, err)
 			}
 			pins, err := MaterializeDataForkPinsForTest(fixture.ctx, selected, second.RunID, forkRunID, catalog.BundleHash, nil, false)
 			if err != nil || len(pins) != 1 || pins[0].VersionID != v4.Candidate.VersionID {
@@ -254,6 +288,22 @@ func TestServedLiveRunDeclarationHeadBindingBothStores(t *testing.T) {
 			}
 			if _, err := otherStore.EnsureSourceArtifactWithData(other.ctx, other.bundle.SourceArtifact, otherCatalog); err != nil {
 				t.Fatal(err)
+			}
+			if err := inspect(other.ctx, otherSelected.(runForkOwnerMethods), otherCatalog.BundleHash, nil); err == nil || !strings.Contains(err.Error(), string(durabledata.CodeSchemaMismatch)) {
+				t.Fatalf("incompatible target schema was not refused at inspection: %v", err)
+			}
+			noData := loadLifecyclePersistenceFixtureForTest(t, map[string]string{
+				"manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n", "schema.yaml": "stages: []\n",
+			})
+			noDataCatalog, err := contracts.BuildDurableDataCatalog(noData)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := otherStore.EnsureSourceArtifactWithData(other.ctx, noData.SourceArtifact, noDataCatalog); err != nil {
+				t.Fatal(err)
+			}
+			if err := inspect(other.ctx, otherSelected.(runForkOwnerMethods), noDataCatalog.BundleHash, nil); err == nil || !strings.Contains(err.Error(), "source pinned declaration") {
+				t.Fatalf("target without the inherited declaration was not refused at inspection: %v", err)
 			}
 			otherFact := mustStoreTestSourceArtifactFact(other.bundle.SourceArtifact.BundleHash())
 			otherRun, err := otherStore.ReconcileFlowRun(other.ctx, runlifecycle.LiveRunScope{FlowPath: "different"}, otherFact)
