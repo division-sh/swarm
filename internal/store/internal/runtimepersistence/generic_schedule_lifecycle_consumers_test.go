@@ -58,12 +58,13 @@ func seedGenericScheduleTimerFamilies(
 	selected genericScheduleLifecycleConsumerStore,
 	db *sql.DB,
 	ctx context.Context,
+	due runtimegenericschedule.DueBasis,
 ) (runtimegenericschedule.Activation, workflowTimerDDLProofRow) {
 	t.Helper()
 	runID := runtimecorrelation.RunIDFromContext(ctx)
 	command := testAgentGenericScheduleCommand(
 		t, runID, "lifecycle-agent", "lifecycle/instance", uuid.NewString(), "lifecycle-generic",
-		runtimegenericschedule.AbsoluteDue(time.Now().UTC().Add(time.Hour)),
+		due,
 	)
 	admitted, err := selected.AdmitGenericScheduleOutcome(ctx, command)
 	if err != nil || !admitted.Acknowledged {
@@ -127,7 +128,7 @@ func TestActiveRunQuiescenceCancelsExactGenericAndWorkflowTimerFamiliesOnBothSto
 			selected := store.(genericScheduleLifecycleConsumerStore)
 			runID := runtimecorrelation.RunIDFromContext(seedCtx)
 			ctx := originalStoreFixtureContext(t, authorGenericScheduleConsumerContext(runID), selected)
-			generic, workflow := seedGenericScheduleTimerFamilies(t, selected, db, ctx)
+			generic, workflow := seedGenericScheduleTimerFamilies(t, selected, db, ctx, runtimegenericschedule.AbsoluteDue(time.Now().UTC().Add(time.Hour)))
 			result, err := selected.ApplyActiveRunQuiescence(ctx, runtimerunquiescence.Request{
 				OperationName: "test_generic_schedule_family_quiescence",
 				RequestedAt:   time.Now().UTC(),
@@ -154,14 +155,35 @@ func TestRunControlStopCancelsExactGenericAndWorkflowTimerFamiliesOnBothStores(t
 			selected := store.(genericScheduleLifecycleConsumerStore)
 			runID := runtimecorrelation.RunIDFromContext(seedCtx)
 			ctx := originalStoreFixtureContext(t, authorGenericScheduleConsumerContext(runID), selected)
-			generic, workflow := seedGenericScheduleTimerFamilies(t, selected, db, ctx)
-			state, err := selected.StopRunControlOutcome(ctx, runtimeruncontrol.TransitionRequest{
-				RunID: runID, Reason: "test_stop", ControlledBy: "test", Now: time.Now().UTC(),
-			})
+			generic, workflow := seedGenericScheduleTimerFamilies(t, selected, db, ctx, runtimegenericschedule.EveryDue(time.Hour))
+			wakeup, err := generic.Wakeup()
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := selected.PrepareGenericScheduleOccurrence(ctx, wakeup)
+			occurrence := prepared.Result.Occurrence
+			if err != nil || !prepared.Acknowledged || prepared.Result.Outcome != runtimegenericschedule.PrepareReady {
+				t.Fatalf("admit recurring occurrence before stop: %+v, %v", prepared, err)
+			}
+			// Issue the stop after admission commits, with a process clock behind the store.
+			request := runtimeruncontrol.TransitionRequest{RunID: runID, Reason: "test_stop", ControlledBy: "test", Now: occurrence.AdmittedAt.Add(-time.Millisecond)}
+			state, err := selected.StopRunControlOutcome(ctx, request)
 			if err != nil || !state.Acknowledged {
 				t.Fatalf("stop run control: %v", err)
 			}
 			assertGenericScheduleTimerFamilyCancellation(t, selected, db, ctx, generic, workflow, state.State.TimerCancellations)
+			if !state.State.UpdatedAt.Equal(request.Now) {
+				t.Fatalf("run stop moved request time: %s, want %s", state.State.UpdatedAt, request.Now)
+			}
+			if replay, err := selected.StopRunControlOutcome(ctx, request); replay.Acknowledged || !errors.Is(err, runtimeruncontrol.ErrAlreadyTerminal) {
+				t.Fatalf("terminal stop replay = %+v, %v", replay, err)
+			}
+			stale, err := selected.PrepareGenericScheduleOccurrence(ctx, wakeup)
+			retained := stale.Result.Activation
+			if err != nil || !stale.Acknowledged || stale.Result.Outcome != runtimegenericschedule.PrepareStaleCancelled ||
+				retained.ID != generic.ID || retained.CurrentEventID != occurrence.EventID || !retained.CurrentEventAdmittedAt.Equal(occurrence.AdmittedAt) || !retained.CancelledAt.Equal(occurrence.AdmittedAt) {
+				t.Fatalf("replayed cancelled recurring occurrence: %+v, %v", stale, err)
+			}
 		})
 	}
 }
