@@ -25,6 +25,13 @@ done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg ex
   def complete($result): .status == "completed" and .conclusion == $result;
   def runnerless: complete("cancelled") and .runner_id == 0 and .runner_name == "" and
     .runner_group_id == 0 and .runner_group_name == "" and .steps == [];
+  def timestamp: type == "string" and ((try (fromdateiso8601 | todateiso8601) catch null) == .);
+  def execution:
+    if .status == "completed" and (.conclusion | type == "string" and length > 0) and
+       (.started_at | timestamp) and (.completed_at | timestamp) and .completed_at >= .started_at and
+       ((.runner_id | type == "number" and . > 0 and . == floor) or
+        (complete("skipped") and has("runner_id") and .runner_id == null))
+    then [.started_at, .completed_at, .runner_id, .status, .conclusion] else null end;
   def names: map(.name) | unique;
   "macOS SQLite possession" as $mac |
   (["CI plan", "CI timing budget", "Exact-head local preflight admission",
@@ -42,8 +49,11 @@ done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg ex
   [$jobs[] | select(.run_attempt == $producer)] as $source |
   [$jobs[] | select(.run_attempt == $current)] as $now |
   [$jobs[] | select(.run_attempt < $current and .name == $mac)] as $oldMac |
-  if any($now[]; .name != $mac and .name != "Required test summary" and .name != $check) or
-     ([$now[] | select(.name == $mac and complete("success") and .runner_id > 0 and
+  ($source | map({key: .name, value: execution}) | from_entries) as $original |
+  [$jobs[] | select(.run_attempt > $producer and .name != $mac and .name != "Required test summary" and .name != $check) |
+   execution as $observed | select($observed == null or $original[.name] != $observed)] as $rerun |
+  if ($rerun|length) != 0 then blocker("not a successful macOS-only retry; jobs without matching producer execution: \($rerun | job_refs)") else . end |
+  if ([$now[] | select(.name == $mac and complete("success") and .runner_id > 0 and
         (.runner_id|type) == "number" and (.runner_name|type) == "string" and .runner_name != "" and
         (.steps|type) == "array" and (.steps|length) > 0)] | length) != 1
   then blocker("not a successful macOS-only retry; observed jobs: \($now | job_refs)") else . end |

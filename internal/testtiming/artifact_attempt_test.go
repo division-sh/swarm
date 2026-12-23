@@ -3,6 +3,7 @@ package testtiming
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,7 +123,7 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fault := range []string{"", "runner", "step", "null", "omitted", "mac_red", "prior_red", "missing", "foreign", "duplicate", "other_rerun", "producer", "wrong_report", "incomplete_page"} {
+	for _, fault := range []string{"", "third", "runner", "step", "null", "omitted", "mac_red", "prior_red", "missing", "foreign", "duplicate", "other_rerun", "third_rerun", "copy_null", "copy_empty", "copy_invalid_timestamp", "third_mistyped", "producer", "wrong_report", "incomplete_page"} {
 		t.Run(fault, func(t *testing.T) {
 			dir := t.TempDir()
 			write := func(name string, raw []byte) {
@@ -142,7 +143,8 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 			raw, _ := json.Marshal(report)
 			write("test-results/plan/ci-selection.json", raw)
 			job := func(id, attempt int, name, result string) map[string]any {
-				return map[string]any{"id": id, "name": name, "run_id": 42, "run_attempt": attempt, "head_sha": "head", "status": "completed", "conclusion": result}
+				return map[string]any{"id": id, "name": name, "run_id": 42, "run_attempt": attempt, "head_sha": "head", "status": "completed", "conclusion": result,
+					"started_at": "2026-12-13T11:02:01Z", "completed_at": "2026-12-13T11:02:17Z", "runner_id": 6}
 			}
 			old := job(1, 1, "macOS SQLite possession", "cancelled")
 			old["runner_id"], old["runner_name"], old["runner_group_id"], old["runner_group_name"], old["steps"] = 0, "", 0, "", []any{}
@@ -155,8 +157,11 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 					result = "skipped"
 				}
 				prior = append(prior, job(i+2, 1, name, result))
+				if result == "skipped" {
+					prior[len(prior)-1]["runner_id"] = nil
+				}
 			}
-			current, budget := []map[string]any{now}, "1"
+			budget, attempt := "1", 2
 			switch fault {
 			case "runner":
 				old["runner_id"] = 7
@@ -176,12 +181,42 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 				now["head_sha"] = "other"
 			case "duplicate":
 				prior = append(prior, old)
-			case "other_rerun":
-				current = append(current, job(100, 2, "Go proof batch", "success"))
+			case "copy_null":
+				prior[1]["runner_id"] = nil
+			case "copy_empty":
+				prior[1]["started_at"] = ""
+			case "copy_invalid_timestamp":
+				prior[1]["completed_at"] = "2026-02-31T11:02:17Z"
+			case "third_mistyped":
+				prior[1]["runner_id"], attempt = "6", 3
+			case "third", "third_rerun":
+				attempt = 3
 			case "producer":
 				budget = "2"
 			}
-			for i, rows := range [][]map[string]any{prior, current} {
+			attempts := [][]map[string]any{prior}
+			for n := 2; n <= attempt; n++ {
+				mac := now
+				if n < attempt {
+					mac = maps.Clone(old)
+					mac["id"] = 201
+				}
+				mac["run_attempt"] = n
+				rows := []map[string]any{mac}
+				for _, row := range prior {
+					if row["name"] == mac["name"] {
+						continue
+					}
+					copy := maps.Clone(row)
+					copy["id"], copy["run_attempt"] = 100*n+row["id"].(int), n
+					if row["name"] == "Go proof batch" && n == 2 && (fault == "other_rerun" || fault == "third_rerun") {
+						copy["started_at"], copy["completed_at"], copy["runner_id"] = "2026-12-13T11:39:57Z", "2026-12-13T11:40:13Z", 8
+					}
+					rows = append(rows, copy)
+				}
+				attempts = append(attempts, rows)
+			}
+			for i, rows := range attempts {
 				total := len(rows)
 				if fault == "incomplete_page" {
 					total++
@@ -189,22 +224,27 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 				raw, _ := json.Marshal([]any{map[string]any{"total_count": total, "jobs": rows}})
 				write(fmt.Sprintf("attempt-%d.json", i+1), raw)
 			}
-			write("gh", []byte("#!/bin/bash\ncase \"$*\" in *attempts/1/jobs*) cat attempt-1.json;; *attempts/2/jobs*) cat attempt-2.json;; *) exit 2;; esac\n"))
+			write("gh", []byte("#!/bin/bash\n[[ $* =~ attempts/([123])/jobs ]] || exit 2\ncat \"attempt-${BASH_REMATCH[1]}.json\"\n"))
 			cmd := exec.Command("bash", script)
 			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "GITHUB_REPOSITORY=division-sh/swarm", "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=2", "PLAN_ATTEMPT=1", "BUDGET_ATTEMPT="+budget, "EXECUTION_SHA=execution", "WORKFLOW_HEAD_SHA=head", "PLAN_DIGEST=plan", "SELECTION_CHECK=tier", "SELECTION_DIGEST=report", "GITHUB_STEP_SUMMARY=summary")
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "GITHUB_REPOSITORY=division-sh/swarm", "GITHUB_RUN_ID=42", fmt.Sprintf("GITHUB_RUN_ATTEMPT=%d", attempt), "PLAN_ATTEMPT=1", "BUDGET_ATTEMPT="+budget, "EXECUTION_SHA=execution", "WORKFLOW_HEAD_SHA=head", "PLAN_DIGEST=plan", "SELECTION_CHECK=tier", "SELECTION_DIGEST=report", "GITHUB_STEP_SUMMARY=summary")
 			output, err := cmd.CombinedOutput()
-			if (err == nil) != (fault == "") || (err == nil && !strings.Contains(string(output), "macOS proof and summary: attempt 2. CI plan, selection, proof jobs and timing budget: attempt 1.")) {
+			if (err == nil) != (fault == "" || fault == "third") || (err == nil && !strings.Contains(string(output), fmt.Sprintf("macOS proof and summary: attempt %d. CI plan, selection, proof jobs and timing budget: attempt 1.", attempt))) {
 				t.Fatalf("unexpected recovery result: %v\n%s", err, output)
 			}
 			const identity = "Run 42, workflow head head, execution SHA execution"
 			want := map[string]string{
 				"":          "Runnerless macOS attempts: 1.",
+				"third":     "Runnerless macOS attempts: 1, 2.",
 				"prior_red": "Go proof batch (job 2, attempt 1, completed/failure)",
 				"mac_red":   "macOS SQLite possession (job 1, attempt 1, completed/failure)",
 				"missing":   "missing required job evidence in producer attempt 1: Go proof batch",
 				"null":      "runnerless evidence is incomplete: macOS SQLite possession (job 1, attempt 1, completed/cancelled)",
 			}[fault]
+			switch fault {
+			case "other_rerun", "third_rerun", "copy_null", "copy_empty", "copy_invalid_timestamp", "third_mistyped":
+				want = "Go proof batch (job 202, attempt 2, completed/success)"
+			}
 			if want != "" {
 				summary, readErr := os.ReadFile(filepath.Join(dir, "summary"))
 				if readErr != nil || !strings.Contains(string(summary), identity) || !strings.Contains(string(summary), want) {
