@@ -58,7 +58,7 @@ registration:
 func s1CapturedChannelBody(t testing.TB, key, source string) packartifact.ProviderBody {
 	t.Helper()
 	provider, err := s1LoadProviderMembers(key, map[string][]byte{
-		"manifest.yaml":  []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {call_provider_actions: [send_message]}, cannot: [bypass journal]}\n"),
+		"manifest.yaml":  []byte("version: 1.0.0\nplatform_version: '*'\n"),
 		"channel.yaml":   []byte(source),
 		"trigger.yaml":   []byte("event_name: {literal: raw}\n"),
 		"connector.yaml": []byte("tools:\n  send_message:\n    category: provider_connector\n    handler_type: http\n    response_success: {kind: http_status_2xx}\n    http: {method: POST, url: 'https://example.test/send'}\n"),
@@ -189,7 +189,7 @@ func TestS1ChannelBodyAliasesAndRepeatedProjectionKeepFrozenEvidence(t *testing.
 
 func TestS1ChannelBodyRequiresCapturedRoleAndRejectsAuthoredProvider(t *testing.T) {
 	provider, err := s1LoadProviderMembers("team-bot", map[string][]byte{
-		"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw]}, cannot: [execute code]}\n"),
+		"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\n"),
 		"trigger.yaml":  []byte("event_name: {literal: raw}\n"),
 	})
 	if err != nil {
@@ -201,7 +201,7 @@ func TestS1ChannelBodyRequiresCapturedRoleAndRejectsAuthoredProvider(t *testing.
 	}
 	for _, authored := range []string{"team-bot", "foreign", "null"} {
 		_, err := s1LoadProviderMembers("team-bot", map[string][]byte{
-			"manifest.yaml":  []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw]}, cannot: [execute code]}\n"),
+			"manifest.yaml":  []byte("version: 1.0.0\nplatform_version: '*'\n"),
 			"trigger.yaml":   []byte("event_name: {literal: raw}\n"),
 			"connector.yaml": []byte("tools: {}\n"),
 			"channel.yaml":   []byte("provider: " + authored + "\n" + s1ChannelDirectoryBody),
@@ -218,7 +218,7 @@ func TestS1ChannelBodyLogicalReconstructionRetainsNamespace(t *testing.T) {
 		"shop/manifest.yaml":           []byte("version: 1.0.0\nplatform_version: '*'\n"),
 		"shop/agents.yaml":             []byte("{}\n"),
 		"shop/schema.yaml":             []byte("stages: []\n"),
-		"shop/team-bot/manifest.yaml":  []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {call_provider_actions: [send_message]}, cannot: [bypass journal]}\n"),
+		"shop/team-bot/manifest.yaml":  []byte("version: 1.0.0\nplatform_version: '*'\n"),
 		"shop/team-bot/channel.yaml":   []byte(s1ChannelDirectoryBody),
 		"shop/team-bot/trigger.yaml":   []byte("event_name: {literal: raw}\n"),
 		"shop/team-bot/connector.yaml": []byte("tools:\n  send_message:\n    category: provider_connector\n    handler_type: http\n    response_success: {kind: http_status_2xx}\n    http: {method: POST, url: 'https://example.test/send'}\n"),

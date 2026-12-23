@@ -910,8 +910,7 @@ func RenderSubject(subject Subject, verbose bool) string {
 		parts = append(parts, text)
 	}
 	for _, guarantee := range subject.Guarantees {
-		phrase := userfacing.ProjectHumanCode(userfacing.HumanCodeProviderGuarantee, guarantee.Code)
-		parts = append(parts, "guarantee: cannot "+phrase+" - enforced by "+guarantee.EnforcedBy)
+		parts = append(parts, RenderGuarantee(guarantee))
 	}
 	if verbose {
 		for _, evidence := range subject.Evidence {
@@ -928,6 +927,11 @@ func RenderSubject(subject Subject, verbose bool) string {
 		}
 	}
 	return strings.Join(parts, "; ")
+}
+
+func RenderGuarantee(guarantee Guarantee) string {
+	phrase := userfacing.ProjectHumanCode(userfacing.HumanCodeProviderGuarantee, guarantee.Code)
+	return "guarantee: cannot " + phrase + " - enforced by " + guarantee.EnforcedBy
 }
 
 // RenderEffectiveTriggerReadiness projects the concise operational readiness

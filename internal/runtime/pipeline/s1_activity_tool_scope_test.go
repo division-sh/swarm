@@ -247,7 +247,7 @@ func verifyS1ScopedActivityDispatch(t *testing.T, open func(*testing.T, semantic
 		if !directory {
 			files[flow+"/tools.yaml"] = tool
 		} else {
-			files[flow+"/team-bot/manifest.yaml"] = "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {call_provider_actions: [send]}, cannot: [bypass journal]}\n"
+			files[flow+"/team-bot/manifest.yaml"] = "version: 1.0.0\nplatform_version: '*'\n"
 			files[flow+"/team-bot/connector.yaml"] = fmt.Sprintf("tools:\n  send:\n    category: provider_connector\n    handler_type: http\n    credentials: [token]\n    input_schema: {type: object, additionalProperties: false}\n    output_schema:\n      type: object\n      required: [origin]\n      properties: {origin: {type: string, enum: [%s]}}\n    http:\n      method: POST\n      url: %q\n      headers: {Authorization: 'Bearer {{credentials.token}}'}\n    response_success: {kind: http_status_2xx}\n", flow, server.URL+"/"+flow)
 		}
 	}

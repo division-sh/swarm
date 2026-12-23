@@ -111,7 +111,7 @@ func TestEffectiveSourceIdentityChangesWithAuthoredProviderConnectorSchema(t *te
 		bundle, rooted, _ := loadS1EffectiveProviderScope(t, map[string][]byte{
 			"manifest.yaml":       []byte("version: 1.0.0\nplatform_version: '*'\n"),
 			"schema.yaml":         []byte("stages: []\n"),
-			"local/manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {call_provider_actions: [send]}, cannot: [bypass journal]}\n"),
+			"local/manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\n"),
 			"local/connector.yaml": []byte(fmt.Sprintf(`tools:
   send:
     category: provider_connector

@@ -25,7 +25,7 @@ func s1LoadProviderMembers(directory string, members map[string][]byte) (packart
 
 func s1ConnectorDirectoryMembers() map[string][]byte {
 	return map[string][]byte{
-		"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {call_provider_actions: [send_message]}, cannot: [bypass journal]}\n"),
+		"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\n"),
 		"connector.yaml": []byte(`tools:
   send_message:
     category: provider_connector

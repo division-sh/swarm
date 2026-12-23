@@ -17,7 +17,7 @@ instance: provider_event_id
 stages: []
 inputs: [inbound.partner.raw]
 `,
-		"partner/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [execute code]}\n",
+		"partner/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
 		"partner/trigger.yaml":  "transport: webhook\npayload_object_required: true\nsecret: {required: true}\nsignature: {type: hmac_sha256, header: X-Signature, prefix: 'sha256=', signed_payload: raw_body}\ndelivery_id: {json_path: $.delivery_id, required: true}\nevent_type: {literal: update, required: true}\nevent_name: {literal: raw}\n",
 		"state.yaml":            "provider_event_id: text\nprocessed_count: 0\n",
 		"nodes.yaml": `receiver:
@@ -66,7 +66,7 @@ inputs: [inbound.telegram.raw, inbound.telegram.text_message]
 		t.Fatal(err)
 	}
 	writeClosedVariantFile(t, root, "telegram/trigger.yaml", string(trigger))
-	writeClosedVariantFile(t, root, "telegram/manifest.yaml", "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw, text_message, callback_action], verify_secret: webhook_signing_secret, persist_dedupe_markers: true}, cannot: [execute code]}\n")
+	writeClosedVariantFile(t, root, "telegram/manifest.yaml", "version: 1.0.0\nplatform_version: '*'\n")
 	writeClosedVariantFile(t, root, "state.yaml", "conversation_reference: text\nprocessed_count: 0\n")
 	writeClosedVariantFile(t, root, "nodes.yaml", "receiver:\n  inbound.telegram.text_message:\n    data_accumulation:\n      source_event: inbound.telegram.text_message\n      writes: [{target_field: processed_count, value: state.processed_count + 1}]\n")
 	return root
@@ -173,7 +173,7 @@ connect:
   - {event: inbound.partner.raw, from: ., to: parent, resolution: select-or-create, key_from: payload.provider_event_id}
   - {event: inbound.partner.raw, from: ., to: parent/middle/leaf, resolution: select-or-create, key_from: payload.provider}
 `,
-		"partner/manifest.yaml":          "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [execute code]}\n",
+		"partner/manifest.yaml":          "version: 1.0.0\nplatform_version: '*'\n",
 		"partner/trigger.yaml":           "transport: webhook\npayload_object_required: true\nsecret: {required: true}\nsignature: {type: hmac_sha256, header: X-Signature, prefix: 'sha256=', signed_payload: raw_body}\ndelivery_id: {json_path: $.delivery_id, required: true}\nevent_type: {literal: update, required: true}\nevent_name: {literal: raw}\n",
 		"parent/schema.yaml":             "# fixture: parent\ninstance: id\nstages: []\ninputs: [inbound.partner.raw]\n",
 		"parent/state.yaml":              "id: text\nseen: 0\n",

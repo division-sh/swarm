@@ -21,7 +21,7 @@ func TestS1ProviderScopeConsumesFrozenCompilerMembership(t *testing.T) {
 	for label, body := range map[string]string{
 		"manifest.yaml":         "version: 1.0.0\nplatform_version: '*'\n",
 		"schema.yaml":           "stages: []\n",
-		"team/manifest.yaml":    "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [message]}, cannot: [execute code]}\n",
+		"team/manifest.yaml":    "version: 1.0.0\nplatform_version: '*'\n",
 		"team/trigger.yaml":     "{}\n",
 		"child/manifest.yaml":   "version: 1.0.0\nplatform_version: '*'\n",
 		"child/schema.yaml":     "stages: []\n",

@@ -551,11 +551,7 @@ func addFrozenIngressSibling(t *testing.T, root, signingKey string) {
 
 func writeFrozenIngressTrigger(t *testing.T, root, provider string, unsigned bool) {
 	t.Helper()
-	manifest := "version: 1.0.0\nplatform_version: '*'\ncapabilities:\n  can:\n    emit_events: [raw]\n"
-	if !unsigned {
-		manifest += "    verify_secret: webhook_signing_secret\n"
-	}
-	manifest += "  cannot: [execute code]\n"
+	manifest := "version: 1.0.0\nplatform_version: '*'\n"
 	body := `transport: webhook
 payload_object_required: true
 secret: {required: true}

@@ -56,7 +56,7 @@ ack: {mode: durable_before_dispatch}
 			artifact, err := sourceartifact.AdmitMembers(map[string][]byte{
 				"manifest.yaml":          []byte("version: 1.0.0\nplatform_version: '*'\n"),
 				"schema.yaml":            []byte("stages: []\ninputs: [inbound.whatsapp.message]\n"),
-				"whatsapp/manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [message], verify_secret: webhook_signing_secret}, cannot: [execute code]}\n"),
+				"whatsapp/manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\n"),
 				"whatsapp/trigger.yaml":  []byte(manifestText),
 			})
 			if err != nil {

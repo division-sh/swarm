@@ -46,7 +46,7 @@ func TestA9DeclaredBindingProjectionParity(t *testing.T) {
 	provider := packfixture.NeutralProviderMembers()
 	provider["trigger.yaml"] = []byte(strings.Replace(string(provider["trigger.yaml"]), "transport: session\n", "secret: {required: true}\nsignature: {type: token_equality, header: X-Signature}\n", 1))
 	for _, directory := range []string{"team-bot", "child/team_bot", "unused"} {
-		members[directory+"/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {verify_secret: webhook_signing_secret, emit_events: [raw, text_message]}, cannot: [bypass journal]}\n")
+		members[directory+"/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\n")
 		members[directory+"/trigger.yaml"] = provider["trigger.yaml"]
 	}
 	artifact, err := sourceartifact.AdmitMembers(members)

@@ -91,18 +91,22 @@ func TestS1ProviderDirectoryAdmissionReturnsNoPartialDefinition(t *testing.T) {
 		{"trigger", "trigger.yaml", "event_name:", "unknown_field:"},
 		{"connector", "connector.yaml", "handler_type: http", "handler_type: unknown"},
 		{"channel structural reference", "channel.yaml", "tool: send_message", "tool: missing"},
-		{"event capability drift", "manifest.yaml", "[raw, text_message]", "[raw, foreign]"},
-		{"qualified event capability", "manifest.yaml", "[raw, text_message]", "[inbound.team-bot.raw, inbound.team-bot.text_message]"},
-		{"action capability drift", "manifest.yaml", "[send_message]", "[missing]"},
-		{"duplicate action capability", "manifest.yaml", "[send_message]", "[send_message, send_message]"},
-		{"qualified action capability", "manifest.yaml", "[send_message]", "[team-bot.send_message]"},
-		{"secret capability drift", "manifest.yaml", "can: {", "can: {verify_secret: webhook_signing_secret, "},
+		{"qualified event", "trigger.yaml", "event: text_message", "event: inbound.team-bot.text_message"},
+		{"nonlocal action", "connector.yaml", "  send_message:", "  team-bot.send_message:"},
+		{"HTTP policy in session BODY", "trigger.yaml", "transport: session", "transport: session\nsecret: {required: true}"},
+		{"old summary", "manifest.yaml", "platform_version: '*'", "platform_version: '*'\ncapabilities: {can: {emit_events: [raw, text_message]}, cannot: [bypass journal]}"},
 		{"platform", "manifest.yaml", "platform_version: '*'", "platform_version: '>=99.0.0'"},
 	} {
 		t.Run(cell.name, func(t *testing.T) {
 			members := packfixture.NeutralProviderMembers()
 			members[cell.label] = bytes.Replace(members[cell.label], []byte(cell.old), []byte(cell.replacement), 1)
 			provider, err := s1LoadProviderMembers("team-bot", members)
+			if cell.name == "old summary" {
+				if err == nil || provider.Valid() || !strings.Contains(err.Error(), "manifest.yaml:3:1: capabilities is not a provider manifest key; remove it") {
+					t.Fatalf("retired manifest key did not refuse at admission: %v", err)
+				}
+				return
+			}
 			if cell.name == "platform" {
 				if err == nil || provider.Valid() {
 					t.Fatal("incompatible provider returned a captured declaration")
@@ -145,7 +149,7 @@ func TestS1ProviderDirectoryNearestScopeNeverBorrowsMissingRoles(t *testing.T) {
 			members["child/team-bot/"+label] = body
 		}
 	}
-	members["child/team-bot/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {call_provider_actions: [send_message]}, cannot: [bypass journal]}\n")
+	members["child/team-bot/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\n")
 	artifact, err := sourceartifact.AdmitMembers(members)
 	if err != nil {
 		t.Fatal(err)

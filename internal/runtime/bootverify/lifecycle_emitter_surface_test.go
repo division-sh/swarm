@@ -39,9 +39,9 @@ func TestRun_ProviderTransportEntityIDDoesNotElectCanonicalPrimary(t *testing.T)
     data_accumulation:
       writes: [{target_field: service_id, value: "standing"}]
 `,
-		"matrix/telegram/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [bypass journal]}\n",
+		"matrix/telegram/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
 		"matrix/telegram/trigger.yaml":  "transport: webhook\nsecret: {required: true}\nsignature: {type: token_equality, header: X-Telegram-Token}\ndelivery_id: {json_path: $.update_id, required: true}\nevent_type: {literal: update, required: true}\nevent_name: {literal: raw}\n",
-		"matrix/intercom/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [bypass journal]}\n",
+		"matrix/intercom/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
 		"matrix/intercom/trigger.yaml":  "transport: webhook\nsecret: {required: true}\nsignature: {type: hmac_sha1, header: X-Hub-Signature, prefix: 'sha1=', signed_payload: raw_body}\ndelivery_id: {json_path: $.id, required: true}\nevent_type: {json_path: $.topic, required: true}\nevent_name: {literal: raw}\n",
 	} {
 		path := filepath.Join(root, filepath.FromSlash(label))

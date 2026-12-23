@@ -1010,7 +1010,7 @@ outputs: [inbound.github.push.normalized]
 		"schema.yaml":               rootSchema + fmt.Sprintf("connect:\n  - event: inbound.github.push.normalized\n    from: %s\n    to: .\n", flowPath),
 		flowPath + "/manifest.yaml": manifest,
 		flowPath + "/schema.yaml":   leafSchema,
-		"github/manifest.yaml":      manifest + "capabilities: {can: {emit_events: [push, push.normalized], verify_secret: webhook_signing_secret}, cannot: [bypass journal]}\n",
+		"github/manifest.yaml":      manifest,
 		"github/trigger.yaml": `secret: {required: true}
 signature: {type: hmac_sha256, header: X-Signature, prefix: "sha256=", signed_payload: raw_body}
 delivery_id: {json_path: "$.delivery_id", required: true}

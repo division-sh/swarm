@@ -85,7 +85,7 @@ normalized_events:
 		}
 	}
 	provider, err := packartifact.LoadProviderFS(fstest.MapFS{
-		"whatsapp/manifest.yaml": {Data: []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw, message, edit, revoke], verify_secret: webhook_signing_secret}, cannot: [execute code]}\n")},
+		"whatsapp/manifest.yaml": {Data: []byte("version: 1.0.0\nplatform_version: '*'\n")},
 		"whatsapp/trigger.yaml":  {Data: []byte(source)},
 	}, "whatsapp", "0.7.0")
 	if err != nil {

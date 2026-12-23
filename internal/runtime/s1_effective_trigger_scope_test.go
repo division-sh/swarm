@@ -201,15 +201,14 @@ func TestS1EffectiveProviderTriggerSchemasRetainCapturedAndRestoredSelection(t *
 
 func TestS1EffectiveProviderTriggerSchemasBindRawAndTemplatePinsWithoutIngress(t *testing.T) {
 	for _, cell := range []struct {
-		name, body, event, capabilities string
+		name, body, event string
 	}{
-		{"normalized-and-raw", string(packfixture.NeutralProviderMembers()["trigger.yaml"]), "raw", "emit_events: [raw, text_message]"},
-		{"raw-only", "secret: {required: true}\nsignature: {type: token_equality, header: X-Signature}\nevent_name: {literal: raw}\n", "raw", "emit_events: [raw], verify_secret: webhook_signing_secret"},
-		{"template", "secret: {required: true}\nsignature: {type: token_equality, header: X-Signature}\nevent_name: {template: 'raw.{event_type}'}\nevent_type: {literal: message}\n", "raw.message", "emit_events: ['raw.{event_type}'], verify_secret: webhook_signing_secret"},
+		{"normalized-and-raw", string(packfixture.NeutralProviderMembers()["trigger.yaml"]), "raw"},
+		{"raw-only", "secret: {required: true}\nsignature: {type: token_equality, header: X-Signature}\nevent_name: {literal: raw}\n", "raw"},
+		{"template", "secret: {required: true}\nsignature: {type: token_equality, header: X-Signature}\nevent_name: {template: 'raw.{event_type}'}\nevent_type: {literal: message}\n", "raw.message"},
 	} {
 		t.Run(cell.name, func(t *testing.T) {
 			members := s1EffectiveProviderScopeMembers()
-			members["team-bot/manifest.yaml"] = []byte("version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {" + cell.capabilities + ", call_provider_actions: [send_message]}, cannot: [bypass journal]}\n")
 			members["team-bot/trigger.yaml"] = []byte(cell.body)
 			event := "inbound.team-bot." + cell.event
 			for _, flow := range []string{"", "child/"} {
