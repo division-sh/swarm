@@ -72,15 +72,37 @@ func (e *Executor) connectedWriteTargetType(frame *executionFrame, write rc.Work
 // event and at JSON destinations, and leave the normal type checks in place.
 func projectReceiverRecord(value any, view, target rc.ResolvedCatalogType) any {
 	record, ok := value.(map[string]any)
-	if !ok || view.Kind != rc.CatalogTypeObject || target.Kind != rc.CatalogTypeObject {
+	if !ok || view.Kind != target.Kind {
 		return value
 	}
+	switch view.Kind {
+	case rc.CatalogTypeMap:
+		return projectReceiverMap(record, view.Value, target.Value)
+	case rc.CatalogTypeObject:
+		return projectReceiverFields(record, view, target)
+	default:
+		return value
+	}
+}
+
+func projectReceiverFields(record map[string]any, view, target rc.ResolvedCatalogType) map[string]any {
 	projected := make(map[string]any, len(view.Fields))
 	for _, field := range view.Fields {
 		if member, present := record[field.Name]; present {
 			destination, _ := target.Field(field.Name)
 			projected[field.Name] = projectReceiverRecord(member, field.Type, destination.Type)
 		}
+	}
+	return projected
+}
+
+func projectReceiverMap(entries map[string]any, view, target *rc.ResolvedCatalogType) map[string]any {
+	if entries == nil || view == nil || target == nil {
+		return entries
+	}
+	projected := make(map[string]any, len(entries))
+	for key, member := range entries {
+		projected[key] = projectReceiverRecord(member, *view, *target)
 	}
 	return projected
 }
