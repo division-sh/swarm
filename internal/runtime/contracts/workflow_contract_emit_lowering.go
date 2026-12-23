@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -18,6 +19,22 @@ type EmitFieldLoweringContext struct {
 	TriggerEventType string
 	Site             string
 	SchemaProvider   FlowEventStructuralTypeProvider
+}
+
+type missingEmitFromFieldError struct {
+	error
+	location string
+}
+
+func (e missingEmitFromFieldError) Unwrap() error { return e.error }
+
+// MissingEmitFromFieldLocation is available only for a required field absent from emit.from.
+func MissingEmitFromFieldLocation(err error) string {
+	var missing missingEmitFromFieldError
+	if errors.As(err, &missing) {
+		return missing.location
+	}
+	return ""
 }
 
 func (b *WorkflowContractBundle) LowerEmitSpecFields(ctx EmitFieldLoweringContext, spec EmitSpec) (EmitSpec, error) {
@@ -69,12 +86,14 @@ func (b *WorkflowContractBundle) LowerEmitSpecFields(ctx EmitFieldLoweringContex
 				continue
 			}
 			if !emitPayloadTargetDeclared(sourceFields, field) {
-				return EmitSpec{}, emitLoweringError(ctx, fmt.Sprintf("emit.from %s cannot fill required emitted payload field %s because source %s does not declare it", source, field, source))
+				err := emitLoweringError(ctx, fmt.Sprintf("emit.from %s cannot fill required emitted payload field %s because source %s does not declare it", source, field, source))
+				return EmitSpec{}, missingEmitFromFieldError{error: err, location: spec.fromLocation}
 			}
 			fields[field] = CELExpression(source + "." + field)
 		}
 	}
 	spec.From = ""
+	spec.fromLocation = ""
 	spec.Fields = fields
 	return spec, nil
 }

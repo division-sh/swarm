@@ -178,6 +178,9 @@ func projectNodeEmitFields(fields map[string]yamlsource.Value, owner string) (Em
 	if err := validateEmitFromSource(out.From); err != nil {
 		return EmitSpec{}, err
 	}
+	if from, present := fields["from"]; present {
+		out.fromLocation = fmt.Sprintf("%s (%s)", from.Location(), from.SemanticPath())
+	}
 	if payload, present := fields["fields"]; present {
 		out.Fields, err = projectNodeExpressionFields(payload, owner+".fields")
 		if err != nil {
