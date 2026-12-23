@@ -49,6 +49,20 @@ func CompileSourcePrices(cfg *config.Config, source semanticview.Source, root so
 	if err != nil {
 		return nil, err
 	}
+	local, err := sourcePriceGaps(cfg, source, posture, profile, caps)
+	if err != nil {
+		return nil, err
+	}
+	if len(local) != 0 {
+		if err := includeReachablePriceGaps(source, scopes, local, gaps); err != nil {
+			return nil, err
+		}
+	}
+	return runlifecycle.NewSourcePriceFact(root.Reference(), gaps)
+}
+
+func sourcePriceGaps(cfg *config.Config, source semanticview.Source, posture executionposture.Posture, profile llmselection.Profile, caps []string) (map[string][]runlifecycle.MissingModelPrice, error) {
+	budget := cfg.Budget()
 	local := make(map[string][]runlifecycle.MissingModelPrice)
 	for _, declaration := range semanticview.AgentDeclarations(source) {
 		actor, err := llm.ResolveAgentExecution(posture, profile, cfg.LLM.Models, runtimeactors.AgentConfig{
@@ -80,14 +94,15 @@ func CompileSourcePrices(cfg *config.Config, source semanticview.Source, root so
 			})
 		}
 	}
-	if len(local) == 0 {
-		return runlifecycle.NewSourcePriceFact(root.Reference(), gaps)
-	}
+	return local, nil
+}
+
+func includeReachablePriceGaps(source semanticview.Source, scopes []semanticview.FlowScope, local, gaps map[string][]runlifecycle.MissingModelPrice) error {
 	edges := make(map[string][]string, len(scopes))
 	for _, scope := range scopes {
 		children, err := flowidentity.KeylessChildFlowIDs(source, scope.ID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		edges[scope.ID] = append(edges[scope.ID], children...)
 	}
@@ -114,5 +129,5 @@ func CompileSourcePrices(cfg *config.Config, source semanticview.Source, root so
 			stack = append(stack, edges[next]...)
 		}
 	}
-	return runlifecycle.NewSourcePriceFact(root.Reference(), gaps)
+	return nil
 }
