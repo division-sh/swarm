@@ -20,7 +20,6 @@ import (
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/cliapp"
-	"github.com/division-sh/swarm/internal/packadmission"
 	"github.com/division-sh/swarm/internal/packartifact"
 	"github.com/division-sh/swarm/internal/providertriggers"
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
@@ -164,6 +163,7 @@ func runOwnedLifecycleWithStopClock(ctx context.Context, root, retainedRoot stri
 }
 
 func runOwnedLifecycleWithFlowReconciler(ctx context.Context, root, retainedRoot string, opts cliapp.ServeOptions, auth apiv1.AuthTokenResolution, posture executionposture.Posture, storedHash string, clock serveStopClock, reconcile func(context.Context, runtimerunlifecycle.FlowRunOwner, []serveRuntimeBundleContext) error, providerStore ...func(runtimecredentials.Store) runtimecredentials.Store) (int, error) {
+	opts.ChannelRegistration = ChannelRegistrations()
 	if storedHash != "" && (opts.SourceRoot != "" || opts.Dev) {
 		return 1, errors.New("retained artifact proof requires one exact stored hash, no directory or dev scratch")
 	}
@@ -191,13 +191,13 @@ func runOwnedLifecycleWithFlowReconciler(ctx context.Context, root, retainedRoot
 		}
 		ctx = scoped
 	}
-	configResult, err := cliapp.LoadRuntimeConfigWithOptions(cliapp.RuntimeConfigLoadOptions{RepoRoot: root, ExplicitPath: opts.ConfigPath})
+	configResult, err := cliapp.LoadRuntimeConfigWithOptions(cliapp.RuntimeConfigLoadOptions{RepoRoot: root, ExplicitPath: opts.ConfigPath, ChannelRegistration: opts.ChannelRegistration})
 	if err != nil {
 		return 1, err
 	}
 	cfg := configResult.Config
 	cfg.Workspace.HostRoot = filepath.Join(retainedRoot, ".swarm", "lifecycle-workspaces")
-	paths, err := cliapp.ResolveCLISourcePaths(root, cliapp.CLISourcePathOptions{SourceRoot: opts.SourceRoot, ConfigPath: opts.ConfigPath})
+	paths, err := cliapp.ResolveCLISourcePaths(root, cliapp.CLISourcePathOptions{SourceRoot: opts.SourceRoot, ConfigPath: opts.ConfigPath, ChannelRegistration: opts.ChannelRegistration})
 	if err != nil {
 		return 1, err
 	}
@@ -267,7 +267,7 @@ func runOwnedLifecycleWithFlowReconciler(ctx context.Context, root, retainedRoot
 			return 1, errors.New("retained artifact proof read a different source")
 		}
 		admitted, err = runtimecontracts.LoadWorkflowContractBundleFromRootedSource(root, rooted, specPath, runtimecontracts.WorkflowContractLoadOptions{
-			PlatformPackBases: bases, AdmitPackInventory: packadmission.AdmitInventory,
+			PlatformPackBases: bases, AdmitPackInventory: configResult.AdmitPackInventory,
 		})
 		if err != nil {
 			return 1, err
@@ -549,5 +549,5 @@ func executeScenarioInOwnedLifecycle(t *testing.T, root string, args []string, e
 					return cliapp.TestProviderPublication{EventID: eventID, RunID: runID}, handled, err
 				},
 			})
-		})
+		}, ChannelRegistrations())
 }

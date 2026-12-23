@@ -1,6 +1,8 @@
 package serveapp
 
 import (
+	"github.com/division-sh/swarm/tests/support/channelfixture"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -61,7 +63,7 @@ func lifecycleRestartHarness(t *testing.T, backend, root string, readinessBudget
 		}
 		original := buildStoresForServe
 		buildStoresForServe = func(_ context.Context, _ storebackend.Selection, cfg *config.Config) (*selectedStoreOwner, error) {
-			pg, err := store.NewPostgresStore(dsn)
+			pg, err := store.NewPostgresStore(dsn, channelfixture.Facts)
 			if err != nil {
 				return nil, err
 			}
@@ -145,7 +147,7 @@ func requireGateUpgradeDriftFree(t *testing.T, opts *cliapp.ServeOptions, backen
 	code := executeCLIFrom(t.Context(), repoRootForTest(), []string{
 		"verify", opts.SourceRoot, "--config", configPath, "--swarm-dir", opts.SwarmDir,
 		"--run", runID, "--json",
-	}, out, stderr, nil)
+	}, out, stderr, nil, ChannelRegistrations())
 	var report struct {
 		mutationlog.DriftReport
 		Status string `json:"status"`
