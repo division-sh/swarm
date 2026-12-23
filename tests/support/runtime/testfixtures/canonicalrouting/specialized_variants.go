@@ -185,10 +185,10 @@ normalized_events:
 normalized_events:
   - event: order_paid
     fields: {order_id: {from: event.id, schema: {type: integer}}}
-    when: {equals: {event.status: paid}}
+    when: {event_type: orders_create, equals: {event.status: paid, event_type: body_label}}
   - event: order_pending
     fields: {order_id: {from: event.id, schema: {type: integer}}}
-    when: {one_of: {event.status: [pending, cancelled]}}
+    when: {event_type: orders_updated, one_of: {event.status: [pending, cancelled]}}
 `)
 	for _, provider := range []struct{ name, policy, capabilities string }{
 		{"acme_public", "delivery_id: {json_path: $.id, required: true}\n", ""},

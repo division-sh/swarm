@@ -13496,6 +13496,10 @@ tool_model:
           the same path can prove branch exclusivity. Verification proves every branch pair mutually exclusive; an overlap fails pack load with the two
           events and a remediation naming `when.absent`. Runtime multi-match rejection remains a fail-closed unreachable
           backstop. No match publishes the raw event only.
+          A webhook trigger with `event_type.header` may use `when.event_type` to match the already admitted type exactly.
+          This is not a provider body path. Verification rejects a value outside its stored form and names the canonical
+          spelling (for example `orders_create` for `orders/create`); it does not verify the provider's topic inventory
+          or rewrite the rule. Distinct event types prove exclusivity; equal or absent ones do not prove it by themselves.
         extraction: >
           A matched branch must extract every required field, apply its declared conversion when present, and admit the
           result against its exact schema. Missing optional fields are omitted. A missing required field prevents the branch

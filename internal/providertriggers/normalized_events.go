@@ -58,10 +58,11 @@ type AuthorSubjectManifest struct {
 }
 
 type NormalizedEventWhen struct {
-	Exists []string            `yaml:"exists,omitempty"`
-	Absent []string            `yaml:"absent,omitempty"`
-	Equals map[string]string   `yaml:"equals,omitempty"`
-	OneOf  map[string][]string `yaml:"one_of,omitempty"`
+	EventType string              `yaml:"event_type,omitempty"`
+	Exists    []string            `yaml:"exists,omitempty"`
+	Absent    []string            `yaml:"absent,omitempty"`
+	Equals    map[string]string   `yaml:"equals,omitempty"`
+	OneOf     map[string][]string `yaml:"one_of,omitempty"`
 }
 
 const normalizedFieldConvertTextEnumMap = "text_enum_map"
@@ -120,6 +121,9 @@ func (m manifestDefinition) validateNormalizedEvents() error {
 	branches := make([]OutputManifest, 0, len(m.NormalizedEvents))
 	for index, item := range m.NormalizedEvents {
 		eventName := strings.TrimSpace(item.Event)
+		if item.When.EventType != "" && (m.Transport == packs.ChannelTransportSession || strings.TrimSpace(m.EventType.Header) == "") {
+			return fmt.Errorf("%s normalized event %q when.event_type requires a webhook event_type.header source", provider, eventName)
+		}
 		if eventName == "" {
 			return fmt.Errorf("%s normalized_events[%d].event is required", provider, index)
 		}
@@ -309,7 +313,7 @@ func (w NormalizedEventWhen) normalized(fields map[string]NormalizedEventFieldPr
 	if len(oneOf) == 0 {
 		oneOf = nil
 	}
-	return NormalizedEventWhen{Exists: normalizedPaths(exists), Absent: normalizedPaths(w.Absent), Equals: equals, OneOf: oneOf}
+	return NormalizedEventWhen{EventType: w.EventType, Exists: normalizedPaths(exists), Absent: normalizedPaths(w.Absent), Equals: equals, OneOf: oneOf}
 }
 
 func normalizedPaths(in []string) []string {
@@ -329,6 +333,9 @@ func normalizedPaths(in []string) []string {
 }
 
 func normalizedBranchesExclusive(left, right NormalizedEventWhen) bool {
+	if left.EventType != "" && right.EventType != "" && left.EventType != right.EventType {
+		return true
+	}
 	for _, exists := range left.Exists {
 		for _, absent := range right.Absent {
 			if pathIsSameOrDescendant(exists, absent) {
@@ -386,15 +393,15 @@ func pathIsSameOrDescendant(candidate, ancestor string) bool {
 	return candidate == ancestor || strings.HasPrefix(candidate, ancestor+".")
 }
 
-func (m manifestDefinition) matchNormalizedOutputs(payload any, omissions *[]RequiredFieldOmission) []OutputManifest {
+func (m manifestDefinition) matchNormalizedOutputs(payload any, eventType string, omissions *[]RequiredFieldOmission) []OutputManifest {
 	var matched []OutputManifest
 	for _, output := range m.outputs {
 		if output.Kind != OutputKindNormalized {
 			continue
 		}
-		if !normalizedWhenMatches(payload, output.When) {
+		if !normalizedWhenMatches(payload, eventType, output.When) {
 			if omissions != nil && m.Transport != packs.ChannelTransportSession {
-				*omissions = appendRequiredFieldOmissions(*omissions, payload, output)
+				*omissions = appendRequiredFieldOmissions(*omissions, payload, eventType, output)
 			}
 			continue
 		}
@@ -403,8 +410,8 @@ func (m manifestDefinition) matchNormalizedOutputs(payload any, omissions *[]Req
 	return matched
 }
 
-func (m manifestDefinition) normalizedDeliveryEvents(payload any, omissions *[]RequiredFieldOmission) ([]DeliveryEvent, error) {
-	matched := m.matchNormalizedOutputs(payload, omissions)
+func (m manifestDefinition) normalizedDeliveryEvents(payload any, eventType string, omissions *[]RequiredFieldOmission) ([]DeliveryEvent, error) {
+	matched := m.matchNormalizedOutputs(payload, eventType, omissions)
 	if len(matched) > 1 {
 		names := make([]string, 0, len(matched))
 		for _, output := range matched {
@@ -456,9 +463,12 @@ func (m manifestDefinition) normalizedDeliveryEvents(payload any, omissions *[]R
 	return []DeliveryEvent{result}, nil
 }
 
-func appendRequiredFieldOmissions(omissions []RequiredFieldOmission, payload any, output OutputManifest) []RequiredFieldOmission {
+func appendRequiredFieldOmissions(omissions []RequiredFieldOmission, payload any, eventType string, output OutputManifest) []RequiredFieldOmission {
 	when := output.authoredWhen
-	if len(when.Exists)+len(when.Absent)+len(when.Equals)+len(when.OneOf) == 0 || !normalizedWhenMatches(payload, when) {
+	if when.EventType == "" && len(when.Exists)+len(when.Absent)+len(when.Equals)+len(when.OneOf) == 0 {
+		return omissions
+	}
+	if !normalizedWhenMatches(payload, eventType, when) {
 		return omissions
 	}
 	var missing []string
@@ -480,7 +490,10 @@ func (m AuthorSubjectManifest) normalized() AuthorSubjectManifest {
 	return m
 }
 
-func normalizedWhenMatches(payload any, when NormalizedEventWhen) bool {
+func normalizedWhenMatches(payload any, eventType string, when NormalizedEventWhen) bool {
+	if when.EventType != "" && when.EventType != eventType {
+		return false
+	}
 	for _, path := range when.Exists {
 		if _, ok := valueFromRelativePath(payload, path); !ok {
 			return false
