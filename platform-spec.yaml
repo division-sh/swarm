@@ -24339,6 +24339,10 @@ configuration_source_authority:
             The configured input price counts all reported input tokens, including cache reads and writes.
             Swarm does not ask Anthropic to cache; OpenAI and DeepSeek already include cached input in the input count read by Swarm.
             Thus a configured flat input price can overcount discounted cache reads or undercount priced cache writes.
+            A provider-reported amount, including zero, takes precedence over a configured or published price.
+            Otherwise settlement uses the requested model's available price; it does not store a price with the attempt.
+            Calls made to test a model at boot are not part of a run and do not count against run spending caps.
+            The pre-1.0 store compatibility check refuses an incompatible ledger schema without rewriting saved amounts.
         sharding:
           admission: split_unsupported
           keys:
