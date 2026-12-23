@@ -690,10 +690,6 @@ func TestValidateClaudeMCPToolsForManagedAgents_StartupPromptMatchesCanonicalNor
 		configHash, _ := providerCheckHash(cfg)
 		targetKey, _ := providerCheckHash(target)
 		group, _ := providerStartupCredentialSeal(profile, credential)
-		model, err := llmselection.ResolveModel(profile, llmselection.ModelResolution{Model: target.Actor.Model, Models: cfg.LLM.Models})
-		if err != nil {
-			t.Fatal(err)
-		}
 		response := &llm.Response{CLIInventory: llm.CLIInventoryValid, MCPServers: map[string]string{"runtime-tools": "connected"}}
 		for _, tool := range planned {
 			if !tool.Capability.Visible || !tool.Capability.Callable {
@@ -712,7 +708,7 @@ func TestValidateClaudeMCPToolsForManagedAgents_StartupPromptMatchesCanonicalNor
 		input := providerCheckTestInput{checks: &ManagedProviderBootChecks{
 			config: configHash, source: artifact.BundleHash(), starts: map[string]json.RawMessage{key: raw},
 			credentialSeals: map[string]llmselection.Profile{group: profile},
-			answers:         map[providerStartupAnswerKey]struct{}{{group, model.ConcreteModel}: {}},
+			answers:         map[providerStartupAnswerKey]struct{}{{group, target.Actor.ResolvedModel}: {}},
 			targets:         map[string]struct{}{targetKey: {}},
 		}, credentials: resolver}
 		beforeStarts, beforeCalls := len(probe.calls), len(exec.executed)
@@ -853,7 +849,7 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 		var calls atomic.Int32
 		var refused atomic.Bool
 		var modelRefusal atomic.Int32
-		var distinctCalls atomic.Int32
+		var retainedCalls atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
 			if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer check-credential" {
@@ -871,8 +867,8 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 			}
 			switch body.Model {
 			case "check-model":
-			case "distinct-model":
-				distinctCalls.Add(1)
+			case "retained-model":
+				retainedCalls.Add(1)
 				if status := modelRefusal.Load(); status != 0 {
 					w.WriteHeader(int(status))
 					_, _ = w.Write([]byte(`{"error":{"message":"model not served for this credential"}}`))
@@ -886,9 +882,8 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 		defer server.Close()
 		cfg := &config.Config{LLM: config.LLMConfig{Backend: llmselection.BackendOpenAICompatible,
 			Models: llmselection.ModelAliases{
-				llmselection.ModelAliasRegular:  {llmselection.BackendOpenAICompatible: "check-model"},
-				llmselection.ModelAliasCheap:    {llmselection.BackendOpenAICompatible: "check-model"},
-				llmselection.ModelAliasFrontier: {llmselection.BackendOpenAICompatible: "distinct-model"},
+				llmselection.ModelAliasRegular: {llmselection.BackendOpenAICompatible: "check-model"},
+				llmselection.ModelAliasCheap:   {llmselection.BackendOpenAICompatible: "check-model"},
 			},
 			OpenAICompatible: config.OpenAICompatibleConfig{BaseURL: server.URL + "/v1"},
 		}}
@@ -991,24 +986,31 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 			t.Fatalf("startup provider refusal lost its class, leaked its credential or repeated: calls=%d", calls.Load())
 		}
 		refused.Store(false)
-		second := targets[1]
-		second.Actor.Model = llmselection.ModelAliasFrontier
-		resolved, err := llm.ResolveAgentExecution(executionposture.Live, profile, cfg.LLM.Models, second.Actor)
+		// Both retained actors admitted the old concrete model before their aliases
+		// moved. A newly admitted run uses the current concrete model instead.
+		live := targets[0]
+		live.Actor.Identity, err = runtimeagentidentity.New(uuid.NewString(), name, route)
 		if err != nil {
 			t.Fatal(err)
 		}
-		second.Actor = resolved.Actor
-		distinct := append(slices.Clone(targets), second)
-		checks, err = ObserveManagedProviderBootChecks(t.Context(), cfg, source, options, distinct, nil, nil, nil, "")
-		if err != nil || len(checks.answers) != 2 || calls.Load() != 4 || distinctCalls.Load() != 1 {
-			t.Fatalf("distinct model census calls=%d distinct=%d err=%v", calls.Load(), distinctCalls.Load(), err)
+		distinct := []ManagedProviderCheckTarget{live}
+		for _, retained := range targets {
+			retained.Actor.ResolvedModel = "retained-model"
+			distinct = append(distinct, retained)
 		}
-		required = append(required, managedProviderPreflightAgent{config: second.Actor, plan: second.Plan})
+		checks, err = ObserveManagedProviderBootChecks(t.Context(), cfg, source, options, distinct, nil, nil, nil, "")
+		if err != nil || len(checks.answers) != 2 || calls.Load() != 4 || retainedCalls.Load() != 1 {
+			t.Fatalf("model census calls=%d retained=%d err=%v", calls.Load(), retainedCalls.Load(), err)
+		}
+		required = nil
+		for _, target := range distinct {
+			required = append(required, managedProviderPreflightAgent{config: target.Actor, plan: target.Plan})
+		}
 		if err := checks.validateTargets(t.Context(), cfg, resolver, required); err != nil {
 			t.Fatal(err)
 		}
 		for key := range checks.answers {
-			if key.concreteModel == "distinct-model" {
+			if key.concreteModel == "retained-model" {
 				delete(checks.answers, key)
 			}
 		}
@@ -1017,11 +1019,11 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 		}
 		for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
 			modelRefusal.Store(int32(status))
-			before := calls.Load()
-			_, err := ObserveManagedProviderBootChecks(t.Context(), cfg, source, options, distinct, nil, nil, nil, "")
+			before, beforeRetained := calls.Load(), retainedCalls.Load()
+			admitted, err := ObserveManagedProviderBootChecks(t.Context(), cfg, source, options, distinct, nil, nil, nil, "")
 			failure, ok := runtimefailures.As(err)
-			if !ok || failure.Failure.Detail.Attributes["status"] != status || calls.Load() != before+2 {
-				t.Fatalf("startup did not refuse the distinct model's HTTP %d without retry: %v", status, err)
+			if admitted != nil || !ok || failure.Failure.Detail.Attributes["status"] != status || calls.Load() != before+2 || retainedCalls.Load() != beforeRetained+1 {
+				t.Fatalf("startup did not refuse the retained model's HTTP %d without retry: %v", status, err)
 			}
 		}
 	})
