@@ -880,7 +880,7 @@ func (e *Executor) stepJoin(frame *executionFrame) (bool, error) {
 	if !ok {
 		return false, e.joinArrivalFailure(frame, failures.ClassUnexpectedArrival, "join_output_missing", spec, entry.Key(), member)
 	}
-	disposition, err := activation.AddProjected(member, output, e.arrivalOutputProjection(ref))
+	disposition, err := activation.AddProjected(member, output, e.arrivalOutputSchema(ref))
 	if err != nil {
 		return false, err
 	}
