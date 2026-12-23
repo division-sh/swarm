@@ -106,7 +106,7 @@ func tierRecordCommand(t *testing.T, script, tier, outcome, output, wrong string
 	}
 	command := exec.Command("bash", "-c", script)
 	command.Dir = dir
-	command.Env = append(os.Environ(), "TIER="+tier, "PROOF_RESULT="+outcome, "PLAN_DIGEST=plan", "SELECTION_CHECK="+selection.CheckName(42, 2), "SELECTION_DIGEST="+selection.Digest(), "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=2", "GITHUB_STEP_SUMMARY="+output)
+	command.Env = append(os.Environ(), "TIER="+tier, "PROOF_RESULT="+outcome, "PLAN_DIGEST=plan", "PLAN_ATTEMPT=2", "EXECUTION_SHA=source", "SELECTION_CHECK="+selection.CheckName(42, 2), "SELECTION_DIGEST="+selection.Digest(), "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=3", "GITHUB_STEP_SUMMARY="+output)
 	return command
 }
 
