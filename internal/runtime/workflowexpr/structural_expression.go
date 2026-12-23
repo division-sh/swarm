@@ -563,6 +563,11 @@ func validateWorkflowResultType(compiled *cel.Ast, provider *workflowStructuralT
 		}
 		actual = output.Parameters()[0]
 	}
+	if target := opts.StateWriteType; target != nil {
+		if checked := compiled.NativeRep(); checked != nil && disjointStateWriteType(checked, checked.Expr(), actual, provider, *target) {
+			return fmt.Errorf("result type %s cannot fit the state write", actual)
+		}
+	}
 	if opts.ResultType == nil {
 		return nil
 	}
@@ -588,6 +593,64 @@ func validateWorkflowResultType(compiled *cel.Ast, provider *workflowStructuralT
 		}
 	}
 	return validateWorkflowContainerResultWithType(checked, expr, provider, *opts.ResultType, "result", actual)
+}
+
+// Unlike exact schema assignability, a state write is accepted whenever its
+// checked carrier can contain a value the runtime normalizer would accept.
+func disjointStateWriteType(checked *celast.AST, expr celast.Expr, actual *cel.Type, provider *workflowStructuralTypeProvider, target runtimecontracts.ResolvedCatalogType) bool {
+	if actual == nil || actual == cel.DynType || target.Kind == runtimecontracts.CatalogTypeDynamic {
+		return false
+	}
+	if actual == cel.NullType {
+		return true
+	}
+	if actual == cel.TimestampType {
+		return target.Kind != runtimecontracts.CatalogTypeText
+	}
+	source, known := provider.resolvedType(actual)
+	switch actual.TypeName() {
+	case "list":
+		source.Kind, known = runtimecontracts.CatalogTypeList, true
+	case "map":
+		source.Kind, known = runtimecontracts.CatalogTypeMap, true
+	}
+	if !known {
+		return false
+	}
+	switch {
+	case target.Kind == runtimecontracts.CatalogTypeInteger || target.Kind == runtimecontracts.CatalogTypeNumber:
+		return source.Kind != runtimecontracts.CatalogTypeInteger && source.Kind != runtimecontracts.CatalogTypeNumber
+	case target.Kind == runtimecontracts.CatalogTypeList && target.Element != nil && expr.Kind() == celast.ListKind:
+		for i, item := range expr.AsList().Elements() {
+			if !expr.AsList().IsOptional(int32(i)) && disjointStateWriteType(checked, item, checked.GetType(item.ID()), provider, *target.Element) {
+				return true
+			}
+		}
+	case target.Kind == runtimecontracts.CatalogTypeObject || target.Kind == runtimecontracts.CatalogTypeMap:
+		return source.Kind != runtimecontracts.CatalogTypeObject && source.Kind != runtimecontracts.CatalogTypeMap ||
+			disjointStateWriteMap(checked, expr, provider, target)
+	}
+	return source.Kind != target.Kind
+}
+
+func disjointStateWriteMap(checked *celast.AST, expr celast.Expr, provider *workflowStructuralTypeProvider, target runtimecontracts.ResolvedCatalogType) bool {
+	if expr.Kind() != celast.MapKind {
+		return false
+	}
+	for _, entry := range expr.AsMap().Entries() {
+		pair := entry.AsMapEntry()
+		member := target.Value
+		if key := pair.Key(); target.Kind == runtimecontracts.CatalogTypeObject && key.Kind() == celast.LiteralKind {
+			name, _ := key.AsLiteral().Value().(string)
+			if field, ok := target.Field(name); ok {
+				member = &field.Type
+			}
+		}
+		if !pair.IsOptional() && member != nil && disjointStateWriteType(checked, pair.Value(), checked.GetType(pair.Value().ID()), provider, *member) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateWorkflowContainerResult(checked *celast.AST, expr celast.Expr, provider *workflowStructuralTypeProvider, target runtimecontracts.ResolvedCatalogType, path string) error {

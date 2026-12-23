@@ -146,6 +146,7 @@ type ValueExpressionOptions struct {
 	ItemType               *runtimecontracts.ResolvedCatalogType
 	ResultType             *runtimecontracts.ResolvedCatalogType
 	ResultOptional         bool
+	StateWriteType         *runtimecontracts.ResolvedCatalogType
 	AllowAccumulated       bool
 }
 

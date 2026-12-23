@@ -251,6 +251,13 @@ func definition(class Class, taskFailure, retryable, deterministic bool, message
 }
 
 func (def Definition) message(detail Detail) string {
+	if detail.Code == "schema_validation_failed" {
+		field, _ := detail.Attributes["state_write_field"].(string)
+		expected, _ := detail.Attributes["expected_type"].(string)
+		if field != "" && expected != "" {
+			return fmt.Sprintf("Field %s must fit declared type %s", field, expected)
+		}
+	}
 	if def.Class == ClassLifecycleConflict && detail.Code == "run_fork_write_conflict" {
 		return "Another writer changed the run while the fork was being written. That write was rolled back. If you used an idempotency key, try the same request again with that key; otherwise ask an operator to check for an existing fork before retrying."
 	}

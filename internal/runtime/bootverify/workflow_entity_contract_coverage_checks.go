@@ -24,6 +24,7 @@ type wave1WriteTarget struct {
 	WriteIndex    int
 	HasWriteIndex bool
 	Operation     runtimecontracts.WorkflowDataOperation
+	Value         runtimecontracts.ExpressionValue
 }
 
 func (t wave1WriteTarget) flowID() string { return t.Node.FlowPath() }
@@ -122,6 +123,7 @@ func (c *checkerContext) entityWriteTargetCompliance() []Finding {
 		if !target.Entity || strings.TrimSpace(target.Field) == "" {
 			continue
 		}
+		c.entityWriteTargetComplianceFindings = append(c.entityWriteTargetComplianceFindings, c.literalStateWriteFindings(target)...)
 		key := strings.Join([]string{target.Node.Key(), target.EventType, target.Kind, target.Target}, "|")
 		if _, ok := seen[key]; ok {
 			continue
@@ -416,7 +418,7 @@ func wave1ScopedNodeRecords(source semanticview.Source) []runtimecontracts.Scope
 
 func wave1HandlerWriteTargets(node runtimeidentity.ExecutableNode, eventType string, handler runtimecontracts.SystemNodeEventHandler) []wave1WriteTarget {
 	out := make([]wave1WriteTarget, 0)
-	addIndexed := func(kind, target string, writeIndex int, hasWriteIndex bool, operation runtimecontracts.WorkflowDataOperation) {
+	addIndexed := func(kind, target string, writeIndex int, hasWriteIndex bool, operation runtimecontracts.WorkflowDataOperation, value runtimecontracts.ExpressionValue) {
 		write := wave1ParseWriteTarget(node, eventType, kind, target)
 		if strings.TrimSpace(write.Target) == "" {
 			return
@@ -424,15 +426,16 @@ func wave1HandlerWriteTargets(node runtimeidentity.ExecutableNode, eventType str
 		write.WriteIndex = writeIndex
 		write.HasWriteIndex = hasWriteIndex
 		write.Operation = operation
+		write.Value = value
 		out = append(out, write)
 	}
-	add := func(kind, target string) { addIndexed(kind, target, 0, false, "") }
+	add := func(kind, target string) { addIndexed(kind, target, 0, false, "", runtimecontracts.ExpressionValue{}) }
 	addRuleTargets := func(scope string, rule runtimecontracts.HandlerRuleEntry) {
 		for writeIndex, write := range rule.DataAccumulation.Writes {
 			if write.IsContainedOperation() {
 				continue
 			}
-			addIndexed(scope+".data_accumulation", write.Target(), writeIndex, true, write.Operation)
+			addIndexed(scope+".data_accumulation", write.Target(), writeIndex, true, write.Operation, write.Value)
 		}
 		if rule.Compute != nil {
 			add(scope+".compute", rule.Compute.StoreAs)
@@ -445,7 +448,7 @@ func wave1HandlerWriteTargets(node runtimeidentity.ExecutableNode, eventType str
 		if write.IsContainedOperation() {
 			continue
 		}
-		addIndexed("handler.data_accumulation", write.Target(), writeIndex, true, write.Operation)
+		addIndexed("handler.data_accumulation", write.Target(), writeIndex, true, write.Operation, write.Value)
 	}
 	if handler.Compute != nil {
 		add("handler.compute", handler.Compute.StoreAs)

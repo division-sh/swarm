@@ -487,12 +487,16 @@ func pathKind(contract Contract, typeRef string) (string, error) {
 	}
 }
 
+type fieldValueError string
+
+func (e fieldValueError) Error() string { return string(e) }
+
 func fieldTypeError(fieldName, detail string) error {
 	fieldName = strings.TrimSpace(fieldName)
 	if fieldName == "" {
-		return fmt.Errorf("%s", detail)
+		return fieldValueError(detail)
 	}
-	return fmt.Errorf("field %s %s", fieldName, detail)
+	return fieldValueError("field " + fieldName + " " + detail)
 }
 
 func joinFieldName(parent, child string) string {

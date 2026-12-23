@@ -97,6 +97,7 @@ type releaseProcessSpec struct {
 	RetainedLiveExecution       bool
 	Store                       string
 	Dev                         bool
+	Verbose                     bool
 	APIPort                     int
 	MCPListenPort               int
 	MCPListenHost               string
@@ -135,6 +136,9 @@ func startReleaseServe(t *testing.T, options releaseProcessSpec) *releaseServePr
 		workspaceBackend = "host"
 	}
 	args := []string{"serve"}
+	if options.Verbose {
+		args = append(args, "--verbose")
+	}
 	shutdownGrace := options.ShutdownGrace
 	if shutdownGrace == 0 {
 		shutdownGrace = 2 * time.Second
