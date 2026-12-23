@@ -36,13 +36,15 @@ func writeJoinedRetainedSource(t *testing.T, root string) string {
 	writeReleaseFile(t, filepath.Join(source, "schema.yaml"), `stages: {waiting: {}}
 schedules:
   continuity-clock: {every: 24h, emit: continuity.tick}
-inputs: [item.registered, control.seed, control.review, control.finish, work.requested, retry.requested, dead.requested]
+inputs: [item.registered, control.seed, control.review, control.finish, control.join, control.arrived, work.requested, retry.requested, dead.requested]
 outputs: [continuity.tick]
 connect:
   - {event: item.registered, from: ., to: registry, resolution: select-or-create}
   - {event: control.seed, from: ., to: control, resolution: select-or-create}
   - {event: control.review, from: ., to: control, resolution: select}
   - {event: control.finish, from: ., to: control, resolution: select}
+  - {event: control.join, from: ., to: control, resolution: select}
+  - {event: control.arrived, from: ., to: control, resolution: select}
   - {event: work.requested, from: ., to: control, resolution: select}
   - {event: retry.requested, from: ., to: control, resolution: select}
   - {event: dead.requested, from: ., to: control, resolution: select}
@@ -52,10 +54,14 @@ connect:
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"control.seed", "control.review", "control.finish", "work.requested", "retry.requested", "dead.requested"} {
+	for _, name := range []string{"control.seed", "control.review", "control.finish", "control.join", "control.arrived", "work.requested", "retry.requested", "dead.requested"} {
 		raw = append(raw, []byte(name+":\n  _key: key\n  key: text\n")...)
 		if name == "work.requested" {
 			raw = append(raw, []byte("  note: text\n")...)
+		} else if name == "control.join" {
+			raw = append(raw, []byte("  members: [text]\n")...)
+		} else if name == "control.arrived" {
+			raw = append(raw, []byte("  member: text\n  value: text\n")...)
 		}
 	}
 	writeReleaseFile(t, rootEvents, string(raw)+"continuity.tick:\n")
@@ -73,10 +79,11 @@ stages:
       outcomes:
         approve: {advances_to: done}
         reject: {advances_to: done}
+  joining: {}
   done: {final: true}
-inputs: [control.seed, control.review, control.finish, work.requested, retry.requested, dead.requested]
+inputs: [control.seed, control.review, control.finish, control.join, control.arrived, work.requested, retry.requested, dead.requested]
 `,
-		"control/state.yaml":  "key: text\nreply: text\n",
+		"control/state.yaml":  "key: text\nreply: text\nmembers: [text]\n",
 		"control/events.yaml": "memory.replied:\n  key: text\n  text: text\n",
 		"control/nodes.yaml": `owner:
   control.seed:
@@ -84,6 +91,18 @@ inputs: [control.seed, control.review, control.finish, work.requested, retry.req
       writes: [{source_field: key, target_field: key}]
   control.review: {advances_to: review}
   control.finish: {advances_to: done}
+  control.join:
+    data_accumulation:
+      writes: [{source_field: members, target_field: members}]
+    advances_to: joining
+  control.arrived:
+    join:
+      stage: joining
+      members: {from: state.members, by: payload.member}
+      output: payload.value
+      deadline: {after: 1h, from: stage_entry}
+      on_complete: {advances_to: done}
+      on_deadline: {advances_to: waiting}
   memory.replied:
     data_accumulation:
       writes: [{source_field: text, target_field: reply}]
