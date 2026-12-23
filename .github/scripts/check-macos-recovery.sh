@@ -28,7 +28,7 @@ fetch_job_page() {
   return 1
 }
 
-attempt_jobs() {
+read_attempt() {
   local route="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$1/jobs?per_page=30"
   local reply total page=1 pages=()
   while :; do
@@ -43,6 +43,18 @@ attempt_jobs() {
   printf '%s\n' "${pages[@]}" | jq -s .
 }
 
+attempt_jobs() {
+  local deadline=$(( SECONDS + 90 )) pages
+  while (( SECONDS < deadline )) && pages=$(read_attempt "$1"); do
+    if jq -e 'all(.[]; (.jobs | type) == "array") and ((map(.jobs) | add) as $jobs |
+       all(.[]; .total_count == ($jobs | length)) and ($jobs | length) == ([$jobs[].name] | unique | length))' <<<"$pages" >/dev/null; then printf '%s\n' "$pages"; return 0; fi
+    sleep 3 || break
+  done
+  printf 'Run %s, workflow head %s, execution SHA %s: invalid, duplicate or incomplete jobs for attempt %s\n' \
+    "$GITHUB_RUN_ID" "$WORKFLOW_HEAD_SHA" "$EXECUTION_SHA" "$1" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+  return 1
+}
+
 for (( attempt=1; attempt<=GITHUB_RUN_ATTEMPT; attempt++ )); do
   attempt_jobs "$attempt" || exit 1
 done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg execution "$EXECUTION_SHA" --arg check "$SELECTION_CHECK" \
@@ -54,6 +66,8 @@ done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg ex
   def runnerless: complete("cancelled") and .runner_id == 0 and .runner_name == "" and
     .runner_group_id == 0 and .runner_group_name == "" and .steps == [];
   def timestamp: type == "string" and ((try (fromdateiso8601 | todateiso8601) catch null) == .);
+  def skipped_without_execution: complete("skipped") and has("runner_id") and .runner_id == null and
+    .steps == [] and (.started_at | timestamp) and (.completed_at | timestamp);
   def execution:
     if .status == "completed" and (.conclusion | type == "string" and length > 0) and
        (.started_at | timestamp) and (.completed_at | timestamp) and .completed_at >= .started_at and
@@ -66,6 +80,7 @@ done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg ex
     "Independently measured complexity ratchet", "Static checks", "SQLite local smoke", "Semantic smoke proofs"]
     + [$plan[0].batches[].id | "Go proof " + .]) as $required |
   ["Native Linux unused analysis", "Native Darwin unused analysis", "Native union unused checks"] as $skips |
+  ($skips + ["Private workspace base setup (not qualification)", "Publish generated timing model", "Publish protected-master immutable debt analysis", "Master nightly proof"]) as $nonexecution_names |
   if length != $current then blocker("missing attempt history") else . end |
   [to_entries[] | (.key + 1) as $a | .value |
     if type != "array" or length == 0 or any(.[]; (.jobs | type) != "array") then blocker("missing jobs pages for attempt \($a)") else . end |
@@ -77,9 +92,12 @@ done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg ex
   [$jobs[] | select(.run_attempt == $producer)] as $source |
   [$jobs[] | select(.run_attempt == $current)] as $now |
   [$jobs[] | select(.run_attempt < $current and .name == $mac)] as $oldMac |
-  ($source | map({key: .name, value: execution}) | from_entries) as $original |
+  ($source | map({key: .name, value: .}) | from_entries) as $original |
   [$jobs[] | select(.run_attempt > $producer and .name != $mac and .name != "Required test summary" and .name != $check) |
-   execution as $observed | select($observed == null or $original[.name] != $observed)] as $rerun |
+   .name as $name | $original[$name] as $prior |
+   select(if ($nonexecution_names | index($name)) != null and (.conclusion == "skipped" or $prior.conclusion == "skipped")
+          then (skipped_without_execution and ($prior | skipped_without_execution)) | not
+          else execution as $observed | $observed == null or ($prior | execution) != $observed end)] as $rerun |
   if ($rerun|length) != 0 then blocker("not a successful macOS-only retry; jobs without matching producer execution: \($rerun | job_refs)") else . end |
   if ([$now[] | select(.name == $mac and complete("success") and .runner_id > 0 and
         (.runner_id|type) == "number" and (.runner_name|type) == "string" and .runner_name != "" and
