@@ -1,12 +1,14 @@
 package bootverify
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 
 	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/entityruntime"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/runtime/workflowexpr"
 )
 
 func stateWriteOperand(source semanticview.Source, flow, target string, op contracts.WorkflowDataOperation, keyed, indexed bool) (entityruntime.Contract, string, string, bool) {
@@ -59,11 +61,11 @@ func stateWriteExpressionType(source semanticview.Source, flow string, write *co
 	return path, expected, &resolved
 }
 
-func stateWriteExpressionError(path, expected string, err error) error {
-	if expected == "" {
+func stateWriteExpressionError(node, path, expected string, err error) error {
+	if !errors.Is(err, workflowexpr.ErrStateWriteType) {
 		return err
 	}
-	return fmt.Errorf("field %s expects declared type %s; write a value that fits %s: %w", path, expected, expected, err)
+	return fmt.Errorf("%s field %s expects declared type %s; write a value that fits %s: %w", node, path, expected, expected, err)
 }
 
 func literalStateWriteError(value any, expected string, err error) error {

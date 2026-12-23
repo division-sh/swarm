@@ -175,11 +175,11 @@ func (c *checkerContext) dataAccumulationExpressions() []Finding {
 				path, expected, operand := stateWriteExpressionType(c.source, nodeRef.FlowPath(), expr.DataWrite)
 				options.StateWriteType = operand
 				if err := workflowexpr.ValidateValueExpressionWithOptions(expr.Expression, options); err != nil {
-					err = c.authoredExpressionError(record, eventType, expr, stateWriteExpressionError(path, expected, err))
+					err = c.authoredExpressionError(record, eventType, expr, stateWriteExpressionError(executableNodeDiagnostic(nodeRef), path, expected, err))
 					c.dataAccumulationExprFindings = append(c.dataAccumulationExprFindings, Finding{
 						CheckID:  "data_accumulation_expression_validation",
 						Severity: "error",
-						Message:  fmt.Sprintf("%s handler %s %s %q is invalid for data_accumulation.writes[].value: %v", executableNodeDiagnostic(nodeRef), eventType, expr.Kind, expr.Expression, err),
+						Message:  fmt.Sprintf("node %s handler %s %s %q is invalid for data_accumulation.writes[].value: %v", nodeID, eventType, expr.Kind, expr.Expression, err),
 						Location: nodeID,
 					})
 				}

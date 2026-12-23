@@ -1,6 +1,7 @@
 package workflowexpr
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,6 +13,8 @@ import (
 )
 
 const workflowStructuralTypePrefix = "swarm.workflow.structural."
+
+var ErrStateWriteType = errors.New("result type cannot fit the state write")
 
 type workflowStructuralField struct {
 	name       string
@@ -565,7 +568,7 @@ func validateWorkflowResultType(compiled *cel.Ast, provider *workflowStructuralT
 	}
 	if target := opts.StateWriteType; target != nil {
 		if checked := compiled.NativeRep(); checked != nil && disjointStateWriteType(checked, checked.Expr(), actual, provider, *target) {
-			return fmt.Errorf("result type %s cannot fit the state write", actual)
+			return fmt.Errorf("%w: %s", ErrStateWriteType, actual)
 		}
 	}
 	if opts.ResultType == nil {
@@ -598,11 +601,11 @@ func validateWorkflowResultType(compiled *cel.Ast, provider *workflowStructuralT
 // Unlike exact schema assignability, a state write is accepted whenever its
 // checked carrier can contain a value the runtime normalizer would accept.
 func disjointStateWriteType(checked *celast.AST, expr celast.Expr, actual *cel.Type, provider *workflowStructuralTypeProvider, target runtimecontracts.ResolvedCatalogType) bool {
-	if actual == nil || actual == cel.DynType || target.Kind == runtimecontracts.CatalogTypeDynamic {
+	if actual == nil || actual == cel.DynType {
 		return false
 	}
-	if actual == cel.NullType {
-		return true
+	if actual == cel.NullType || target.Kind == runtimecontracts.CatalogTypeDynamic {
+		return actual == cel.NullType
 	}
 	if actual == cel.TimestampType {
 		return target.Kind != runtimecontracts.CatalogTypeText

@@ -45,6 +45,7 @@ func TestDataAccumulationWriteValueAdmission(t *testing.T) {
 		{"timestamp", "payload.text", false}, {"uuid", "payload.text", false}, {"Status", "payload.text", false},
 		{"integer", "payload.number", false}, {"[integer]", "[]", false}, {"[integer]", "[payload.text]", true},
 		{"Record", "{'ready': payload.text}", true}, {"Record", "{'ready': payload.text == 'ready'}", false},
+		{"json", "(null)", true},
 	} {
 		t.Run(cell.target+"/"+cell.expr, func(t *testing.T) {
 			report := stateWriteReport(t, cell.target, c.CELExpression(cell.expr))
