@@ -464,6 +464,49 @@ func TestScaffoldAdmittedArchetypesRunUneditedZeroCredentialSQLite(t *testing.T)
 	}
 }
 
+func TestSwarmTestImportedStarterScenariosRunOnlyWhenSelected(t *testing.T) {
+	isolateCLIAPIConfigEnv(t)
+	unsetStoreSelectorEnv(t)
+	parent := filepath.Join(t.TempDir(), "parent")
+	copyReleaseFixtureTree(t, filepath.Join(repoRootForTest(), "examples/routing/root-ingress"), parent)
+	child := filepath.Join(parent, "child")
+	copyReleaseFixtureTree(t, filepath.Join(repoRootForTest(), "internal/cliapp/archetypes/zero-agent-automation"), child)
+	for _, row := range []struct {
+		name    string
+		args    []string
+		want    string
+		refusal bool
+	}{
+		// The child's unwired input remains independently invalid in this parent.
+		{"verify_unwired_parent", []string{"verify", "--portable", "."}, "[BLOCKER] input_pin_wiring @ child", true},
+		{"verify_child", []string{"verify", "--portable", "child"}, "verify ok", false},
+		{"explicit_child_file_from_parent", []string{"test", ".", "child/tests/smoke.yaml"}, "not an admitted YAML member", true},
+		{"run_child", []string{"test", "child"}, "swarm test ok: scenarios=1", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			code := executeCLIFrom(t.Context(), parent, row.args, &out, &errOut, nil)
+			if (code != 0) != row.refusal || !strings.Contains(out.String()+errOut.String(), row.want) {
+				t.Fatalf("swarm %v exit=%d, want %q (refusal=%t)\n%s\n%s",
+					row.args, code, row.want, row.refusal, out.String(), errOut.String())
+			}
+		})
+	}
+	t.Run("verify_parent_with_provider_owned_child_input", func(t *testing.T) {
+		parent := filepath.Join(t.TempDir(), "parent")
+		copyReleaseFixtureTree(t, filepath.Join(repoRootForTest(), "examples/routing/root-ingress"), parent)
+		var out, errOut bytes.Buffer
+		if code := executeCLIFrom(t.Context(), parent, []string{"new", "webhook-responder", "--output", "child"}, &out, &errOut, nil); code != 0 {
+			t.Fatalf("swarm new webhook-responder exit=%d\n%s\n%s", code, out.String(), errOut.String())
+		}
+		out.Reset()
+		errOut.Reset()
+		if code := executeCLIFrom(t.Context(), parent, []string{"verify", "--portable"}, &out, &errOut, nil); code != 0 || !strings.Contains(out.String(), "verify ok") {
+			t.Fatalf("parent verify exit=%d\n%s\n%s", code, out.String(), errOut.String())
+		}
+	})
+}
+
 func TestServedParityHarnessPublicMockApprovalLifecycle(t *testing.T) {
 	servedparity.Run(t, servedparity.MustScenario(servedparity.ScenarioPublicMockApprovalLifecycle), runServedPublicMockApprovalBackendProof)
 }

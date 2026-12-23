@@ -526,28 +526,16 @@ func scenarioTestFilesByLabel(artifact *sourceartifact.AdmittedSourceArtifact) (
 		return nil, fmt.Errorf("scenario discovery requires an admitted flow tree")
 	}
 	byLabel := map[string]scenarioTestFile{}
-	var visit func(*sourceartifact.FlowNode) error
-	visit = func(flow *sourceartifact.FlowNode) error {
-		for _, label := range flow.Resources("tests") {
-			ext := strings.ToLower(path.Ext(label))
-			if ext != ".yaml" && ext != ".yml" {
-				continue
-			}
-			entry, ok := artifact.Entry(label)
-			if !ok {
-				return fmt.Errorf("scenario resource %q is missing from its admitted source artifact", label)
-			}
-			byLabel[label] = scenarioTestFile{Path: label, FlowID: flow.Path(), Raw: entry.Bytes()}
+	for _, label := range root.Resources("tests") {
+		ext := strings.ToLower(path.Ext(label))
+		if ext != ".yaml" && ext != ".yml" {
+			continue
 		}
-		for _, child := range flow.Children() {
-			if err := visit(child); err != nil {
-				return err
-			}
+		entry, ok := artifact.Entry(label)
+		if !ok {
+			return nil, fmt.Errorf("scenario resource %q is missing from its admitted source artifact", label)
 		}
-		return nil
-	}
-	if err := visit(root); err != nil {
-		return nil, err
+		byLabel[label] = scenarioTestFile{Path: label, FlowID: root.Path(), Raw: entry.Bytes()}
 	}
 	return byLabel, nil
 }

@@ -45,6 +45,18 @@ func BuildRequirementIndex(source semanticview.Source) map[string][]Requirement 
 	for _, scope := range source.FlowScopes() {
 		appendToolRequirements(index, source, strings.TrimSpace(scope.ID), scope.Tools)
 	}
+	return appendNonToolRequirements(source, index)
+}
+
+func BuildUsedToolRequirementIndex(source semanticview.Source, uses []semanticview.CredentialToolUse) map[string][]Requirement {
+	index := map[string][]Requirement{}
+	for _, use := range uses {
+		appendToolRequirement(index, source, use.FlowPath, use.ToolID, use.Entry)
+	}
+	return appendNonToolRequirements(source, index)
+}
+
+func appendNonToolRequirements(source semanticview.Source, index map[string][]Requirement) map[string][]Requirement {
 	appendPolicyCredentialRequirements(index, source, "")
 	for _, scope := range source.FlowScopes() {
 		appendPolicyCredentialRequirements(index, source, strings.TrimSpace(scope.ID))
@@ -57,18 +69,17 @@ func BuildRequirementIndex(source semanticview.Source) map[string][]Requirement 
 
 func appendToolRequirements(index map[string][]Requirement, source semanticview.Source, flowID string, entries map[string]runtimecontracts.ToolSchemaEntry) {
 	for name, entry := range entries {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		for _, key := range entry.Credentials() {
-			storeKey, mapped := semanticview.CredentialStoreKeyForFlow(source, flowID, key)
-			if mapped && storeKey == "" {
-				continue
-			}
-			if storeKey == "" {
-				continue
-			}
+		appendToolRequirement(index, source, flowID, name, entry)
+	}
+}
+
+func appendToolRequirement(index map[string][]Requirement, source semanticview.Source, flowID, name string, entry runtimecontracts.ToolSchemaEntry) {
+	if name = strings.TrimSpace(name); name == "" {
+		return
+	}
+	for _, key := range entry.Credentials() {
+		storeKey, _ := semanticview.CredentialStoreKeyForFlow(source, flowID, key)
+		if storeKey != "" {
 			index[storeKey] = append(index[storeKey], Requirement{Kind: "tool", Name: name})
 		}
 	}
@@ -103,6 +114,10 @@ func appendPolicyCredentialRequirement(index map[string][]Requirement, source se
 }
 
 func Describe(ctx context.Context, store Store, source semanticview.Source, key string) (Descriptor, error) {
+	return DescribeRequirement(ctx, store, key, BuildRequirementIndex(source)[strings.TrimSpace(key)])
+}
+
+func DescribeRequirement(ctx context.Context, store Store, key string, requiredBy []Requirement) (Descriptor, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return Descriptor{}, fmt.Errorf("credential key is required")
@@ -111,7 +126,6 @@ func Describe(ctx context.Context, store Store, source semanticview.Source, key 
 	if err != nil {
 		return Descriptor{}, err
 	}
-	index := BuildRequirementIndex(source)
 	return Descriptor{
 		Key:        meta.Key,
 		Present:    meta.Present,
@@ -119,7 +133,7 @@ func Describe(ctx context.Context, store Store, source semanticview.Source, key 
 		Writable:   meta.Writable,
 		Shadowed:   meta.Shadowed,
 		UpdatedAt:  meta.UpdatedAt,
-		RequiredBy: append([]Requirement{}, index[key]...),
+		RequiredBy: append([]Requirement{}, requiredBy...),
 		sourceFact: meta.SourceFact(),
 	}, nil
 }
