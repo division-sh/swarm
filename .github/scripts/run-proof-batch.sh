@@ -4,6 +4,7 @@ set -euo pipefail
 plan=test-results/plan/proof-plan.json
 mkdir -p test-results/evidence
 go run ./cmd/swarm-test-timing -assert-execution-sha -plan "$plan" -execution-sha "$(git rev-parse HEAD)"
+awk -F ': *' '/^model name[[:space:]]*:/ { print "Runner processor model: " $2; found=1; exit } END { if (!found) print "Runner processor model: unavailable" }' /proc/cpuinfo 2>/dev/null || echo 'Runner processor model: unavailable'
 mapfile -t units < <(jq -er --arg id "$BATCH_ID" '.batches[] | select(.id == $id) | .units[]' "$plan")
 test "${#units[@]}" -gt 0
 failed=0
