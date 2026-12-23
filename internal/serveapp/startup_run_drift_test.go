@@ -43,6 +43,7 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 	heldID := seedServedRunCreatingEvent(t, rt.Runtime, "work.requested", []byte(`{"seed":true}`), "drift-held").RunID
 	entity := requireServedEventPublishEntityState(t, rt.DB, backend, heldID, "", "review")
 	waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, heldID)
+	requireServedRunStatus(t, rt.Endpoint, heldID, "live")
 	if heldID == siblingID {
 		t.Fatal("fixture did not create an independent same-source sibling")
 	}
@@ -66,8 +67,8 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 	assertHeldRunStatus(t, rt.Endpoint, heldID, oldBundle)
 	var sibling struct{ Run operatorread.RunHeader }
 	requireServedJSONRPCResult(t, rt.Endpoint, "run.get", map[string]any{"run_id": siblingID}, &sibling)
-	if sibling.Run.BundleHash != rt.BundleHash || sibling.Run.Status != "paused" {
-		t.Fatalf("healthy same-source sibling not upgraded: %+v", sibling.Run)
+	if sibling.Run.BundleHash != oldBundle || sibling.Run.Status != "paused" {
+		t.Fatalf("boot did not preserve the healthy paused sibling's source: %+v", sibling.Run)
 	}
 	params := map[string]any{"run_id": heldID, "idempotency_key": "continue-held"}
 	if result := requestServedJSONRPC(t, rt.Endpoint, "run.continue", params); result.Error == nil {
@@ -81,6 +82,7 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 	requireServedOKJSONRPC(t, rt.Endpoint, "mailbox.decide", lifecycleGateDecisionParams(t, rt, siblingID, "approve"))
 	requireServedEventPublishEntityState(t, rt.DB, backend, siblingID, "", "done")
 	requireServedOKJSONRPC(t, rt.Endpoint, "run.stop", map[string]any{"run_id": heldID, "idempotency_key": "stop-held"})
+	requireServedRunStatus(t, rt.Endpoint, heldID, "cancelled")
 }
 
 func replaceDriftFixtureSource(t *testing.T, root, file, old, next string) {
