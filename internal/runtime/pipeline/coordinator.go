@@ -90,6 +90,7 @@ type PipelineCoordinator struct {
 	channelActivations     *runtimechannelactivation.Owner
 	nativeChannelExecution func(context.Context, channelonboarding.CompiledActivation) (sessionexecution.Channel, error)
 	sourceArtifactFact     runtimecorrelation.SourceArtifactFact
+	sourcePrices           *runtimerunlifecycle.SourcePriceFact
 	runBundleAvailability  RunBundleAvailabilityReader
 	decisionCardCadence    decisioncard.CadencePolicy
 	executionPosture       executionposture.Posture
@@ -137,6 +138,7 @@ type PipelineCoordinatorOptions struct {
 	ChannelActivations               *runtimechannelactivation.Owner
 	NativeChannelExecution           func(context.Context, channelonboarding.CompiledActivation) (sessionexecution.Channel, error)
 	SourceArtifactFact               runtimecorrelation.SourceArtifactFact
+	SourcePrices                     *runtimerunlifecycle.SourcePriceFact
 	RunBundleAvailability            RunBundleAvailabilityReader
 	DecisionCardCadence              decisioncard.CadencePolicy
 	TestEntityStateHook              func(entityID, state string)
@@ -385,6 +387,7 @@ func newPipelineCoordinatorWithOptions(bus Bus, opts PipelineCoordinatorOptions,
 		channelActivations:               opts.ChannelActivations,
 		nativeChannelExecution:           opts.NativeChannelExecution,
 		sourceArtifactFact:               opts.SourceArtifactFact,
+		sourcePrices:                     opts.SourcePrices,
 		runBundleAvailability:            opts.RunBundleAvailability,
 		decisionCardCadence:              opts.DecisionCardCadence.Normalize(),
 		executionPosture:                 opts.ExecutionPosture,

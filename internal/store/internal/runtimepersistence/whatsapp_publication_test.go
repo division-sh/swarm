@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"net/http"
 	"reflect"
 	"testing"
@@ -92,7 +93,7 @@ ack: {mode: durable_before_dispatch}
 				t.Fatal(err)
 			}
 			t.Cleanup(lease.Release)
-			standing, err := workflow.ReconcileFlowRun(ctx, candidate, fact)
+			standing, err := workflow.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, ctx, candidate.FlowPath), candidate, fact)
 			if err != nil {
 				t.Fatal(err)
 			}
