@@ -21,6 +21,10 @@ func TestConnectedEventAcceptanceKeepsConstrainedFieldGuarantees(t *testing.T) {
 	wide := map[string]any{"type": "string", "enum": []any{"one", "two"}}
 	nullable := map[string]any{"type": "string", "nullable": true}
 	optional := object(false, map[string]any{"column": text}, nil)
+	list := func(items map[string]any) map[string]any {
+		return map[string]any{"type": "array", "items": items}
+	}
+	withExtra := object(false, map[string]any{"column": text, "extra": text}, []string{"column"})
 	for _, row := range []struct {
 		name        string
 		sent, wants map[string]any
@@ -34,7 +38,15 @@ func TestConnectedEventAcceptanceKeepsConstrainedFieldGuarantees(t *testing.T) {
 		{"optional can be absent", object(false, nil, nil), optional, ""},
 		{"open sender may still supply invalid optional", object(true, nil, nil), optional, "payload.column"},
 		{"nested constraints", record(record(text)), record(record(uuid)), "payload.column.column"},
-		{"additional known record fields", object(false, map[string]any{"column": text, "extra": text}, []string{"column"}), record(text), ""},
+		{"additional known record fields", withExtra, record(text), ""},
+		{"list format can narrow sender", list(uuid), list(text), ""},
+		{"list cannot weaken format guarantee", list(text), list(uuid), "payload[]"},
+		{"list record fields", list(withExtra), list(record(text)), ""},
+		{"nested list missing required field", list(list(optional)), list(list(record(text))), "payload[][].column"},
+		{"list nullable is not a guarantee", list(nullable), list(text), "payload[]"},
+		{"list enum superset", list(wide), list(narrow), "payload[]"},
+		{"list open sender may supply invalid optional", list(object(true, nil, nil)), list(optional), "payload[].column"},
+		{"list length remains constrained", list(uuid), map[string]any{"type": "array", "items": text, "minItems": 1}, "payload"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := connectedEventMismatch(row.sent, row.wants, "payload"); got != row.badField {
