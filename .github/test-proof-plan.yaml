@@ -1031,7 +1031,7 @@ units:
       - github.com/division-sh/swarm/internal/serveapp
     run: '^TestServed([M-OQ-Z].*|P($|[^u].*))$'
     required_children:
-      TestServedStartupHoldsDriftedRunBeforeUpgradeBothStores: [sqlite/ordinary_timer, sqlite/selected_unissued, postgres/ordinary_timer, postgres/selected_unissued]
+      TestServedStartupHoldsDriftedRunBeforeUpgradeBothStores: [sqlite/ordinary_timer, sqlite/selected_unissued, sqlite/handed_off_paused_landing, postgres/ordinary_timer, postgres/selected_unissued, postgres/handed_off_paused_landing]
       TestServedRetainedJoinOutcomeWaitHeldOccurrenceBothStores: [default_sqlite/separate_false/attempt_1, default_sqlite/separate_false/attempt_2, default_sqlite/separate_true/attempt_1, default_sqlite/separate_true/attempt_2, explicit_postgres/separate_false/attempt_1, explicit_postgres/separate_false/attempt_2, explicit_postgres/separate_true/attempt_1, explicit_postgres/separate_true/attempt_2]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty

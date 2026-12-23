@@ -12,11 +12,13 @@ import (
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil"
@@ -28,6 +30,7 @@ func TestServedStartupHoldsDriftedRunBeforeUpgradeBothStores(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			t.Run("ordinary_timer", func(t *testing.T) { proveServeHoldsDriftedRun(t, backend) })
 			t.Run("selected_unissued", func(t *testing.T) { proveServeHoldsUnissuedSelectedFork(t, backend) })
+			t.Run("handed_off_paused_landing", func(t *testing.T) { proveServeHoldsHandedOffStandingFork(t, backend) })
 		})
 	}
 }
@@ -204,6 +207,81 @@ func proveServeHoldsUnissuedSelectedFork(t *testing.T, backend string) {
 		if code := p.stop(); code != 0 {
 			t.Fatalf("selected held serve exit: %d", code)
 		}
+	}
+}
+
+func proveServeHoldsHandedOffStandingFork(t *testing.T, backend string) {
+	root := startupDriftSource(t, true)
+	replaceDriftFixtureSource(t, root, "schema.yaml", "  - work.requested\n", "  - work.requested\n  - inbound.telegram.raw\n  - account.assigned\n")
+	replaceDriftFixtureSource(t, root, "state.yaml", "verdict: text\n", "verdict: text\noperator_account: text\n")
+	replaceDriftFixtureSource(t, root, "events.yaml", "work.requested:\n", "account.assigned:\n  operator_account: text\nwork.requested:\n")
+	replaceDriftFixtureSource(t, root, "nodes.yaml", "requester:\n", "account:\n  account.assigned:\n    data_accumulation:\n      writes: [{target_field: operator_account, value: payload.operator_account}]\nrequester:\n")
+	opts := startupDriftServeOptions(t, backend, root)
+	var selected any
+	var readback lifecycleGateRestartReadback
+	var deliveries servedRunDeliveryReader
+	captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) {
+		selected = p.deps.EventStore
+		readback = p.deps.EventStore.(lifecycleGateRestartReadback)
+		deliveries = p.deps.DeliveryStore.SummarizeRun
+	})
+	first, endpoint := startDriftFixtureServe(t, opts)
+	rt := servedTestProcessRuntime(t, first)
+	hash := rt.Options.SourceArtifactFact.BundleHash()
+	if targets, err := rt.PlanStandingTargets(); err != nil || len(targets) != 1 || targets[0].FlowPath != "." {
+		t.Fatalf("fixture did not prepare a standing root: %d targets err=%v", len(targets), err)
+	}
+	source := requireSingleServedStandingRun(t, endpoint, hash, ".")
+	child := requireSelectedForkExecutionRPCResult(t, endpoint, map[string]any{
+		"source_run_id": source.RunID, "bundle_hash": hash, "idempotency_key": "drift-handed-off-fork",
+	}).ForkRunID
+	if state, err := storetest.ReadSelectedExecutionStorage(t.Context(), selected, child); err != nil || state.State != "closed" || state.RunStatus != "live" {
+		t.Fatalf("fixture did not finish the exact standing handoff: %+v err=%v", state, err)
+	}
+	publish := func(endpoint, runID string) {
+		t.Helper()
+		requireServedEventPublishRPCResult(t, endpoint, map[string]any{
+			"event_name": "work.requested", "run_id": runID, "payload": map[string]any{"seed": true}, "idempotency_key": "seed-" + runID,
+		})
+		waitServedRunDeliveryQuiescence(t, deliveries, runID)
+	}
+	publish(endpoint, child)
+	timer := readDriftFixtureTimer(t, readback, child)
+	requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": child})
+	landing, found, err := selected.(runlifecycle.LandingRunReader).LoadLandingRun(t.Context(), runlifecycle.LiveRunScope{FlowPath: "."})
+	if err != nil || !found || landing.RunID != child || landing.State != runlifecycle.StatePaused || landing.Source.BundleHash() != hash {
+		t.Fatalf("fixture is not the exact paused same-source landing: %+v found=%t err=%v", landing, found, err)
+	}
+	ctx := servedRuntimeProofAuthorActivityContext(t, rt, hash)
+	if err := storetest.CorruptRegistryVerdict(ctx, selected, child, timer.EntityID, "drift-handed-off-witness"); err != nil {
+		t.Fatal(err)
+	}
+	history := storetest.ObserveEntityMutationHistory(t, ctx, selected, child)
+	if code := first.stop(); code != 0 {
+		t.Fatalf("setup serve exit: %d", code)
+	}
+	contexts := make(chan *runtime.RuntimeContextManager, 1)
+	opts.TestRuntimeContextsReadyHook = func(manager *runtime.RuntimeContextManager) { contexts <- manager }
+	second, endpoint := startDriftFixtureServe(t, opts)
+	defer second.stop()
+	assertHeldRunStatus(t, endpoint, child, hash)
+	loaded, ok := (<-contexts).LookupBundleHash(hash)
+	if !ok {
+		t.Fatal("restart did not publish the same source")
+	}
+	for _, activation := range loaded.StandingActivations {
+		if activation.RunID == child {
+			t.Fatalf("held fork was published for standing activation: %+v", activation)
+		}
+	}
+	requireServedOKJSONRPC(t, endpoint, "run.continue", map[string]any{"run_id": source.RunID})
+	publish(endpoint, source.RunID)
+	requireServedRunStatus(t, endpoint, source.RunID, "live")
+	requireServedRunStatus(t, endpoint, child, "paused")
+	if after := readDriftFixtureTimer(t, readback, child); !reflect.DeepEqual(timer, after) ||
+		len(servedClockEvents(t, endpoint, child, timer.EventType)) != 0 ||
+		!reflect.DeepEqual(history, storetest.ObserveEntityMutationHistory(t, t.Context(), selected, child)) {
+		t.Fatal("startup or healthy work changed the held fork's timer or history")
 	}
 }
 

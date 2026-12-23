@@ -8,6 +8,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
@@ -93,7 +94,7 @@ func (pc *PipelineCoordinator) prepareLiveTargets(ctx context.Context, req LiveT
 			return nil, nil, err
 		}
 		result := LiveTargetMutationResult{Reconciliation: reconciled}
-		if !reconciled.State.Active() || !reconciled.Source.Matches(source) {
+		if mutationlog.StartupHeld(ctx, reconciled.RunID) || !reconciled.State.Active() || !reconciled.Source.Matches(source) {
 			results = append(results, result)
 			continue
 		}
