@@ -167,25 +167,32 @@ func (o SelectedContractExecutionOwner) RecoverSelectedForkContexts(ctx context.
 		SourceLoader: environment.SourceLoader, AgentRuntime: environment.AgentRuntime,
 		AcquireLiveRuntime: environment.AcquireLiveRuntime, LiveContexts: environment.LiveContexts, LiveRuns: environment.LiveRuns,
 	}
+	if err := o.resumeSelectedStartupContinuations(ctx, continuations, request); err != nil {
+		return results, errors.Join(diagnostics, err)
+	}
+	admissionFailed = false
+	return results, diagnostics
+}
+
+func (o SelectedContractExecutionOwner) resumeSelectedStartupContinuations(ctx context.Context, continuations []runfork.SelectedForkRecoveryResult, request SelectedContractExecutionRequest) error {
 	for _, result := range continuations {
 		if err := ctx.Err(); err != nil {
-			return results, errors.Join(diagnostics, err)
+			return err
 		}
 		switch result.Disposition {
 		case runfork.SelectedForkRecoveryActivate:
 			if _, err := o.ActivateRecoveredSelectedFork(ctx, result, request); err != nil {
-				return results, errors.Join(diagnostics, fmt.Errorf("activate recovered selected fork %s: %w", result.RunID, err))
+				return fmt.Errorf("activate recovered selected fork %s: %w", result.RunID, err)
 			}
 		case runfork.SelectedForkRecoveryResume:
 			if _, err := o.ResumeRecoveredSelectedFork(ctx, result, request); err != nil {
-				return results, errors.Join(diagnostics, fmt.Errorf("resume recovered selected fork %s: %w", result.RunID, err))
+				return fmt.Errorf("resume recovered selected fork %s: %w", result.RunID, err)
 			}
 		default:
-			return results, errors.Join(diagnostics, fmt.Errorf("selected fork recovery changed disposition %q", result.Disposition))
+			return fmt.Errorf("selected fork recovery changed disposition %q", result.Disposition)
 		}
 	}
-	admissionFailed = false
-	return results, diagnostics
+	return nil
 }
 
 func admitSelectedRecoverySource(ctx context.Context, reader interface {
@@ -216,10 +223,7 @@ const (
 
 // Boot recognizes these outcomes but never treats one as executable authority.
 func selectedRecoveryActionFor(result runfork.SelectedForkRecoveryResult, entry runfork.SelectedForkRecoveryEntry) (selectedRecoveryAction, error) {
-	if result.RunID != entry.Binding.ForkRunID {
-		return 0, fmt.Errorf("selected recovery result differs from its fork binding")
-	}
-	if err := validateSelectedRecoveryOperation(result, entry); err != nil {
+	if err := validateSelectedRecoveryIdentity(result, entry); err != nil {
 		return 0, err
 	}
 	if len(result.PendingCancellations) != 0 {
@@ -287,6 +291,13 @@ func selectedCancellationRecoveryAction(result runfork.SelectedForkRecoveryResul
 		}
 	}
 	return selectedRecoverySettleCancellations, nil
+}
+
+func validateSelectedRecoveryIdentity(result runfork.SelectedForkRecoveryResult, entry runfork.SelectedForkRecoveryEntry) error {
+	if result.RunID != entry.Binding.ForkRunID {
+		return fmt.Errorf("selected recovery result differs from its fork binding")
+	}
+	return validateSelectedRecoveryOperation(result, entry)
 }
 
 func validateSelectedRecoveryOperation(result runfork.SelectedForkRecoveryResult, entry runfork.SelectedForkRecoveryEntry) error {

@@ -61,18 +61,18 @@ func InspectRetainedActors(ctx context.Context, reader RetainedActorInspectionRe
 		if err := actor.Topology.Validate(); err != nil {
 			return inspection, err
 		}
-		held := mutationlog.StartupHeld(ctx, identity.RunID)
-		if !held {
-			inspection.Observed++
+		projection := &inspection
+		if mutationlog.StartupHeld(ctx, identity.RunID) {
+			// Run the same validation, but don't contribute executable evidence.
+			projection = &RetainedActorInspection{}
 		}
+		projection.Observed++
 		owned, err := reader.ObserveOrdinaryRunSource(ctx, fact, identity.RunID)
 		if err != nil {
 			return inspection, err
 		}
 		if !owned {
-			if !held {
-				inspection.Foreign++
-			}
+			projection.Foreign++
 			continue
 		}
 		projected, changed, err := projectRetainedActorDeclaration(actor, byKey, admission, fact)
@@ -80,22 +80,17 @@ func InspectRetainedActors(ctx context.Context, reader RetainedActorInspectionRe
 			return inspection, err
 		}
 		if projected == nil {
-			if !held {
-				inspection.Retiring++
-			}
+			projection.Retiring++
 			continue
 		}
 		actor = *projected
 		if err := inspectRetainedActorHydrationConfiguration(options, source, &actor.Config); err != nil {
 			return inspection, err
 		}
-		if held {
-			continue
-		}
 		if changed {
-			inspection.Reconciliations++
+			projection.Reconciliations++
 		}
-		inspection.Configurations = append(inspection.Configurations, actor.Config)
+		projection.Configurations = append(projection.Configurations, actor.Config)
 	}
 	return inspection, ctx.Err()
 }

@@ -3146,10 +3146,7 @@ func runnablePipelinePresence(ctx context.Context,
 			}
 			for _, candidate := range page {
 				after = &candidate
-				if mutationlog.StartupHeld(ctx, candidate.runID) {
-					continue
-				}
-				isParked, err := parked(ctx, candidate.runID)
+				isParked, err := pipelineCandidateParked(ctx, candidate.runID, parked)
 				if err != nil {
 					return out, err
 				}
@@ -3167,6 +3164,13 @@ func runnablePipelinePresence(ctx context.Context,
 		}
 	}
 	return out, nil
+}
+
+func pipelineCandidateParked(ctx context.Context, runID string, parked func(context.Context, string) (bool, error)) (bool, error) {
+	if mutationlog.StartupHeld(ctx, runID) {
+		return true, nil
+	}
+	return parked(ctx, runID)
 }
 
 func observeRunnablePipelineCandidate(out *runtimepipelineobligation.GlobalWorkPresence, query runtimepipelineobligation.ClaimQuery, candidate pipelineCandidate) bool {

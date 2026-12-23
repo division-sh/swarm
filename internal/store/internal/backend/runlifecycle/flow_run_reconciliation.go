@@ -50,7 +50,7 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 		return runtimerunlifecycle.FlowRunReconciliation{}, err
 	}
 	out := runtimerunlifecycle.FlowRunReconciliation{LandingRun: current, CommittedMutation: runtimerunlifecycle.MutationExactNoop}
-	if found && mutationlog.StartupHeld(ctx, current.RunID) {
+	if heldLandingRun(ctx, current.RunID, found) {
 		return out, nil
 	}
 	if found {
@@ -95,4 +95,8 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 	}
 	out.Created = true
 	return out, nil
+}
+
+func heldLandingRun(ctx context.Context, runID string, found bool) bool {
+	return found && mutationlog.StartupHeld(ctx, runID)
 }
