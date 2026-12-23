@@ -705,8 +705,11 @@ func selectedRecoveryContinuationDisposition(state runlifecycle.State, record se
 			return "", false, fmt.Errorf("materialized selected recovery requires paused child, got %s", state)
 		}
 	case runfork.ForkOperationActivated:
-		if state != runlifecycle.StateRunning && state != runlifecycle.StatePaused {
-			return "", false, fmt.Errorf("activated selected recovery requires running or paused child, got %s", state)
+		if state != runlifecycle.StateRunning && state != runlifecycle.StatePaused && state != runlifecycle.StateLive {
+			return "", false, fmt.Errorf("activated selected recovery requires running, paused or unfinished live child, got %s", state)
+		}
+		if state == runlifecycle.StateLive && record.state == "closed" {
+			return "", false, nil
 		}
 	default:
 		return "", false, nil

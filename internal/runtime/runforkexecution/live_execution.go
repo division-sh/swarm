@@ -40,6 +40,18 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 		out, finalErr = executePreparedSelectedContractRunFork(ctx, req, current)
 		return finalErr
 	}
+	if req.Recovery != nil {
+		_, activated, err := req.Recovery.ActivatedResult()
+		if err != nil {
+			return out, err
+		}
+		if activated {
+			// The immutable live child is already selected. Recovery only resumes
+			// its unfinished selected executor; it never parks or selects again.
+			err = execute(ctx)
+			return out, err
+		}
+	}
 	if req.LiveRuns == nil || req.LiveContexts == nil {
 		return out, errors.New("live fork requires its durable flow selector and runtime contexts")
 	}
@@ -130,14 +142,19 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 	} else {
 		finalErr = execute(ctx)
 	}
-	if out.Activation.Activated && !out.liveReconciliationAttempted {
-		if !req.liveSelectionHeld {
-			releaseSelection := req.LiveContexts.BeginLiveRunSelection()
-			defer releaseSelection()
-		}
-		finalErr = errors.Join(finalErr, reconcileCommittedLiveFork(context.WithoutCancel(ctx), req.LiveContexts, out.Materialization.ForkRunID))
-	}
+	finalErr = reconcileLiveForkIfNeeded(ctx, req, out, finalErr)
 	return out, finalErr
+}
+
+func reconcileLiveForkIfNeeded(ctx context.Context, req SelectedContractExecutionRequest, out SelectedContractExecutionResult, cause error) error {
+	if !out.Activation.Activated || out.liveReconciliationAttempted {
+		return cause
+	}
+	if !req.liveSelectionHeld {
+		releaseSelection := req.LiveContexts.BeginLiveRunSelection()
+		defer releaseSelection()
+	}
+	return errors.Join(cause, reconcileCommittedLiveFork(context.WithoutCancel(ctx), req.LiveContexts, out.Materialization.ForkRunID))
 }
 
 func acquireSelectedLivePredecessor(ctx context.Context, contexts *runtimepkg.RuntimeContextManager, live runlifecycle.LiveRun, current *PreparedSelectedFork) (*runtimepkg.RuntimeContextUse, error) {
@@ -395,78 +412,14 @@ func (c selectedContractForkLocalRuntimeContainer) activatePrepared(p *PreparedS
 	return c.activateLive(p, req, result)
 }
 
-// Dispatch remains selected until canonical publication settlement. The native
-// activation then checks the exact receipts and parks/transfers in one attempt.
+// Activation commits before the first business publication. The already
+// attached, process-owned selected executor settles the initial cut afterward.
 func (c selectedContractForkLocalRuntimeContainer) activateLive(p *PreparedSelectedFork, req SelectedContractExecutionRequest, result SelectedContractExecutionResult) (out SelectedContractExecutionResult, finalErr error) {
-	out = result
-	runtime := c.attachment.runtime
-	if err := runtime.startExecution(c.attachment.ctx, c.attachment.pipeline, c.diagnostics, p.recoveryFromExecutionID != ""); err != nil {
-		return out, err
+	out, finalErr = c.activateLiveHandoff(p, req, result)
+	if out.Activation.Activated {
+		c.RetainActivated(p, finalErr)
 	}
-	reconcile, err := c.selectedBarrierReconciler()
-	if err != nil {
-		return out, err
-	}
-	continuations, err := deliverycontinuation.NewSelected(c.ports.busDurable.DeliveryLifecycle, c.attachment.deliveryAuthority, p.operation.selected, runtime.bus, func(_ context.Context, cause error) { c.attachment.cancel(cause) }, reconcile)
-	if err != nil {
-		return out, err
-	}
-	if err := runtime.bus.SetDeliveryContinuationOwner(continuations); err != nil {
-		return out, err
-	}
-	if err := c.admitSelectedDeploymentFeeds(c.attachment.ctx); err != nil {
-		return out, err
-	}
-	// Bind fixed-cut ordinals before the first barrier reconciliation.
-	inputs, err := c.commitSelectedInputs()
-	defer func() {
-		for _, input := range inputs {
-			finalErr = errors.Join(finalErr, runtime.bus.AbandonPreparedPublish(context.WithoutCancel(input.ctx), input.prepared))
-		}
-	}()
-	if err != nil {
-		return out, err
-	}
-	if err := continuations.Start(c.attachment.ctx); err != nil {
-		return out, err
-	}
-	retireContinuations := sync.OnceValue(func() error { return continuations.Retire(context.WithoutCancel(c.attachment.ctx)) })
-	defer func() { finalErr = errors.Join(finalErr, retireContinuations()) }()
-	recovered := p.recoveryFromExecutionID != ""
-	if err := c.restoreLiveSelectedWork(continuations, recovered); err != nil {
-		return out, err
-	}
-	if !recovered {
-		if err := c.startSelectedServing(c.attachment.ctx); err != nil {
-			return out, err
-		}
-	}
-	for _, input := range inputs {
-		if err := c.dispatchCommittedInput(input); err != nil {
-			return out, err
-		}
-		out.ExecutedEventCount++
-		out.ForkEvents = append(out.ForkEvents, SelectedContractExecutionForkEvent{
-			SourceEventID: input.sourceEventID, ForkEventID: input.prepared.Event.ID(), EventName: string(input.prepared.Event.Type()),
-		})
-	}
-	if err := c.joinLiveSelectedWork(continuations); err != nil {
-		return out, err
-	}
-	if err := retireContinuations(); err != nil {
-		return out, err
-	}
-	// Stop actors and join accepted work while their selected grant still exists.
-	// Shutdown retires that grant and therefore belongs after the native handoff.
-	if err := runtime.stopExecutionWork(); err != nil {
-		return out, err
-	}
-	// A stopped producer cannot add another selected publication. Drain any
-	// committed event that reached the pipeline after the earlier quiescence cut.
-	if err := runtime.bus.RecoverSelectedRunPipelineToExhaustion(c.attachment.ctx, c.req.ForkRunID); err != nil {
-		return out, err
-	}
-	return c.activateLiveHandoff(p, req, out)
+	return out, finalErr
 }
 
 func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *PreparedSelectedFork, req SelectedContractExecutionRequest, result SelectedContractExecutionResult) (out SelectedContractExecutionResult, finalErr error) {
@@ -538,6 +491,9 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 	if !out.Activation.Activated {
 		return out, errors.Join(err, fmt.Errorf("live handoff was not acknowledged; selected work remains recoverable"))
 	}
+	c.attachment.liveHandoff = req.LiveContexts
+	// Ordinary reconciliation belongs after selected settlement and transfer.
+	out.liveReconciliationAttempted = true
 	if p.forkOperation != nil {
 		record, found, _, projectionErr := p.owner.observeSelectedForkOperation(ctx, *p.forkOperation, p.operation)
 		if !activatedForkOperationObserved(record, found, projectionErr) {
@@ -545,16 +501,53 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 		}
 		out.ExecutedEventCount = selectedForkRecordedOutcome(record).ExecutedEventCount
 	}
-	// Post-commit reconciliation can fail without undoing the immutable ACK.
-	// Direct targets may still be parked by the outer owner.
-	if use != nil {
-		if releasePredecessorPark != nil {
-			releasePredecessorPark()
-		}
-		out.liveReconciliationAttempted = true
-		err = errors.Join(err, target.ReconcileAcknowledgedLiveFork(use.WorkContext(), out.Materialization.ForkRunID))
-	}
 	return out, err
+}
+
+func (c selectedContractForkLocalRuntimeContainer) finishLiveSelectedWork(transferred *bool) (finalErr error) {
+	contexts, prepared := c.attachment.liveHandoff, c.req.Prepared
+	if prepared == nil || contexts == nil {
+		return errors.New("activated selected work lacks its ordinary handoff owner")
+	}
+	releaseSelection := contexts.BeginLiveRunSelection()
+	defer releaseSelection()
+	if err := c.attachment.ctx.Err(); err != nil {
+		return err
+	}
+	// Acquire the committed child's loaded runtime, not a caller's released
+	// lease or the pre-activation callback that can replace the source set.
+	work, cancel := context.WithCancelCause(context.Background())
+	stop := context.AfterFunc(c.attachment.ctx, func() { cancel(context.Cause(c.attachment.ctx)) })
+	defer func() { stop(); cancel(nil) }()
+	use, lookup, _, err := contexts.AcquireRun(work, c.req.ForkRunID)
+	defer func() { finalErr = errors.Join(finalErr, use.Done()) }()
+	if err != nil {
+		return err
+	}
+	if !lookup.Loaded() || use == nil || use.Runtime() == nil ||
+		!use.Context.SourceArtifactFact.Matches(prepared.loadedSource.SourceArtifactFact) ||
+		use.Context.RootAdmission.Reference() != prepared.loadedSource.RootedSource.Admission().Reference() {
+		return errors.New("final live handoff requires its exact admitted child runtime")
+	}
+	target := use.Runtime()
+	grant, err := target.CurrentStartupGrant()
+	if err != nil {
+		return err
+	}
+	evidence, err := grant.Evidence()
+	if err != nil {
+		return err
+	}
+	ctx := effects.WithAuthority(startupownership.WithGenerationGrantEvidence(use.WorkContext(), evidence), c.authority)
+	ctx = correlation.WithRunID(ctx, c.req.ForkRunID)
+	*transferred, err = c.ports.fork.FinishActivatedSelectedFork(ctx, c.authority, grant, c.selectedLiveOwedCut(), c.req.LoadedSource.Source)
+	if !*transferred {
+		if err != nil {
+			return err
+		}
+		return errors.New("live handoff was not acknowledged")
+	}
+	return errors.Join(err, target.ReconcileAcknowledgedLiveFork(use.WorkContext(), c.req.ForkRunID))
 }
 
 func activatedForkOperationObserved(record runfork.ForkOperationRecord, found bool, err error) bool {
@@ -584,23 +577,6 @@ func (p *PreparedSelectedFork) acquireOrdinaryLiveTarget(req SelectedContractExe
 		return nil, use, errors.New("live fork requires its exact ordinarily admitted target")
 	}
 	return use.Runtime(), use, nil
-}
-
-func (c selectedContractForkLocalRuntimeContainer) restoreLiveSelectedWork(continuations *deliverycontinuation.Coordinator, recovered bool) error {
-	ctx := c.attachment.ctx
-	if err := c.attachment.pipeline.RestoreWorkflowTimers(ctx); err != nil {
-		return err
-	}
-	if err := c.attachment.runtime.genericSchedules.ReconcileRunWakeups(ctx, c.req.ForkRunID); err != nil {
-		return err
-	}
-	// Recovered handlers may await already-owed fan-out or an original deadline.
-	if recovered {
-		if err := c.startSelectedServing(ctx); err != nil {
-			return err
-		}
-	}
-	return c.reconcileRecoveredDeliveries(ctx, continuations)
 }
 
 func (c selectedContractForkLocalRuntimeContainer) joinLiveSelectedWork(continuations *deliverycontinuation.Coordinator) error {

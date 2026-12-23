@@ -1403,6 +1403,14 @@ type RunForkSelectedContractAgentTopology struct {
 	Admission agenttopology.Admission
 }
 
+// SelectedLiveOwedCut names the inputs and custody admitted for one live child.
+type SelectedLiveOwedCut struct {
+	SourceEventIDs []string
+	FeedIDs        []string
+	PredecessorID  string
+	Source         semanticview.Source
+}
+
 type RunForkSelectedContractExecutionActivateRequest struct {
 	InheritedSchedules      InheritedScheduleSelection `json:"-"`
 	OrdinaryGenerationGrant any                        `json:"-"`

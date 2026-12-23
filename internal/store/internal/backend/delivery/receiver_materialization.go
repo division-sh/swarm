@@ -115,11 +115,11 @@ func (a *Adapter) continuationWithMaterialization(ctx context.Context, q queryer
 	return disposition, wake, nil
 }
 
-// Selected deliveries have already passed the exact selected-execution fence;
-// their materialized paused lifecycle is not an ordinary operator pause.
+// Selected deliveries carry their own execution fence. Normal deliveries wait
+// for the ordinary handoff as well as for release from an operator pause.
 func (a *Adapter) normalDispatchParked(ctx context.Context, q queryer, record deliveryRecord) (bool, error) {
 	if record.Authority.Kind() != deliverylifecycle.ExecutionAuthorityNormalRuntime {
 		return false, nil
 	}
-	return runstate.DispatchParked(ctx, q, a.dialect == DialectPostgres, record.RunID)
+	return runstate.DeliveryDispatchParked(ctx, q, a.dialect == DialectPostgres, record.RunID)
 }

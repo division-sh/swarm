@@ -246,6 +246,9 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 			return result, err
 		}
 		if activated {
+			if committed.ForkRunStatus == runfork.RunForkLiveStatus {
+				container.attachment.liveHandoff = req.LiveContexts
+			}
 			result.Activation = runfork.RunForkActivation{
 				SourceRunID: committed.SourceRunID, ForkRunID: committed.ForkRunID,
 				ForkRunStatus: committed.ForkRunStatus, SourceRunStatus: committed.SourceRunStatus,

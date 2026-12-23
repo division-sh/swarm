@@ -164,6 +164,10 @@ func (l ActivityRequestLineage) OwnsResultType(eventType events.EventType) bool 
 	return successErr == nil && failureErr == nil && (eventType == success.eventType || eventType == failure.eventType)
 }
 
+func (l ActivityRequestLineage) OwnsResultIdentity(event events.Event) bool {
+	return l.OwnsResultType(event.Type()) && event.ID() == activityResultEventID(l.intent, string(event.Type()))
+}
+
 func (l ActivityRequestLineage) ValidateResult(result events.Event) error {
 	intent := l.intent
 	producer := activityEventProducer(intent.Owner)

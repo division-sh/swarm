@@ -327,7 +327,7 @@ func TestGoldenAgentWorkloadSQLiteDevScratchRestartStartsFreshEpoch(t *testing.T
 	assertGoldenProcessHasNoExternalExecutables(t, env)
 
 	apiPort := 0
-	start := func(dev bool) *releaseServeProcess {
+	start := func(dev bool, env []string) *releaseServeProcess {
 		return startReleaseServe(t, releaseProcessSpec{
 			BinaryPath:                  binaryPath,
 			InternalMockLifecycleBinary: lifecycleBinary,
@@ -343,7 +343,9 @@ func TestGoldenAgentWorkloadSQLiteDevScratchRestartStartsFreshEpoch(t *testing.T
 		})
 	}
 
-	process := start(true)
+	replyGate := startGoldenCrashReplyGate(t)
+	defer replyGate.cleanup(t)
+	process := start(true, replyGate.childEnv(env))
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), goldenStartupTimeout)
 	if err := process.waitReady(readyCtx); err != nil {
 		readyCancel()
@@ -353,11 +355,11 @@ func TestGoldenAgentWorkloadSQLiteDevScratchRestartStartsFreshEpoch(t *testing.T
 	bundleHash := goldenServedBundleHash(t, process.rpc, "mock_only")
 	runID := goldenPublishIngress(t, process.rpc, bundleHash, goldenSmokeCandidateIDs)
 	store.inspectionSQLitePath = filepath.Join(contracts, ".swarm", "stores", "dev-scratch.db")
-	waitForGoldenCrashCheckpoint(t, process, store, runID, goldenSmokeCandidateIDs, goldenRunDeadline)
-	if err := process.killAndWait(5 * time.Second); err != nil {
+	waitForGoldenCrashCheckpoint(t, process, store, runID, goldenSmokeCandidateIDs, goldenRunDeadline, replyGate.ready)
+	if err := replyGate.killAndJoin(process); err != nil {
 		t.Fatalf("force-kill dev release serve: %v\n%s", err, process.output.String())
 	}
-	restarted := start(true)
+	restarted := start(true, env)
 	restartCtx, restartCancel := context.WithTimeout(context.Background(), goldenStartupTimeout)
 	err := restarted.waitReady(restartCtx)
 	restartCancel()
@@ -743,7 +745,7 @@ func runGoldenAgentWorkload(t *testing.T, binaryPath, root string, store goldenS
 		t.Fatalf("golden release verify result is not canonical success: err=%v output=%s", err, verify.output)
 	}
 	apiPort := 0
-	start := func() *releaseServeProcess {
+	start := func(env []string) *releaseServeProcess {
 		process := startReleaseServe(t, releaseProcessSpec{
 			BinaryPath:                  binaryPath,
 			InternalMockLifecycleBinary: options.lifecycleBinary,
@@ -763,7 +765,14 @@ func runGoldenAgentWorkload(t *testing.T, binaryPath, root string, store goldenS
 		}
 		return process
 	}
-	process := start()
+	firstEnv := env
+	var replyGate *goldenCrashReplyGate
+	if restart {
+		replyGate = startGoldenCrashReplyGate(t)
+		defer replyGate.cleanup(t)
+		firstEnv = replyGate.childEnv(env)
+	}
+	process := start(firstEnv)
 	bundleHash := goldenServedBundleHash(t, process.rpc, "mock_only")
 	if options.publicBoundaryProof {
 		assertSelectedRootRejectsPrivatePublication(t, process, bundleHash, binaryPath, projectRoot, configOperand, tokenOperand, env,
@@ -774,12 +783,12 @@ func runGoldenAgentWorkload(t *testing.T, binaryPath, root string, store goldenS
 	var replayed map[string]goldenEvent
 	completionBudget := runDeadline
 	if restart {
-		log := waitForGoldenCrashCheckpoint(t, process, store, runID, options.candidateIDs, runDeadline)
+		log := waitForGoldenCrashCheckpoint(t, process, store, runID, options.candidateIDs, runDeadline, replyGate.ready)
 		preRestartRuntimeLog = &log
-		if err := process.killAndWait(5 * time.Second); err != nil {
+		if err := replyGate.killAndJoin(process); err != nil {
 			t.Fatalf("force-kill release serve: %v\n%s", err, process.output.String())
 		}
-		process = start()
+		process = start(env)
 		recoveryStarted := time.Now()
 		replayed = replayGoldenInterruptedTurns(t, process, store, runID, runDeadline, binaryPath, projectRoot, env)
 		completionBudget -= time.Since(recoveryStarted)
@@ -1052,7 +1061,7 @@ type goldenDiagnosis struct {
 	} `json:"instances"`
 }
 
-func waitForGoldenCrashCheckpoint(t *testing.T, process *releaseServeProcess, store goldenStoreSelection, runID string, candidateIDs []string, deadline time.Duration) goldenRuntimeLog {
+func waitForGoldenCrashCheckpoint(t *testing.T, process *releaseServeProcess, store goldenStoreSelection, runID string, candidateIDs []string, deadline time.Duration, replyHeld <-chan struct{}) goldenRuntimeLog {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
@@ -1063,6 +1072,12 @@ func waitForGoldenCrashCheckpoint(t *testing.T, process *releaseServeProcess, st
 			t.Errorf("resume crash-cut child before cleanup: %v", err)
 		}
 	})
+	select {
+	case <-replyHeld:
+		t.Log("golden forced-kill gate: holding a launched candidate's native reply")
+	case <-ctx.Done():
+		t.Fatalf("wait for golden candidate worker reply gate: %v", ctx.Err())
+	}
 	rpc := process.rpc
 	var last goldenDiagnosis
 	var lastLogs []goldenRuntimeLog
@@ -1155,6 +1170,16 @@ func stopAtGoldenLaunchedCrashCut(t *testing.T, ctx context.Context, process *re
 		return true, nil
 	}
 	resumeErr := process.cmd.Process.Signal(syscall.SIGCONT)
+	reason := "candidate_launch_or_delivery_mismatch"
+	switch {
+	case readErr != nil:
+		reason = "inspection_error"
+	case observed.Active == 0:
+		reason = "no_active_provider_attempt"
+	case observed.Launched != observed.Active:
+		reason = "active_attempt_not_launched"
+	}
+	t.Logf("forced-kill refused cut run=%s reason=%s active=%d launched=%d read_err=%v resume_err=%v", runID, reason, observed.Active, observed.Launched, readErr, resumeErr)
 	return false, errors.Join(readErr, resumeErr)
 }
 

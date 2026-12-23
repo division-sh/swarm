@@ -299,7 +299,7 @@ func validateSelectedRecoveryContinuation(result runfork.SelectedForkRecoveryRes
 		}
 	case runfork.ForkOperationActivated:
 		status := result.Continuation.ForkRunStatus
-		if result.Disposition != runfork.SelectedForkRecoveryResume || (status != runfork.RunForkActivatedStatus && status != runfork.RunForkMaterializedStatus) {
+		if result.Disposition != runfork.SelectedForkRecoveryResume || (status != runfork.RunForkActivatedStatus && status != runfork.RunForkMaterializedStatus && status != runfork.RunForkLiveStatus) {
 			return fmt.Errorf("activated selected recovery cannot reactivate or change child state")
 		}
 	default:

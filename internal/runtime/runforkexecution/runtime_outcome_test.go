@@ -417,9 +417,26 @@ func TestSelectedForkRuntimeConsumersSettleReturnedOutcomes(t *testing.T) {
 							t.Fatal("ordinary live ACK was recast as isolated selected failure")
 						}
 						requireSelectedRuntimeOutcomeErrors(t, "acknowledged handoff", returned, tc.activation)
-						requireSelectedRuntimeOutcomeErrors(t, "joined native cleanup diagnostics", probe.diagnostics.err(), tc.materialization, tc.source, tc.close)
+						if result.ExecutedEventCount != 0 {
+							t.Fatalf("activation ACK claimed unfinished selected publications: %+v", result)
+						}
+						deadline := time.NewTimer(5 * time.Second)
+						defer deadline.Stop()
+						for {
+							storage, storageErr := storetest.ReadSelectedExecutionStorage(read, selected, child)
+							snapshot = probe.snapshot()
+							if storageErr == nil && storage.State == "closed" && storage.RunStatus == "live" && len(snapshot.publications) == 1 {
+								break
+							}
+							select {
+							case <-deadline.C:
+								t.Fatalf("activated selected work did not settle: storage=%+v publications=%d err=%v", storage, len(snapshot.publications), storageErr)
+							case <-time.After(10 * time.Millisecond):
+							}
+						}
+						requireSelectedRuntimeOutcomeErrors(t, "joined native cleanup diagnostics", probe.diagnostics.err(), tc.materialization, tc.source, tc.close, tc.activation)
 						requireSelectedRuntimeOutcomeDurableState(t, read, selected, child, "live handoff", "closed", "live")
-						if result.ExecutedEventCount != 1 || len(snapshot.publications) != 1 || snapshot.publications[0].err != nil {
+						if len(snapshot.publications) != 1 || snapshot.publications[0].err != nil {
 							t.Fatalf("ACK lost exact selected publication: result=%+v publications=%+v", result, snapshot.publications)
 						}
 						publication := snapshot.publications[0]

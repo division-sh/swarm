@@ -17,7 +17,8 @@ func (o SelectedContractExecutionOwner) resumePrepared(ctx context.Context, prep
 		return runfork.RunForkMaterialization{}, errors.New("selected resume lacks admitted predecessor")
 	}
 	resume := recovered.Continuation
-	if resume.ForkRunStatus != runfork.RunForkMaterializedStatus && resume.ForkRunStatus != runfork.RunForkActivatedStatus {
+	if resume.ForkRunStatus != runfork.RunForkMaterializedStatus && resume.ForkRunStatus != runfork.RunForkActivatedStatus &&
+		!(resume.ForkRunStatus == runfork.RunForkLiveStatus && recovered.Operation.Status == runfork.ForkOperationActivated) {
 		return runfork.RunForkMaterialization{}, errors.New("selected resume child is not executable")
 	}
 	contexts := o.ports.contexts
@@ -46,9 +47,7 @@ func (o SelectedContractExecutionOwner) resumePrepared(ctx context.Context, prep
 		return runfork.RunForkMaterialization{}, err
 	}
 	point := recovered.Operation.Request.ResolvedPoint
-	if point == nil || point.Validate() != nil || *point != prepared.plan.ForkPoint ||
-		(action != selectedRecoveryResume && action != selectedRecoveryActivate) || !sameSelectedForkPointIdentity(prepared.plan.ForkPoint, binding.ForkPoint) ||
-		prepared.plan.SourceRunID != binding.SourceRunID || prepared.loadedSource.SourceArtifactFact.BundleHash() != availability.BundleHash {
+	if !matchesSelectedResumePlan(prepared, point, action, binding, availability.BundleHash) {
 		return runfork.RunForkMaterialization{}, errors.New("selected resume plan differs from committed child")
 	}
 	if err := contexts.bindStagedPreparationLocked(prepared.operation, binding); err != nil {
@@ -61,4 +60,10 @@ func (o SelectedContractExecutionOwner) resumePrepared(ctx context.Context, prep
 		DataPins:        append(resume.Pins[:0:0], resume.Pins...),
 		AgentTopologies: append(resume.AgentTopologies[:0:0], resume.AgentTopologies...),
 	}, nil
+}
+
+func matchesSelectedResumePlan(prepared *PreparedSelectedFork, point *runfork.RunForkPoint, action selectedRecoveryAction, binding runfork.RunForkSelectedContractBinding, bundleHash string) bool {
+	return point != nil && point.Validate() == nil && *point == prepared.plan.ForkPoint &&
+		(action == selectedRecoveryResume || action == selectedRecoveryActivate) && sameSelectedForkPointIdentity(prepared.plan.ForkPoint, binding.ForkPoint) &&
+		prepared.plan.SourceRunID == binding.SourceRunID && prepared.loadedSource.SourceArtifactFact.BundleHash() == bundleHash
 }

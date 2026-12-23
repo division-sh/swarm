@@ -153,7 +153,8 @@ func TestC4F40SelectedStartTimerChildBothStores(t *testing.T) {
 				t.Fatalf("retire exact C4 construction generation: %v", err)
 			}
 			baseline := work.process.ActiveCount()
-			ordinary, contexts, processContext := c4LiveTimerRuntime(t, ctx, selected, loaded, capability)
+			restored := make(chan c4TimerRestoreReadback, 1)
+			ordinary, contexts, processContext := c4LiveTimerRuntime(t, ctx, selected, loaded, capability, restored)
 			ctx = correlation.WithRunID(correlation.WithRootAdmission(correlation.WithSourceArtifactFact(processContext, loaded.SourceArtifactFact), root), sourceRun)
 			executionRequest.LiveRuntime, executionRequest.LiveContexts = ordinary, contexts
 			executionRequest.LiveRuns = selected.(runlifecycle.LiveRunReader)
@@ -358,8 +359,27 @@ func TestC4F40SelectedStartTimerChildBothStores(t *testing.T) {
 				t.Fatalf("operation replay repeated its feed or frontier publication: before=%+v after=%+v err=%v", feed, afterReplay, err)
 			}
 			pending, err := ReadSelectedExecutionStorageForTest(ctx, selected, staged.ForkRunID)
+			handoffWait := time.NewTimer(10 * time.Second)
+			defer handoffWait.Stop()
+			for err == nil && pending.State == "running" {
+				select {
+				case <-handoffWait.C:
+					t.Fatalf("selected start did not finish its exact live handoff: %+v err=%v", pending, err)
+				case <-tick.C:
+					pending, err = ReadSelectedExecutionStorageForTest(ctx, selected, staged.ForkRunID)
+				}
+			}
 			if err != nil || pending.State != "closed" || pending.RunStatus != string(runlifecycle.StateLive) || pending.Occurrences != 1 {
 				t.Fatalf("timer child lacks its actual live handoff and retired selected owner: %+v err=%v", pending, err)
+			}
+			select {
+			case read := <-restored:
+				if read.err != nil || read.runID != staged.ForkRunID || read.execution != pending ||
+					len(read.activations) != 1 || read.activations[0].Ref != expected.Ref || !read.activations[0].FireAt.Equal(expected.FireAt) {
+					t.Fatalf("ordinary reconciliation did not restore the exact child timer after transfer: %+v", read)
+				}
+			case <-handoffWait.C:
+				t.Fatal("ordinary reconciliation did not restore the child timer")
 			}
 			if err := capability.ProveCurrent(ctx); err != nil {
 				t.Fatal(err)

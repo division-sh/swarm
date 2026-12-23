@@ -67,7 +67,7 @@ func killSelectedForkAtCheckpointWithObservation(t *testing.T, backend, dsn, cut
 		observe = "1"
 	}
 	cmd.Env = append(cmd.Env, "SWARM_SELECTED_CRASH_OBSERVE_ACTIVATION="+observe)
-	if strings.HasPrefix(cut, "retained_timer_") || strings.HasPrefix(cut, "retained_join_") || strings.HasPrefix(cut, "retained_pending_join_") || strings.HasPrefix(cut, "retained_armed_join_") || strings.HasPrefix(cut, "retained_activity_") || strings.HasPrefix(cut, "retained_handler_fan_out_") {
+	if strings.HasPrefix(cut, "retained_timer_") || strings.HasPrefix(cut, "retained_join_") || strings.HasPrefix(cut, "retained_pending_join_") || strings.HasPrefix(cut, "retained_armed_join_") || strings.HasPrefix(cut, "retained_activity_") || strings.HasPrefix(cut, "retained_handler_fan_out_") || cut == selectedControlReopenCut {
 		// The killed child cannot release its sealed source projections. Keep
 		// every private scratch root under the parent's exact cleanup ownership.
 		root := t.TempDir()
@@ -198,7 +198,7 @@ func TestSelectedForkCrashProcessHelper(t *testing.T) {
 	ctx := runForkTestContext(t)
 	capability := selectedContractTestProcessCapability(t, ctx, capabilityStore)
 	ctx = originalSelectedFixtureContext(t, ctx, capabilityStore)
-	if os.Getenv("SWARM_SELECTED_CRASH_CUT") == pendingReplyBeforeJournalCrashCut {
+	if cut := os.Getenv("SWARM_SELECTED_CRASH_CUT"); cut == pendingReplyBeforeJournalCrashCut || cut == selectedControlReopenCut {
 		runPendingEffectReplyCrashHelper(t, ctx, selected, owner, capability)
 		return
 	}

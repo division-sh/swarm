@@ -8,6 +8,7 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
+	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
@@ -16,9 +17,58 @@ import (
 	eventrecordsqlite "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/sqlite"
 )
 
+type selectedActivityOwedProof struct {
+	events          map[string]bool
+	decisionParents map[string]bool
+	authority       effects.Authority
+	predecessor     string
+	readOnly        bool
+}
+
+func (p *selectedActivityOwedProof) ownsDelivery(a runtimedelivery.ExecutionAuthority) bool {
+	s := p.authority.SelectedFork
+	return a.Kind() == runtimedelivery.ExecutionAuthoritySelectedContractFork && a.ForkRunID() == s.ForkRunID &&
+		(a.ExecutionID() == s.ExecutionID && a.Generation() == s.Generation ||
+			p.predecessor != "" && a.ExecutionID() == p.predecessor && a.Generation()+1 == s.Generation)
+}
+
+func (p *selectedActivityOwedProof) admitsRequest(id string, event events.Event) bool {
+	return p == nil || p.events[id] || p.events[event.ParentEventID()] || p.decisionParents[event.ParentEventID()]
+}
+
+func (p *selectedActivityOwedProof) admitsParentDelivery(snapshot runtimedelivery.Snapshot) bool {
+	return snapshot.Status == runtimedelivery.StatusDelivered && (p == nil || p.ownsDelivery(snapshot.Authority))
+}
+
+func (p *selectedActivityOwedProof) admitsFreshExecution(id string, executions []pipeline.ActivityParentExecution) bool {
+	return p == nil || p.events[id] || len(executions) != 0
+}
+
+func (p *selectedActivityOwedProof) locksPostgresRows(postgres bool) bool {
+	return postgres && (p == nil || !p.readOnly)
+}
+
+func (p *selectedActivityOwedProof) record(id string, validated bool) {
+	if p != nil && validated {
+		p.events[id] = true
+	}
+}
+
+func (p *selectedActivityOwedProof) admitsDiagnostic(id string, event events.Event, diagnostic bool, requests map[string]pipeline.ActivityRequestLineage) bool {
+	if p == nil || !diagnostic || p.events[id] {
+		return true
+	}
+	_, known := requests[event.ParentEventID()]
+	return known
+}
+
+func (p *selectedActivityOwedProof) admitsResult(request pipeline.ActivityRequestLineage, event events.Event) bool {
+	return request.OwnsResultType(event.Type()) && (p == nil || request.OwnsResultIdentity(event))
+}
+
 // The activity owner validates facts; this adapter supplies one transactional
 // snapshot and returns exact fresh request IDs, never a platform-name exemption.
-func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres bool, runID string, allowedSourceIDs []string, source semanticview.Source) ([]string, error) {
+func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres bool, runID string, allowedSourceIDs []string, source semanticview.Source, owed *selectedActivityOwedProof) ([]string, error) {
 	reject := func(eventID string, err error) ([]string, error) {
 		return nil, runForkReplayResumeError("fork_events_not_selected_contract_lineage", runfork.RunForkReplayResumeFactForkReplayState,
 			fmt.Sprintf("fork activity lineage %s: %v", eventID, err))
@@ -91,6 +141,9 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 		if event.Type() != "platform.activity_requested" {
 			continue
 		}
+		if !owed.admitsRequest(id, event) {
+			continue
+		}
 		var lineage pipeline.ActivityRequestLineage
 		if roots[id] {
 			lineage, err = pipeline.SelectedActivityRequestLineage(event)
@@ -117,7 +170,7 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 			}
 			executions := make([]pipeline.ActivityParentExecution, 0, len(snapshots))
 			for _, snapshot := range snapshots {
-				if snapshot.Status != runtimedelivery.StatusDelivered {
+				if !owed.admitsParentDelivery(snapshot) {
 					continue
 				}
 				selection, readErr := snapshot.FinalSelection.Fact()
@@ -132,7 +185,10 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 			if routingSource.Kind() == events.RoutingSourceRoot {
 				flowID = "."
 			}
-			activations, readErr := loadRunForkEntityActivations(ctx, tx, postgres, runID, route.EntityID, route.FlowInstance, flowID)
+			if !owed.admitsFreshExecution(id, executions) {
+				continue
+			}
+			activations, readErr := loadRunForkEntityActivations(ctx, tx, owed.locksPostgresRows(postgres), runID, route.EntityID, route.FlowInstance, flowID)
 			if readErr != nil {
 				return reject(id, readErr)
 			}
@@ -143,10 +199,14 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 			return reject(id, err)
 		}
 		requests[id] = lineage
+		owed.record(id, true)
 	}
 	for _, id := range ids {
 		event := eventsByID[id]
 		subject, diagnostic, err := pipeline.ActivityDiagnosticSubject(event)
+		if !owed.admitsDiagnostic(id, event, diagnostic, requests) {
+			continue
+		}
 		if err != nil {
 			return reject(id, err)
 		}
@@ -158,6 +218,7 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 			if err := request.ValidateDiagnostic(event); err != nil {
 				return reject(id, err)
 			}
+			owed.record(id, true)
 		}
 		if roots[id] {
 			// These are exact selected physical inputs, not newly emitted
@@ -178,7 +239,7 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 		}
 		resultType, validResult := false, false
 		for _, request := range requests {
-			if !request.OwnsResultType(event.Type()) {
+			if !owed.admitsResult(request, event) {
 				continue
 			}
 			resultType = true
@@ -190,6 +251,7 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 		if resultType && !validResult {
 			return reject(id, fmt.Errorf("activity result is not owned by an admitted request"))
 		}
+		owed.record(id, validResult)
 	}
 	return freshIDs, nil
 }

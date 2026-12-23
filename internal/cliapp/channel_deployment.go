@@ -724,6 +724,9 @@ func writeDeploymentAccountStatus(w io.Writer, status channelonboarding.AccountS
 	if status.Unclaimed != nil {
 		fmt.Fprintf(w, " · account_unclaimed=%d", *status.Unclaimed)
 	}
+	if status.FailedLandingRunID != "" {
+		fmt.Fprintf(w, " · failed landing %s", cliSanitizeOneLineValue(status.FailedLandingRunID))
+	}
 	fmt.Fprintln(w)
 }
 

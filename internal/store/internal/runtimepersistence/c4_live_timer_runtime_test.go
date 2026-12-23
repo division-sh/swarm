@@ -18,16 +18,41 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 )
 
+type c4OrdinaryTimerRestore struct {
+	pipeline.WorkflowPersistenceOwner
+	selected any
+	restored chan c4TimerRestoreReadback
+}
+
+type c4TimerRestoreReadback struct {
+	runID       string
+	execution   SelectedExecutionStorage
+	activations []pipeline.WorkflowTimerActivation
+	err         error
+}
+
+func (p c4OrdinaryTimerRestore) ListWorkflowTimerActivations(ctx context.Context, runID, instancePath string, activeOnly bool) ([]pipeline.WorkflowTimerActivation, error) {
+	activations, err := p.WorkflowPersistenceOwner.ListWorkflowTimerActivations(ctx, runID, instancePath, activeOnly)
+	if runID != "" && instancePath == "" && activeOnly && len(activations) != 0 {
+		execution, readErr := ReadSelectedExecutionStorageForTest(ctx, p.selected, runID)
+		select {
+		case p.restored <- c4TimerRestoreReadback{runID, execution, activations, readErr}:
+		default:
+		}
+	}
+	return activations, err
+}
+
 // The C4 timer family has no agents or providers. Its post-materialization
 // assertions still require a real admitted ordinary runtime and live handoff.
-func c4LiveTimerRuntime(t *testing.T, ctx context.Context, selected any, loaded runforkexecution.LoadedSelectedContractSource, capability startupownership.ProcessCapability) (*runtimepkg.Runtime, *runtimepkg.RuntimeContextManager, context.Context) {
+func c4LiveTimerRuntime(t *testing.T, ctx context.Context, selected any, loaded runforkexecution.LoadedSelectedContractSource, capability startupownership.ProcessCapability, restored chan c4TimerRestoreReadback) (*runtimepkg.Runtime, *runtimepkg.RuntimeContextManager, context.Context) {
 	t.Helper()
 	value, _ := storeTestWorkFixtures.Load(t)
 	work := value.(*storeTestWorkFixture)
 	var deps runtimepkg.RuntimeDeps
 	switch store := selected.(type) {
 	case *PostgresStore:
-		workflow := pipeline.NewWorkflowPersistence(store)
+		workflow := pipeline.NewWorkflowPersistence(c4OrdinaryTimerRestore{store, selected, restored})
 		deps = runtimepkg.RuntimeDeps{
 			EventStore: store, WorkflowPersistence: workflow, RunBundleAvailability: store,
 			EventBusDurable: bus.DurableDependencies{
@@ -48,7 +73,7 @@ func c4LiveTimerRuntime(t *testing.T, ctx context.Context, selected any, loaded 
 			DecisionCardHumanTasks: store, DecisionCardDraftExpiry: store, HumanTaskExpiry: store, BudgetSpendStore: store,
 		}
 	case *SQLiteRuntimeStore:
-		workflow := pipeline.NewWorkflowPersistence(store)
+		workflow := pipeline.NewWorkflowPersistence(c4OrdinaryTimerRestore{store, selected, restored})
 		deps = runtimepkg.RuntimeDeps{
 			EventStore: store, WorkflowPersistence: workflow, RunBundleAvailability: store,
 			EventBusDurable: bus.DurableDependencies{

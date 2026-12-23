@@ -2,12 +2,15 @@ package runforkexecution
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,6 +46,202 @@ import (
 )
 
 const pendingReplyBeforeJournalCrashCut = "retained_pending_effect_before_journal"
+const selectedControlReopenEnv = "SWARM_SELECTED_CONTROL_REOPEN"
+const selectedControlReopenCut = "retained_pending_effect_control"
+
+type selectedControlCommitCut struct {
+	pipeline.WorkflowPersistenceOwner
+	after func(pipeline.CommittedDecisionCardMutation)
+}
+
+func (p selectedControlCommitCut) AcquireDecisionCardMutation(ctx context.Context, req apiidempotency.Request, mutation pipeline.DecisionCardMutation) (pipeline.DecisionCardMutationLease, error) {
+	lease, err := p.WorkflowPersistenceOwner.AcquireDecisionCardMutation(ctx, req, mutation)
+	return selectedControlCommitLease{DecisionCardMutationLease: lease, after: p.after}, err
+}
+
+type selectedControlCommitLease struct {
+	pipeline.DecisionCardMutationLease
+	after func(pipeline.CommittedDecisionCardMutation)
+}
+
+func (l selectedControlCommitLease) Commit(ctx context.Context, command pipeline.DecisionCardMutationCommand) (pipeline.CommittedDecisionCardMutation, error) {
+	result, err := l.DecisionCardMutationLease.Commit(ctx, command)
+	if err == nil && result.Acknowledged {
+		l.after(result)
+	}
+	return result, err
+}
+
+type selectedControlReopenEvidence struct {
+	EventID, CardID string
+	Predecessor     pendingReplySelectedAuthorityDTO
+}
+
+func TestSelectedDecisionControlPublicationSurvivesReopenBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		for _, control := range []string{"decide", "defer"} {
+			t.Run(backend+"/"+control, func(t *testing.T) {
+				var dsn string
+				if backend == "sqlite" {
+					dsn = filepath.Join(t.TempDir(), "control.sqlite")
+				} else {
+					dsn = testutil.StartPostgresDSN(t)
+				}
+				var calls atomic.Int32
+				var observeOrdinary atomic.Pointer[func(context.Context) error]
+				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					ordinary := observeOrdinary.Load()
+					if ordinary == nil || calls.Add(1) != 1 {
+						t.Error("control dispatched without exact ordinary ownership, or twice")
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					if err := (*ordinary)(r.Context()); err != nil {
+						t.Errorf("prove ordinary ownership at provider call: %v", err)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]string{"account_id": "original-account", "request_id": "original-request", "result": "child-approved-only"})
+				}))
+				t.Cleanup(provider.Close)
+				t.Setenv("SWARM_SELECTED_PENDING_REPLY_PROVIDER", provider.URL)
+				evidencePath := filepath.Join(t.TempDir(), "control-event.json")
+				t.Setenv("SWARM_SELECTED_PENDING_REPLY_CHECKPOINT", evidencePath)
+				t.Setenv(selectedControlReopenEnv, control)
+				checkpoint := killSelectedForkAtCheckpoint(t, backend, dsn, selectedControlReopenCut)
+				raw, err := os.ReadFile(evidencePath)
+				var evidence selectedControlReopenEvidence
+				if err != nil || json.Unmarshal(raw, &evidence) != nil || evidence.EventID == "" || evidence.CardID == "" {
+					t.Fatalf("missing exact control commit evidence: %v", err)
+				}
+				selected, owner := openDecisionControlSuccessor(t, backend, dsn)
+				event := storetest.LoadCanonicalEventRecord(t, t.Context(), selected, evidence.EventID)
+				card, err := selected.(pendingReplyExecutionStore).GetDecisionCard(t.Context(), evidence.CardID)
+				if err != nil || event.RunID() != checkpoint.ForkRun || card.RunID != checkpoint.ForkRun {
+					t.Fatalf("reopened control crossed its fork: event=%s card=%+v %v", event.ID(), card, err)
+				}
+				state, err := storetest.ReadSelectedExecutionStorage(t.Context(), selected, checkpoint.ForkRun)
+				predecessor := (pendingReplyCrashCheckpointDTO{Authority: evidence.Predecessor}).evidence().Authority
+				if err != nil || state.State != "running" || state.Occurrences != 1 || !predecessor.Valid() || predecessor.SelectedFork.ForkRunID != checkpoint.ForkRun {
+					t.Fatalf("control lost its predecessor at the commit cut: %+v %v", state, err)
+				}
+				route, routeErr := storetest.ReadDecisionRouteStatusStorage(t.Context(), selected, event.ID())
+				if control == "decide" && (routeErr != nil || route != "pending" || card.DecisionEventID != event.ID()) {
+					t.Fatalf("reopened decision lacks its exact pending route: %q %v, card=%+v", route, routeErr, card)
+				}
+				if control == "defer" && (!errors.Is(routeErr, sql.ErrNoRows) || card.DecisionEventID != "" || card.DeferredUntil.IsZero()) {
+					t.Fatalf("reopened deferral changed its card/route cut: route=%q %v, card=%+v", route, routeErr, card)
+				}
+				receipt, err := storetest.ReadExactPipelineReceiptOutcomeReason(t.Context(), selected, event.ID())
+				if !errors.Is(err, sql.ErrNoRows) {
+					t.Fatalf("control already dispatched before process death: %+v %v", receipt, err)
+				}
+				t.Logf("reopened pre-dispatch control=%s event=%s type=%s route=%q receipt=absent", control, event.ID(), event.Type(), route)
+				if control == "decide" {
+					proveOrdinaryDecisionSuccessor(t, selected, owner, checkpoint.ForkRun, event.ID(), predecessor, &calls, &observeOrdinary)
+				}
+			})
+		}
+	}
+}
+
+// The killed process bootstraps the database. Only the successor opens it here.
+func openDecisionControlSuccessor(t *testing.T, backend, dsn string) (startupownership.Store, SelectedContractExecutionOwner) {
+	t.Helper()
+	if backend == "sqlite" {
+		selected, _ := storetest.StartSQLiteRuntimeStoreWithReopen(t, t.Context(), dsn)
+		return selected, newSelectedContractSQLiteExecutionOwnerForTest(t, selected)
+	}
+	selected, _ := storetest.StartPostgresRuntimeStoreWithReopen(t, dsn)
+	return selected, newSelectedContractExecutionOwnerForTest(t, selected)
+}
+
+func proveOrdinaryDecisionSuccessor(t *testing.T, selected startupownership.Store, owner SelectedContractExecutionOwner, child, eventID string, predecessor effects.Authority, calls *atomic.Int32, observer *atomic.Pointer[func(context.Context) error]) {
+	t.Helper()
+	ctx := runForkTestContext(t)
+	capability := selectedContractTestProcessCapability(t, ctx, selected)
+	process, _ := worklifetime.ProcessFromContext(ctx)
+	if err := owner.BindSelectedProcess(ctx, process, capability); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := owner.RetireSelectedContexts(context.WithoutCancel(ctx)); err != nil {
+			t.Error(err)
+		}
+	})
+	loader := SourceArtifactSelectedContractSourceLoader{RepoRoot: runForkExecutionRepoRoot(t), Store: selected.(SourceArtifactSelectedContractSourceStore)}
+	native := owner.ports.fork
+	binding, err := native.RequireRunForkSelectedContractBinding(ctx, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loader.LoadRunForkSelectedContractSourceForRequest(ctx, SelectedContractSourceLoadRequest{Responsibility: RetainedForkSource(child), Selection: binding.ContractSelection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary, contexts := ordinaryForkRuntimeFixture(t, ctx, selected, owner, loaded, executionposture.Live)
+	grant, err := ordinary.CurrentStartupGrant()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := grant.(interface {
+		InspectLiveForkReconciliation(context.Context, string) (bool, error)
+	})
+	observe := func(ctx context.Context) error {
+		use, lookup, _, err := contexts.AcquireRun(ctx, child)
+		if err != nil || !lookup.Loaded() || use.Runtime() != ordinary {
+			return errors.Join(errors.New("no exact ordinary runtime"), err, use.Done())
+		}
+		admitted, err := reader.InspectLiveForkReconciliation(use.WorkContext(), child)
+		if !admitted {
+			err = errors.Join(errors.New("native transfer not proved"), err)
+		}
+		return errors.Join(err, use.Done())
+	}
+	observer.Store(&observe)
+	recovered, err := owner.RecoverSelectedForkContexts(ctx, effects.NewRecoveryRequest(time.Now().UTC(), executionposture.Live), SelectedForkRecoveryEnvironment{
+		SourceLoader: loader, AgentRuntime: SelectedContractAgentRuntimeOptions{ExecutionPosture: executionposture.Live, ProcessCapability: capability},
+		LiveContexts: contexts, LiveRuns: selected.(runlifecycle.LiveRunReader),
+		AcquireLiveRuntime: func(ctx context.Context, reference sourceartifact.RootAdmissionReference) (*rootruntime.RuntimeContextUse, error) {
+			use, _, err := contexts.AcquireBundleHash(ctx, reference.BundleHash)
+			return use, err
+		},
+	})
+	if err != nil || !slices.ContainsFunc(recovered, func(entry runfork.SelectedForkRecoveryResult) bool {
+		return entry.RunID == child && entry.ExecutionID == predecessor.ID && entry.Disposition == runfork.SelectedForkRecoveryResume
+	}) {
+		t.Fatalf("serve recovered decision: %+v %v", recovered, err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for {
+		state, stateErr := storetest.ReadSelectedExecutionStorage(wait, selected, child)
+		receipt, receiptErr := storetest.ReadExactPipelineReceiptOutcomeReason(wait, selected, eventID)
+		if state.RunStatus == "failed" {
+			t.Fatalf("successor failed rather than transferring: %v", pendingReplyExecutionCauses(owner, child))
+		}
+		if stateErr == nil && state.RunStatus == "live" && state.State == "closed" && state.Occurrences == 2 && receiptErr == nil && calls.Load() > 0 {
+			use, lookup, _, err := contexts.AcquireRun(wait, child)
+			defer use.Done()
+			if err != nil || !lookup.Loaded() || use.Runtime() != ordinary {
+				t.Fatalf("no exact ordinary owner for re-scan: %+v %v", lookup, err)
+			}
+			if err := ordinary.ReconcileAcknowledgedLiveFork(use.WorkContext(), child); err != nil {
+				t.Fatal(err)
+			}
+			count, countErr := storetest.CountPipelineEventReceiptStorage(wait, selected, eventID)
+			route, routeErr := storetest.ReadDecisionRouteStatusStorage(wait, selected, eventID)
+			if calls.Load() != 1 || receipt.Outcome != "success" || countErr != nil || count != 1 || routeErr != nil || route != "completed" {
+				t.Fatalf("ordinary settlement: calls=%d receipt=%+v count=%d %v route=%q %v", calls.Load(), receipt, count, countErr, route, routeErr)
+			}
+			return
+		}
+		select {
+		case <-wait.Done():
+			t.Fatalf("no ordinary settlement: state=%+v %v receipt=%+v %v", state, stateErr, receipt, receiptErr)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
 
 type pendingReplyStartupReconciliation struct {
 	SelectedContractForkLifecycle
@@ -645,6 +844,34 @@ func runPendingEffectReplyCrashHelper(t *testing.T, ctx context.Context, selecte
 	if err != nil {
 		t.Fatal(err)
 	}
+	control := os.Getenv(selectedControlReopenEnv)
+	var selectedControlPredecessor pendingReplySelectedAuthorityDTO
+	if control != "" {
+		owner.ports.workflow = pipeline.NewWorkflowPersistence(selectedControlCommitCut{
+			WorkflowPersistenceOwner: selected.(pipeline.WorkflowPersistenceOwner),
+			after: func(result pipeline.CommittedDecisionCardMutation) {
+				if result.Publication == nil || result.Outcome.Card.RunID == "" {
+					t.Fatal("selected control committed without its exact publication")
+				}
+				evidence := selectedControlReopenEvidence{result.Publication.CommittedDurablePublicationEventID(), result.Outcome.Card.CardID, selectedControlPredecessor}
+				raw, err := json.Marshal(evidence)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(os.Getenv("SWARM_SELECTED_PENDING_REPLY_CHECKPOINT"), raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				pipe := os.NewFile(3, "selected-control-commit")
+				if err := json.NewEncoder(pipe).Encode(selectedForkCrashCheckpoint{SourceRun: staged.ForkRunID, ForkRun: result.Outcome.Card.RunID}); err != nil {
+					t.Fatal(err)
+				}
+				_ = pipe.Close()
+				var b [1]byte
+				_, err = os.Stdin.Read(b[:])
+				t.Fatalf("committed control checkpoint resumed without SIGKILL: %v", err)
+			},
+		})
+	}
 	child := q1StageBranchPointComponent(t, ctx, SelectedContractExecutionRequest{SourceRunID: staged.ForkRunID, AtStart: true,
 		Owner: owner, SourceLoader: loader, ContractSelection: selection, AgentRuntime: options,
 		ForkOperation: &runfork.ForkOperationRequest{OperationID: uuid.NewString(), Actor: "pending-reply-crash", IdempotencyKey: "before-journal",
@@ -691,6 +918,18 @@ func runPendingEffectReplyCrashHelper(t *testing.T, ctx context.Context, selecte
 	// Test-only evidence preserves the actual predecessor grant, not a new
 	// database fixture, shared checkpoint type or execution owner.
 	captured := pendingReplyCrashEvidence{OriginalSourceRun: sourceRun, PrincipalID: principal.ID, Authority: authority, Admission: admission, Grant: grant}
+	if control != "" {
+		selectedControlPredecessor = captured.checkpointDTO().Authority
+		request, mutation := branchCardDecision(card, principal.ID, "approve")
+		if control == "defer" {
+			request = forkCardControlRequest(card, principal.ID, "mailbox.defer")
+			mutation = pipeline.NewDecisionCardDeferral(decisioncard.DeferRequest{
+				CardID: card.CardID, PrincipalID: principal.ID, Now: request.Now, Until: request.Now.Add(time.Hour),
+			})
+		}
+		_, replayed, selected, err := owner.CommitSelectedDecisionCardMutation(ctx, card.RunID, request, mutation)
+		t.Fatalf("control missed its native commit checkpoint: selected=%t replay=%t error=%v", selected, replayed, err)
+	}
 	raw, err := json.Marshal(captured.checkpointDTO())
 	if err != nil {
 		t.Fatal(err)

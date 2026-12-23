@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,10 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorchannel"
+	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	runtimechanneldelivery "github.com/division-sh/swarm/internal/runtime/channeldelivery"
+	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/sessionprovider"
 	"github.com/division-sh/swarm/tests/support/testutil"
 	"github.com/google/uuid"
@@ -28,6 +33,128 @@ type diagnosticReadFixture struct {
 	items       []serveSessionDiagnostic
 	recoveryAt  time.Time
 	recoveryErr error
+}
+
+func TestRegisteredChannelStatusNamesFailedLandingBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			isolateCLIAPIConfigEnv(t)
+			t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
+			peer := newServeNativeProtocolPeer(t)
+			opts := cliapp.DefaultServeOptions()
+			opts.SourceRoot = filepath.Join(repoRootForTest(), "internal/serveapp/testdata/whatsapp-session-reply")
+			opts.SwarmDir, opts.SwarmDirSet = t.TempDir(), true
+			if err := os.Chmod(opts.SwarmDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			opts.WorkspaceBackend, opts.WorkspaceBackendSet = "host", true
+			opts.StoreMode, opts.StoreModeSet = backend, true
+			opts.APIListenAddr, opts.MCPListenAddr = "127.0.0.1:0", "127.0.0.1:0"
+			if backend == "sqlite" {
+				opts.ConfigPath = writeStoreBackendRuntimeConfigWithWorkspaceFields(t, backend, filepath.Join(t.TempDir(), "channel.sqlite"), channelOnboardingHostWorkspaceFields())
+			} else {
+				opts.ConfigPath = writeChannelOnboardingPostgresRuntimeConfig(t, testutil.StartEmptyPostgresDSN(t))
+			}
+			config, err := os.ReadFile(opts.ConfigPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeStandingCandidateFile(t, opts.ConfigPath, string(config)+fmt.Sprintf("\npaths:\n  swarm_dir: %q\n", opts.SwarmDir))
+			enableChannelOnboardingRecoveryOnStartup(t, opts.ConfigPath)
+			account := issue3011RegisterForSend(t, opts, peer)
+			process := startServeRuntimeTestProcess(t, opts)
+			process.waitForReadyLine()
+			peer.awaitPostLogin()
+			rt := servedTestProcessRuntime(t, process)
+			endpoint := "http://" + serveRuntimeAPIListenerFromOutput(t, process.outputString()) + "/v1/rpc"
+			status := func() channelonboarding.AccountStatus {
+				var accountStatus channelonboarding.AccountStatus
+				requireServedJSONRPCResult(t, endpoint, "channel.list", map[string]any{"scope": "deployment", "provider": account.Provider, "account": account.DeploymentAccount()}, &accountStatus)
+				return accountStatus
+			}
+			before := status()
+			if before.FailedLandingRunID != "" || len(before.Holders) != 1 || !before.Linked || before.Health != "connected" {
+				t.Fatalf("expected one healthy, unmarked landing: %+v", before)
+			}
+			ctx := servedRuntimeProofAuthorActivityContext(t, rt, rt.Options.SourceArtifactFact.BundleHash())
+			original := before.Holders[0].RunID
+			var fork apiv1.RunForkExecutionResult
+			requireServedJSONRPCResult(t, endpoint, "run.fork", map[string]any{"source_run_id": original, "idempotency_key": "status-replacement-fork"}, &fork)
+			run := fork.ForkRunID
+			if run == "" || run == original || fork.ForkRunStatus != "live" {
+				t.Fatalf("expected a distinct live fork with a paused source: %+v", fork)
+			}
+			waitRegisteredForkTransfer(t, ctx, rt, run)
+			owner := rt.Bus.Store().(runlifecycle.OperationOwner)
+			failure := failures.FromError(errors.New("fixture failed landing"), "channel_status", "fail_landing").Failure
+			if _, _, err := owner.MarkTerminalRun(ctx, runlifecycle.TerminalRequest{RunID: run, State: runlifecycle.StateFailed, Failure: &failure, EndedAt: time.Now().UTC()}); err != nil {
+				t.Fatal(err)
+			}
+			after := status()
+			if after.FailedLandingRunID != run || len(after.Holders) != 0 || !after.Linked || after.Health != before.Health || after.State != before.State || !reflect.DeepEqual(after.Unclaimed, before.Unclaimed) {
+				t.Fatalf("status did not name the exact failed landing independently of the transport: before=%+v after=%+v", before, after)
+			}
+			registration := map[string]any{"scope": "deployment", "provider": account.Provider, "operation_id": account.OperationID}
+			var current, logout channelonboarding.Result
+			requireServedJSONRPCResult(t, endpoint, "channel.onboarding_get", registration, &current)
+			registration["expected_revision"] = current.Operation.Revision
+			requireServedJSONRPCResult(t, endpoint, "channel.logout", registration, &logout)
+			if !logout.Operation.LogoutCompleted || logout.Operation.OperationID != account.OperationID {
+				t.Fatalf("exact deployment registration did not log out: %+v", logout.Operation)
+			}
+			requireServedNativeDisconnect(t, peer)
+			unlinked := status()
+			if unlinked.Linked || unlinked.FailedLandingRunID != run || len(unlinked.Holders) != 0 {
+				t.Fatalf("unlinked status lost or changed its failed landing: %+v", unlinked)
+			}
+			requireServedOKJSONRPC(t, endpoint, "run.continue", map[string]any{"run_id": original, "idempotency_key": "clear-failed-landing"})
+			replacement := waitRegisteredStatusLanding(t, status, original)
+			if replacement.Linked || replacement.FailedLandingRunID != "" {
+				t.Fatalf("live replacement did not clear the failed landing without re-linking: %+v", replacement)
+			}
+		})
+	}
+}
+
+func waitRegisteredForkTransfer(t *testing.T, ctx context.Context, rt *runtimepkg.Runtime, child string) {
+	t.Helper()
+	grant, err := rt.CurrentStartupGrant()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := grant.(interface {
+		InspectLiveForkReconciliation(context.Context, string) (bool, error)
+	})
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		ready, err := reader.InspectLiveForkReconciliation(wait, child)
+		if ready && err == nil {
+			return
+		}
+		select {
+		case <-wait.Done():
+			t.Fatalf("no ordinary transfer of %s: %v", child, err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func waitRegisteredStatusLanding(t *testing.T, status func() channelonboarding.AccountStatus, runID string) channelonboarding.AccountStatus {
+	t.Helper()
+	wait, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for {
+		current := status()
+		if len(current.Holders) == 1 && current.Holders[0].RunID == runID {
+			return current
+		}
+		select {
+		case <-wait.Done():
+			t.Fatalf("no exact status holder %s: %+v", runID, current)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 func (f *diagnosticReadFixture) sessionDiagnostics(context.Context) ([]serveSessionDiagnostic, error) {
