@@ -393,8 +393,8 @@ func flowInputPinCompilationContext(bundle *WorkflowContractBundle, flowID, flow
 		return context, nil
 	}
 	producerFlowID, producerEvent := flowID, event
-	if row, found, ambiguous := connectedEventSchemaOwnershipRow(bundle, flowID, event); ambiguous {
-		return FlowPinCompilationContext{}, fmt.Errorf("input pin %s has ambiguous connected producer ownership", event)
+	if row, found, err := connectedEventSchemaOwnershipRow(bundle, flowID, event); err != nil {
+		return FlowPinCompilationContext{}, err
 	} else if found {
 		producerFlowID, producerEvent = row.producerFlowID, row.producerName
 	}
