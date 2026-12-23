@@ -101,9 +101,14 @@ func (checks *ManagedProviderBootChecks) observeTarget(ctx context.Context, cfg 
 	if err != nil {
 		return err
 	}
-	model, err := llmselection.ResolveModel(selection.ModelProfile, llmselection.ModelResolution{Model: target.Actor.Model, Models: cfg.LLM.Models})
-	if err != nil {
-		return err
+	// Retained actors keep their admitted concrete model even when an alias moves.
+	if target.Actor.Model == "" || target.Actor.ResolvedModel == "" {
+		return fmt.Errorf("managed startup answer requires authored model alias and concrete model")
+	}
+	model := llmselection.ResolvedModel{
+		ModelAlias: target.Actor.Model, ConcreteModel: target.Actor.ResolvedModel,
+		Backend: selection.Profile.ID, Provider: selection.Profile.Provider,
+		Transport: selection.Profile.Transport, RuntimeMode: selection.Profile.RuntimeMode,
 	}
 	if selection.Profile.ID == llmselection.BackendClaudeCLI && *projection == nil && override == nil {
 		*projection, checks.image, err = prepareManagedProviderProjection(ctx, docker, bundle)
@@ -384,11 +389,7 @@ func (c *ManagedProviderBootChecks) validateTargets(ctx context.Context, cfg *co
 		if _, found := c.credentialSeals[seal]; !found {
 			return fmt.Errorf("managed provider startup inputs changed")
 		}
-		model, err := llmselection.ResolveModel(selection.ModelProfile, llmselection.ModelResolution{Model: candidate.config.Model, Models: cfg.LLM.Models})
-		if err != nil {
-			return err
-		}
-		if _, found := c.answers[providerStartupAnswerKey{seal, model.ConcreteModel}]; !found {
+		if _, found := c.answers[providerStartupAnswerKey{seal, candidate.config.ResolvedModel}]; !found {
 			return fmt.Errorf("managed provider startup inputs changed")
 		}
 	}
