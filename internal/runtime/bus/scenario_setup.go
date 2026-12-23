@@ -58,12 +58,7 @@ func (eb *EventBus) SetupScenarioEntities(ctx context.Context, request pipeline.
 		return pipeline.ScenarioSetupResult{}, fmt.Errorf("scenario construction execution mode disagrees with the selected runtime")
 	}
 	ctx = effects.WithExecutionMode(ctx, mode)
-	command := ScenarioSetupCommand{Setup: request}
-	if mode == effects.ExecutionModeMock {
-		command.Mock = true
-	} else {
-		command.RunPrice = eb.rootRunPrice(request.RunID)
-	}
+	command := eb.scenarioSetupCommand(request, mode == effects.ExecutionModeMock)
 	if len(request.Entities) == 0 && scenarioexecution.HasPrivateRunScope(ctx) {
 		flowID := semanticview.RootExecutionFlowID(eb.semanticSource)
 		keyless, err := pipeline.StandingConstructionIsKeyless(eb.semanticSource, flowID)
@@ -105,4 +100,11 @@ func (eb *EventBus) SetupScenarioEntities(ctx context.Context, request pipeline.
 		return pipeline.ScenarioSetupResult{}, errors.Join(commitErr, fmt.Errorf("scenario setup commit was not acknowledged"))
 	}
 	return result, errors.Join(commitErr, eb.finalizeCommittedFlowInstanceActivations(ctx, result.Activations))
+}
+
+func (eb *EventBus) scenarioSetupCommand(request pipeline.ScenarioSetupRequest, mock bool) ScenarioSetupCommand {
+	if mock {
+		return ScenarioSetupCommand{Setup: request, Mock: true}
+	}
+	return ScenarioSetupCommand{Setup: request, RunPrice: eb.rootRunPrice(request.RunID)}
 }
