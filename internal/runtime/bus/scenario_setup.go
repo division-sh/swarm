@@ -10,6 +10,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/scenarioexecution"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
@@ -17,6 +18,8 @@ import (
 type ScenarioSetupCommand struct {
 	Setup       pipeline.ScenarioSetupRequest
 	Activations []FlowInstanceActivationCommand
+	RunPrice    runlifecycle.RunPriceDecision `json:"-"`
+	Mock        bool                          `json:"-"`
 }
 
 type ScenarioSetupCommitOwner interface {
@@ -56,6 +59,11 @@ func (eb *EventBus) SetupScenarioEntities(ctx context.Context, request pipeline.
 	}
 	ctx = effects.WithExecutionMode(ctx, mode)
 	command := ScenarioSetupCommand{Setup: request}
+	if mode == effects.ExecutionModeMock {
+		command.Mock = true
+	} else {
+		command.RunPrice = eb.rootRunPrice(request.RunID)
+	}
 	if len(request.Entities) == 0 && scenarioexecution.HasPrivateRunScope(ctx) {
 		flowID := semanticview.RootExecutionFlowID(eb.semanticSource)
 		keyless, err := pipeline.StandingConstructionIsKeyless(eb.semanticSource, flowID)
@@ -91,6 +99,9 @@ func (eb *EventBus) SetupScenarioEntities(ctx context.Context, request pipeline.
 	}
 	result, commitErr := owner.CommitScenarioSetup(ctx, command)
 	if !result.Acknowledged {
+		if _, priceRefused := runlifecycle.SourcePriceRefusalDetail(commitErr); priceRefused {
+			return pipeline.ScenarioSetupResult{}, commitErr
+		}
 		return pipeline.ScenarioSetupResult{}, errors.Join(commitErr, fmt.Errorf("scenario setup commit was not acknowledged"))
 	}
 	return result, errors.Join(commitErr, eb.finalizeCommittedFlowInstanceActivations(ctx, result.Activations))

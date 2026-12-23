@@ -33,6 +33,7 @@ import (
 	postgresbackend "github.com/division-sh/swarm/internal/store/internal/backend/postgres"
 	runtimebustest "github.com/division-sh/swarm/tests/support/runtime/bus/bustest"
 	"github.com/division-sh/swarm/tests/support/store/testutil/agentfixture"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"github.com/division-sh/swarm/tests/support/testutil/sourceartifactfixture"
 	"github.com/lib/pq"
 )
@@ -299,7 +300,7 @@ func requireDefaultSourceArtifactForTest(t testing.TB, ctx context.Context, sele
 	if _, err := writer.EnsureRootedSource(ctx, rooted); err != nil {
 		t.Fatal(err)
 	}
-	return ctx
+	return runlifecyclefixture.WithUncappedSource(t, ctx, ".")
 }
 
 func testAuthorActivityRuntimeContext() context.Context {

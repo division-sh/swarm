@@ -37855,6 +37855,16 @@ api_specification:
         required: [run_id]
         properties:
           run_id: {type: string, format: uuid}
+      WORKFLOW_RUN_MODEL_PRICE_MISSING:
+        type: object
+        additionalProperties: false
+        required: [model, provider, flow, caps, setting]
+        properties:
+          model: {type: string}
+          provider: {type: string}
+          flow: {type: string}
+          caps: {type: array, items: {type: string}}
+          setting: {type: string}
       RUN_DATA_REJECTED:
         type: object
         additionalProperties: false
@@ -38958,6 +38968,7 @@ api_specification:
       - BUNDLE_DATA_INTEGRITY_ERROR
       - UNSUPPORTED_BUNDLE_HASH
       - IDEMPOTENCY_CONFLICT
+      - WORKFLOW_RUN_MODEL_PRICE_MISSING
     event.replay:
       tier: should_have
       description: "Canonical operator-facing event redelivery primitive.\n\nRedelivers one existing persisted event to all\
