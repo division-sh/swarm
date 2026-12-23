@@ -232,6 +232,44 @@ func TestA2PersistedCollectionProjectionOnBothStores(t *testing.T) {
 					})
 				}
 			}
+			t.Run("connected_payload_records", func(t *testing.T) {
+				catalog := rc.TypeCatalogDocument{Types: map[string]rc.NamedTypeDecl{
+					"Record": {Fields: map[string]rc.TypeFieldSpec{"value": {Type: "integer"}}},
+				}}
+				const source = `[{"extra":"kept in the journal","value":2},{"value":1}]`
+				for _, tc := range []struct{ typ, want string }{
+					{"[Record]", `[{"value":2},{"value":1}]`},
+					{"[json]", source},
+				} {
+					r := a2CollectionRequest(t, fanoutobligation.SourceEventPayloadField, rc.CatalogTypeReference{Type: tc.typ, Catalog: catalog}, 2)
+					payload := []byte(`{"items":` + source + `}`)
+					a2CollectionTrigger(t, db, r, payload)
+					a2CollectionSeedRun(t, db, r)
+					saved := a2PersistCollection(t, db, backend, r, payload)
+					for i := 0; i < 2; i++ {
+						retained, err := scanFanOutIntent(db.QueryRow(`SELECT `+fanOutIntentColumns+` FROM fan_out_intents WHERE triggering_delivery_id=$1`, r.Key.TriggeringDeliveryID))
+						if err != nil {
+							t.Fatal(err)
+						}
+						input, err := loadFanOutEvaluation(context.Background(), db, backend == "postgres", nil, retained)
+						if err != nil {
+							t.Fatal(err)
+						}
+						items, err := json.Marshal(input.Items)
+						if err != nil || string(items) != tc.want || input.StartOrdinal != 0 ||
+							input.Trigger.ID() != r.Source.EventID || string(input.Trigger.Payload()) != string(payload) {
+							t.Fatalf("%s changed the native range or stored trigger: %s, %+v, %v", tc.typ, items, input, err)
+						}
+					}
+					if tc.typ == "[Record]" {
+						for _, invalid := range []string{`[{},{"value":1}]`, `[{"value":"wrong"},{"value":1}]`, `[{"value":1}]`} {
+							if _, err := collectionRangeFromJSON([]byte(invalid), saved.Request, 0, 2); err == nil {
+								t.Fatalf("admitted missing field, wrong type or cardinality: %s", invalid)
+							}
+						}
+					}
+				}
+			})
 		})
 	}
 }
