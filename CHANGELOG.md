@@ -122,6 +122,12 @@ release approval or a promise of old-store migration.
 
 ### Changed
 
+- The built-in Slack sender uses a pasted bot token instead of browser OAuth.
+  Re-import the Slack pack, set `slack.bot_token`, and restart `serve`. Old
+  OAuth records are left in place but no longer used by the built-in sender.
+  Receiving still needs the Slack app's signing secret. Other providers'
+  OAuth setup is unchanged. (#3170)
+
 - Stage-gate cards with unchanged offers remain answerable after a compatible
   workflow upgrade. Answers and continuations use the run's current source;
   the issued card stays immutable. Exact API completion replay remains available
