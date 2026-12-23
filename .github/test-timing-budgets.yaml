@@ -13,8 +13,8 @@ hard:
     justification: Existing ceiling for the required 20-journey served lifecycle matrix; the 492s primary baseline remains measured without an automatic confirmation pass.
   unit_command_seconds:
     runfork-execution-rest:
-      limit_seconds: 355
-      justification: 'LEAD timing ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-6497166211: non-S1 hosted p99 306.8s sizes a unit-only 355s baseline/461.5s ceiling with the unchanged 30% buffer; S1 cost remains under matched measurement, with no assertion, deadline or sibling-budget change.'
+      limit_seconds: 522
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
     pipeline-rest:
       limit_seconds: 374
       justification: 'Reviewer-d timing-policy ruling (2026-10-19): measured variability, not a steady regression; #2745 study https://github.com/division-sh/swarm/issues/2745#issuecomment-6263994620 records n127/p99 324s, so use this unit-only 374s baseline/486.2s ceiling (rounded p99*1.5) with the unchanged 30% buffer and all sibling budgets unchanged.'
@@ -28,23 +28,80 @@ hard:
       limit_seconds: 300
       justification: 'Lead authorized up to30% timing allowances on 2026-10-02; CI36960543887 measured this exact generated unit at324s against312s, with all tests passing. The unit-only 240s ->300s baseline and312s ->390s ceiling increase25%; the fixed evaluator buffer and every sibling budget remain unchanged.'
     store-runtime-full-03-i-l:
-      limit_seconds: 335
-      justification: 'Reviewer-authorized #2535/6182130525: 51 master runs (2026-09-30..10-14), p99 290s/max291s and same-code runner speed variation; unit-only335s baseline/435.5s ceiling is rounded p99*1.5 with the unchanged30% buffer. Retain #2617 added-test cost20.8s and original240s target; no assertion deadlines or sibling budgets change; future growth requires fresh attribution.'
+      limit_seconds: 537
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
     catalog-required-verify:
-      limit_seconds: 360
-      justification: 'Reviewed #2353 disposition 5939565179 retains all 90 serial compiled describe calls and exact hashes after hosted 274s/372s measurements; this unit-only target preserves the normal 30% buffer and sibling budgets. Master independently measured 359s/374s in CI 36868835790/36867590432; the original 240s performance target remains tracked by issue 2394.'
+      limit_seconds: 497
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
     conformance-2:
       limit_seconds: 368
       justification: 'LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-6489086161: 14-day hosted master n58/p99 318s sizes this unit-only 368s baseline/478s ceiling under the unchanged 30% buffer; no assertion, timeout or sibling budget changes, and renewed per-test inflation or master p50 above368s requires a fix rather than another raise.'
     conformance-2394-core:
-      limit_seconds: 300
-      justification: Exact core conformance command measured 241s against the prior 240s ceiling in CI 36515817055; all 64 entries passed without skips and sibling budgets remain unchanged.
+      limit_seconds: 414
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
     conformance-2394-reporter:
       limit_seconds: 480
       justification: Exact 500-row reporter conformance proof measured 421s on CI; this bound retains every selected test without widening the broad tier.
     serveapp-i-reporter-all-commit:
       limit_seconds: 780
       justification: Ratified two-store delayed served reporter and full readback measured 666s on CI; this bound leaves all per-store acceptance gates unchanged.
+    api-llm-bus-full:
+      limit_seconds: 434
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    store-runtime-full-04:
+      limit_seconds: 414
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    serveapp-other:
+      limit_seconds: 996
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    store-runtime-s-z-rest:
+      limit_seconds: 404
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    runfork-execution-642-s-z:
+      limit_seconds: 385
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    store-runtime-full-05:
+      limit_seconds: 385
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    store-runtime-selected:
+      limit_seconds: 409
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    conformance-1:
+      limit_seconds: 392
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    store-runtime-full-01:
+      limit_seconds: 381
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    store-runtime-full-02:
+      limit_seconds: 384
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    broad-04:
+      limit_seconds: 369
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    serveapp-runtime:
+      limit_seconds: 800
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    serveapp-journeys-d-l:
+      limit_seconds: 739
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    contracts-first:
+      limit_seconds: 360
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    broad-01:
+      limit_seconds: 347
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    conformance-2394-reporter-window:
+      limit_seconds: 347
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    pipeline-activation:
+      limit_seconds: 344
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    store-admission-full:
+      limit_seconds: 329
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
+    conformance-2394-pressure:
+      limit_seconds: 325
+      justification: 'Hosted slowdown, 26 same-head nights; rounded baseline retains the fixed 30% buffer. LEAD ruling https://github.com/division-sh/swarm/issues/2727#issuecomment-7999295024; confirmed table https://github.com/division-sh/swarm/issues/2727#issuecomment-7999727546.'
   mandatory_soak_command_seconds:
     limit_seconds: 1500
     justification: Lead approval 5743323725 requires each isolated backend's original 900s soak and 90s drain; 22m Go timeout includes bounded setup/readback and 25m command permits compilation/provisioning without changing ordinary budgets.
