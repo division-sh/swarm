@@ -15,6 +15,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/pythonmodule"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
@@ -210,6 +211,14 @@ func proveConnectedClosedValue(t *testing.T, backend, site string) {
 		return
 	}
 	proveClosedProofOutput(t, rt, runID, site, want)
+	if held != nil {
+		var page fanoutobligation.ListPage
+		requireServedJSONRPCResult(t, rt.Endpoint, "run.fan_out.list", map[string]any{"run_id": runID, "limit": 10}, &page)
+		if len(page.Intents) != 1 || page.Intents[0].Key.TriggeringDeliveryID != incoming.Deliveries[0].DeliveryID ||
+			page.Intents[0].Status != fanoutobligation.StatusClosed || page.Intents[0].Cardinality != 1 || page.Intents[0].Cursor != 1 {
+			t.Fatalf("reopened intent did not settle its one original ordinal: %+v", page)
+		}
+	}
 }
 
 func requireClosedProofDelivery(t *testing.T, event operatorread.OperatorEventFull) {
@@ -225,6 +234,7 @@ func proveClosedProofOutput(t *testing.T, rt servedControlProofRuntime, runID, s
 	for {
 		var page operatorread.OperatorEventListResult
 		requireServedJSONRPCResult(t, rt.Endpoint, "event.list", map[string]any{"filter": map[string]any{"run_id": runID}, "limit": 50}, &page)
+		found := 0
 		for _, event := range page.Events {
 			if !strings.HasSuffix(event.EventName, "/order.forwarded") {
 				continue
@@ -241,6 +251,12 @@ func proveClosedProofOutput(t *testing.T, rt servedControlProofRuntime, runID, s
 			if !reflect.DeepEqual(event.Payload, want) {
 				t.Fatalf("%s output=%#v, want %#v", site, event.Payload, want)
 			}
+			found++
+		}
+		if found > 1 {
+			t.Fatalf("%s published %d outputs, want one", site, found)
+		}
+		if found == 1 {
 			return
 		}
 		if time.Now().After(deadline) {
