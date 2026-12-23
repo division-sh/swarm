@@ -360,7 +360,7 @@ func pathIsSameOrDescendant(candidate, ancestor string) bool {
 	return candidate == ancestor || strings.HasPrefix(candidate, ancestor+".")
 }
 
-func (m manifestDefinition) normalizedDeliveryEvents(payload any, omissions *[]RequiredFieldOmission) ([]DeliveryEvent, error) {
+func (m manifestDefinition) matchNormalizedOutputs(payload any, omissions *[]RequiredFieldOmission) []OutputManifest {
 	var matched []OutputManifest
 	for _, output := range m.outputs {
 		if output.Kind != OutputKindNormalized {
@@ -374,6 +374,11 @@ func (m manifestDefinition) normalizedDeliveryEvents(payload any, omissions *[]R
 		}
 		matched = append(matched, output)
 	}
+	return matched
+}
+
+func (m manifestDefinition) normalizedDeliveryEvents(payload any, omissions *[]RequiredFieldOmission) ([]DeliveryEvent, error) {
+	matched := m.matchNormalizedOutputs(payload, omissions)
 	if len(matched) > 1 {
 		names := make([]string, 0, len(matched))
 		for _, output := range matched {
