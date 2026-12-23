@@ -191,6 +191,9 @@ func proveServeHoldsUnissuedSelectedFork(t *testing.T, backend string) {
 			t.Fatal("the selected child ran on restart")
 		}
 		if boot == 1 {
+			requireServedOKJSONRPC(t, endpoint, "run.continue", map[string]any{"run_id": parent.RunID})
+			waitServedRunDeliveryQuiescence(t, selected.RuntimeDeps().DeliveryStore.SummarizeRun, parent.RunID)
+			requireServedRunStatus(t, endpoint, parent.RunID, "live")
 			requireServedOKJSONRPC(t, endpoint, "run.stop", map[string]any{"run_id": child.ForkRunID})
 			requireServedRunStatus(t, endpoint, child.ForkRunID, "cancelled")
 			assertUnissued()
@@ -221,8 +224,10 @@ func startupDriftServeOptions(t *testing.T, backend, source string) cliapp.Serve
 	if backend == "postgres" {
 		setPostgresEnvFromDSN(t, testutil.StartEmptyPostgresDSN(t))
 		configPath = os.Getenv("SWARM_CONFIG")
+		replaceDriftFixtureSource(t, filepath.Dir(configPath), filepath.Base(configPath), "runtime: {}\n", "runtime:\n  recovery_on_startup: true\n")
+	} else {
+		setServeRuntimeRecovery(t, configPath, false, true)
 	}
-	setServeRuntimeRecovery(t, configPath, false, true)
 	return cliapp.ServeOptions{SourceRoot: source, ConfigPath: configPath, SwarmDir: t.TempDir(), SwarmDirSet: true,
 		APIListenAddr: "127.0.0.1:0", MCPListenAddr: "127.0.0.1:0", SelfCheck: true, Verbose: true,
 		TestOutboxSweeperConfig: servedEventPublishProofOutboxSweeperConfig()}
