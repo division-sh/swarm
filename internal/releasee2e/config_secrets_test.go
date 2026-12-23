@@ -12,6 +12,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/operatorchannel"
+	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/google/uuid"
@@ -74,9 +75,15 @@ func TestSingleDeploymentConfigReleaseSecretsReadback(t *testing.T) {
 			return runReleaseCommand(t, goldenStartupTimeout, project, env, "", binary, "secrets", "check", "--json")
 		}
 		const declaredKey = "telegram.webhook_signing_secret"
-		if got := check(); got.err == nil || !strings.Contains(got.output, declaredKey) {
-			t.Fatalf("unregistered target must check the declared key: %v\n%s", got.err, got.output)
+		assertDeclaredChecked := func(phase string) {
+			t.Helper()
+			got := check()
+			if exit, ok := got.err.(*exec.ExitError); !ok || exit.ExitCode() != 3 ||
+				!strings.Contains(got.output, declaredKey) || strings.Contains(got.output, "not_checked") {
+				t.Fatalf("%s must check the declared key: %v\n%s", phase, got.err, got.output)
+			}
 		}
+		assertDeclaredChecked("no registration")
 		lease, err := selected.AcquireProcessCapability(t.Context(), startupownership.AcquireRequest{
 			OwnerID: "credential-check-fixture", BootID: uuid.NewString(), RuntimeInstanceID: uuid.NewString(),
 		})
@@ -98,17 +105,45 @@ func TestSingleDeploymentConfigReleaseSecretsReadback(t *testing.T) {
 			t.Fatal(err)
 		}
 		const registeredKey = "test.registration.signer"
-		id := uuid.NewString()
 		operations := selected.DeploymentChannelOperations()
-		operation, err := operations.ReserveChannelOnboarding(ctx, channelonboarding.StartRequest{
-			DeploymentRegistration: true, ExpectedAccount: "420079", OperationID: id, RequestKeyHash: id, RequestHash: id, PrincipalID: principal.ID,
-			Verb: channelonboarding.VerbConnect, Provider: "telegram", Posture: channelonboarding.ActivationWebhookRegistration, Ceremony: channelonboarding.CeremonyAccountLink,
-			Interface: operatorchannel.InterfaceIdentity{InterfaceRef: operatorchannel.InterfaceHITLChannelV2, ChannelPackID: "provider.telegram.hitl_channel",
-				ChannelPackVersion: "0.1.0", ChannelManifestHash: "sha256:manifest", SemanticGeneration: "sha256:plan"},
-			CredentialReservations: []channelonboarding.CredentialReservation{{Role: "signing", StoreKey: registeredKey}}, RequestedAt: now,
-		})
-		if err != nil {
-			t.Fatal(err)
+		reserve := func(account string) channelonboarding.Operation {
+			t.Helper()
+			id := uuid.NewString()
+			op, err := operations.ReserveChannelOnboarding(ctx, channelonboarding.StartRequest{
+				DeploymentRegistration: true, ExpectedAccount: account, OperationID: id, RequestKeyHash: id, RequestHash: id, PrincipalID: principal.ID,
+				Verb: channelonboarding.VerbConnect, Provider: "telegram", Posture: channelonboarding.ActivationWebhookRegistration, Ceremony: channelonboarding.CeremonyAccountLink,
+				Interface: operatorchannel.InterfaceIdentity{InterfaceRef: operatorchannel.InterfaceHITLChannelV2, ChannelPackID: "provider.telegram.hitl_channel",
+					ChannelPackVersion: "0.1.0", ChannelManifestHash: "sha256:manifest", SemanticGeneration: "sha256:plan"},
+				CredentialReservations: []channelonboarding.CredentialReservation{{Role: "signing", StoreKey: registeredKey}}, RequestedAt: now,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return op
+		}
+		advance := func(op channelonboarding.Operation, req channelonboarding.AdvanceRequest) channelonboarding.Operation {
+			t.Helper()
+			req.OperationID, req.ExpectedRevision, req.Now = op.OperationID, op.Revision, time.Now().UTC()
+			next, err := operations.AdvanceChannelOnboarding(ctx, req)
+			if err != nil {
+				t.Fatalf("registration phase %s: %v", req.Phase, err)
+			}
+			return next
+		}
+		pair := func(op channelonboarding.Operation) channelonboarding.Operation {
+			op = advance(op, channelonboarding.AdvanceRequest{Phase: channelonboarding.PhaseCredentialsAdmitted, ReplaceCredentialAdmissions: true,
+				CredentialAdmissions: []channelonboarding.CredentialAdmission{{Role: "signing", StoreKey: registeredKey, Kind: channelonboarding.CredentialAdmissionObserved,
+					ValueSeal: credentials.ValueSeal("credential-value-seal-v1:" + strings.Repeat("a", 64))}}})
+			op = advance(op, channelonboarding.AdvanceRequest{Phase: channelonboarding.PhaseActivatingProvider})
+			return advance(op, channelonboarding.AdvanceRequest{Phase: channelonboarding.PhaseAwaitingExternalIdentity, AccountReference: op.ExpectedAccount})
+		}
+		operation := reserve("420079")
+		assertDeclaredChecked("reservation only")
+		operation = pair(operation)
+		assertDeclaredChecked("paired but unconfirmed")
+		operation = advance(operation, channelonboarding.AdvanceRequest{Phase: operation.Phase, ConfirmAccount: true})
+		if !operation.AccountConfirmed {
+			t.Fatal("fixture did not confirm the registered account")
 		}
 		const notice = "not checked: telegram account at .; its credentials belong to the connection, and swarm serve checks them at start\n"
 		textCheck := func() releaseCommandResult {
@@ -128,18 +163,28 @@ func TestSingleDeploymentConfigReleaseSecretsReadback(t *testing.T) {
 			report.NotChecked[0].Folder != "." || strings.Contains(got.output, declaredKey) || strings.Contains(got.output, registeredKey) {
 			t.Fatalf("registered account JSON: command=%v json=%v\n%s", got.err, err, got.output)
 		}
-		writeReleaseFile(t, filepath.Join(project, "agents.yaml"), "reviewer:\n  model: regular\n  intent: {inline: 'Review the incoming message.'}\n  subscriptions: [inbound.telegram.raw]\n")
+		agentPath := filepath.Join(project, "agents.yaml")
+		writeReleaseFile(t, agentPath, "reviewer:\n  model: regular\n  intent: {inline: 'Review the incoming message.'}\n  subscriptions: [inbound.telegram.raw]\n")
 		got = textCheck()
 		if exit, ok := got.err.(*exec.ExitError); !ok || exit.ExitCode() != 3 ||
 			!strings.Contains(got.output, "ANTHROPIC_API_KEY") || !strings.HasSuffix(got.output, notice) ||
 			strings.Contains(got.output, declaredKey) || strings.Contains(got.output, registeredKey) {
 			t.Fatalf("unchecked account hid a checked missing secret: %v\n%s", got.err, got.output)
 		}
-		after, err := operations.GetChannelOnboarding(ctx, id)
+		after, err := operations.GetChannelOnboarding(ctx, operation.OperationID)
 		if err != nil || after.Revision != operation.Revision || after.Phase != operation.Phase {
 			t.Fatalf("check changed the registration: before=%d/%s after=%d/%s err=%v",
 				operation.Revision, operation.Phase, after.Revision, after.Phase, err)
 		}
+		if err := os.Remove(agentPath); err != nil {
+			t.Fatal(err)
+		}
+		advance(operation, channelonboarding.AdvanceRequest{Phase: channelonboarding.PhaseRetired, FailureCode: "native_account_revoked"})
+		assertDeclaredChecked("retired confirmed account")
+		failed := pair(reserve("420080"))
+		failed = advance(failed, channelonboarding.AdvanceRequest{Phase: failed.Phase, ConfirmAccount: true})
+		advance(failed, channelonboarding.AdvanceRequest{Phase: channelonboarding.PhaseFailed, FailureCode: "fixture_failure"})
+		assertDeclaredChecked("failed confirmed account")
 		badStore := filepath.Join(root, "bad.db")
 		writeReleaseFile(t, badStore, "not a SQLite database")
 		writeReleaseFile(t, filepath.Join(project, ".swarm", "swarm.yaml"), fmt.Sprintf("store:\n  backend: sqlite\n  sqlite:\n    path: %q\n", badStore))
