@@ -30,8 +30,8 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
 FullCollection:
   list: [FullDetail]
   by_key: "map[text][FullDetail]"
-  by_order: "[map[text]FullDetail]"
-  grid: "[[FullDetail]]"
+  by_order: {type: "[map[text]FullDetail]"}
+  grid: {type: "[[FullDetail]]"}
   identifiers: [uuid]
 `,
 				"receiver/manifest.yaml": manifest,
@@ -48,8 +48,8 @@ Detail:
 Collection:
   list: [Detail]
   by_key: "map[text][Detail]"
-  by_order: "[map[text]Detail]"
-  grid: "[[Detail]]"
+  by_order: {type: "[map[text]Detail]"}
+  grid: {type: "[[Detail]]"}
   identifiers: [text]
 `,
 				"receiver/state.yaml": "items: [Order]\nrecord: Order?\npart: Detail?\nparts: map[text]Detail\nraw: json?\nraw_details: json?\nlist: [Detail]\nraw_list: json?\ndetails: map[text]Detail\n",
@@ -81,18 +81,20 @@ Collection:
 					}
 				}
 				t.Log("standalone and composed portable verify accepted the typed maps and lists")
-				t.Run("missing_list_element_field", func(t *testing.T) {
-					path := filepath.Join(root, "types.yaml")
-					source := files["types.yaml"]
-					t.Cleanup(func() { writeWorkflowValidationFixtureFile(t, path, source) })
-					writeWorkflowValidationFixtureFile(t, path, strings.Replace(source, "list: [FullDetail]", "list: [MissingTotal]", 1)+"MissingTotal:\n  note: text\n")
-					var out, diagnostics bytes.Buffer
-					code := executeCLIFrom(t.Context(), root, []string{"verify", ".", "--config", config, "--portable", "--json"}, &out, &diagnostics, nil)
-					if code == 0 || !strings.Contains(out.String(), "payload.collection.list[].total") {
-						t.Fatalf("verify did not name the missing list element field: exit=%d, %s / %s", code, &out, &diagnostics)
-					}
-				})
 			}
+			t.Run("missing_list_element_field", func(t *testing.T) {
+				config := filepath.Join(t.TempDir(), "swarm.yaml")
+				writeWorkflowValidationFixtureFile(t, config, "llm: {backend: anthropic}\n")
+				path := filepath.Join(root, "types.yaml")
+				source := files["types.yaml"]
+				t.Cleanup(func() { writeWorkflowValidationFixtureFile(t, path, source) })
+				writeWorkflowValidationFixtureFile(t, path, strings.Replace(source, "list: [FullDetail]", "list: [MissingTotal]", 1)+"MissingTotal:\n  note: text\n")
+				var out, diagnostics bytes.Buffer
+				code := executeCLIFrom(t.Context(), root, []string{"verify", ".", "--config", config, "--portable", "--json"}, &out, &diagnostics, nil)
+				if code == 0 || !strings.Contains(out.String(), "payload.collection.list[].total") {
+					t.Fatalf("verify did not name the missing list element field: exit=%d, %s / %s", code, &out, &diagnostics)
+				}
+			})
 			part := map[string]any{"total": float64(12)}
 			second := map[string]any{"total": float64(13), "note": "kept optional field"}
 			collection := receiverRecordCollection(part, second)
