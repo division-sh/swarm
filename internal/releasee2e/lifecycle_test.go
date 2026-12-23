@@ -601,8 +601,10 @@ func assertReleaseProjectionWorkspacesReleased(t *testing.T, root string, record
 			t.Fatalf("provider container %s create/removal=%d/%d", name, count, removed[name])
 		}
 	}
-	if len(providerCreated) != 2 {
-		t.Fatalf("provider startup/turn projections=%d, want two isolated containers", len(providerCreated))
+	// Startup observations use admission_create/admission_remove; their exact
+	// identities and disposal are checked by validateReleaseDockerEvidence.
+	if len(providerCreated) != 1 {
+		t.Fatalf("live provider projections=%d, want one isolated turn container", len(providerCreated))
 	}
 	if projectionRoot == "" {
 		t.Fatal("projection workspace records omitted the read-only source mount")
