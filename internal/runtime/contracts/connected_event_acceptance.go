@@ -26,34 +26,8 @@ func connectedEventMismatch(sent, wants map[string]any, path string) string {
 	if len(wants) == 0 || reflect.DeepEqual(sent, wants) {
 		return ""
 	}
-	if sent["nullable"] == true && wants["nullable"] != true {
+	if !connectedEventScalarMatches(sent, wants) {
 		return path
-	}
-	if wants["type"] != nil && sent["type"] != wants["type"] && !(sent["type"] == "integer" && wants["type"] == "number") {
-		return path
-	}
-	if !reflect.DeepEqual(sent["oneOf"], wants["oneOf"]) && (sent["oneOf"] != nil || wants["oneOf"] != nil) {
-		return path
-	}
-	for _, key := range sortedContractKeys(wants) {
-		want := wants[key]
-		switch key {
-		case "type", "nullable", "properties", "required", "additionalProperties":
-			continue
-		case "minLength", "minItems", "minimum", "maxLength", "maxItems", "maximum":
-			a, aOK := sharedjson.AsFloat64(sent[key])
-			b, bOK := sharedjson.AsFloat64(want)
-			if aOK && bOK && (strings.HasPrefix(key, "min") && a >= b || strings.HasPrefix(key, "max") && a <= b) {
-				continue
-			}
-		case "enum":
-			if connectedEnumSubset(sent[key], want) {
-				continue
-			}
-		}
-		if !reflect.DeepEqual(sent[key], want) {
-			return path
-		}
 	}
 	sendProps, _ := sent["properties"].(map[string]any)
 	recvProps, _ := wants["properties"].(map[string]any)
@@ -79,6 +53,43 @@ func connectedEventMismatch(sent, wants map[string]any, path string) string {
 			return mismatch
 		}
 	}
+	return connectedAdditionalEventMismatch(sent, wants, sendProps, recvProps, path)
+}
+
+func connectedEventScalarMatches(sent, wants map[string]any) bool {
+	if sent["nullable"] == true && wants["nullable"] != true {
+		return false
+	}
+	if wants["type"] != nil && sent["type"] != wants["type"] && !(sent["type"] == "integer" && wants["type"] == "number") {
+		return false
+	}
+	if !reflect.DeepEqual(sent["oneOf"], wants["oneOf"]) && (sent["oneOf"] != nil || wants["oneOf"] != nil) {
+		return false
+	}
+	for _, key := range sortedContractKeys(wants) {
+		want := wants[key]
+		switch key {
+		case "type", "nullable", "properties", "required", "additionalProperties":
+			continue
+		case "minLength", "minItems", "minimum", "maxLength", "maxItems", "maximum":
+			a, aOK := sharedjson.AsFloat64(sent[key])
+			b, bOK := sharedjson.AsFloat64(want)
+			if aOK && bOK && (strings.HasPrefix(key, "min") && a >= b || strings.HasPrefix(key, "max") && a <= b) {
+				continue
+			}
+		case "enum":
+			if connectedEnumSubset(sent[key], want) {
+				continue
+			}
+		}
+		if !reflect.DeepEqual(sent[key], want) {
+			return false
+		}
+	}
+	return true
+}
+
+func connectedAdditionalEventMismatch(sent, wants, sendProps, recvProps map[string]any, path string) string {
 	if additional, typed := wants["additionalProperties"].(map[string]any); typed {
 		for _, field := range sortedContractKeys(sendProps) {
 			if _, named := recvProps[field]; !named {
