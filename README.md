@@ -263,9 +263,11 @@ prompt. To receive signed events as well, run
 `swarm secrets set slack.webhook_signing_secret` with the signing secret from
 the same Slack app. Do not put either value in a flow or config file.
 
-Use deployment `swarm verify <directory>` to check presence without contacting
-Slack. An invalid or revoked token is reported when a send fails. Replace the
-token with the same command and restart `serve`. Use a Slack app without
+Success from `swarm secrets check` does not mean the Slack sender's bot token
+is present or valid. Deployment `swarm verify <directory>` and `swarm serve`
+check whether the token is present without contacting Slack. An invalid or
+revoked token is reported when a send fails. Replace the token with the same
+command and restart `serve`. Use a Slack app without
 [token rotation](https://docs.slack.dev/authentication/using-token-rotation/):
 rotating tokens expire after 12 hours, rotation cannot be switched off on that
 app, and this connector does not refresh tokens.
