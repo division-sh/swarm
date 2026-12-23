@@ -451,7 +451,10 @@ func (b *WorkflowContractBundle) ResolveEffectiveCompiledFlowEventSchema(flowID,
 			return schema, true, nil
 		}
 	}
-	return b.ResolveCompiledFlowEventSchema(flowID, eventType)
+	if schema, found, err := b.ResolveCompiledFlowEventSchema(flowID, eventType); found || err != nil {
+		return schema, found, err
+	}
+	return b.connectionInputs.InheritedOutputSchema(flowID, packageEndpointLocalEvent(b, flowID, eventType, false))
 }
 
 type currentEventDeclarationRecord struct {
