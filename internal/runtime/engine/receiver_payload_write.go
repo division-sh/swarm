@@ -11,7 +11,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/workflowexpr"
 )
 
-func (e *Executor) arrivalOutputProjection(ref timeridentity.JoinRef) func(any) any {
+func (e *Executor) arrivalOutputSchema(ref timeridentity.JoinRef) map[string]any {
 	plan, found := semanticview.WorkflowJoinPlanForRef(e.deps.Source, ref)
 	bundle, ok := semanticview.Bundle(e.deps.Source)
 	if !found || !ok {
@@ -21,16 +21,15 @@ func (e *Executor) arrivalOutputProjection(ref timeridentity.JoinRef) func(any) 
 	if !described {
 		return nil
 	}
-	schema := eventschema.DeclaredValueSchema(receiver.AcceptanceSchema(), plan.Spec.OutputPath.Segments)
-	return func(value any) any { return eventschema.ProjectConnectedValue(value, schema, schema) }
+	return eventschema.DeclaredValueSchema(receiver.AcceptanceSchema(), plan.Spec.OutputPath.Segments)
 }
 
 func (e *Executor) arrivalJoinContext(activation joinruntime.Activation) (map[string]any, error) {
 	context, err := activation.Context()
-	project := e.arrivalOutputProjection(activation.JoinRef())
-	if results, _ := context["results"].([]any); project != nil {
+	schema := e.arrivalOutputSchema(activation.JoinRef())
+	if results, _ := context["results"].([]any); schema != nil {
 		for i, value := range results {
-			results[i] = project(value)
+			results[i] = eventschema.ProjectConnectedValue(value, schema, schema)
 		}
 	}
 	return context, err
