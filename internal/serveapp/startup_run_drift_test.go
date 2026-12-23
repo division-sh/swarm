@@ -89,6 +89,9 @@ func proveServeHoldsDriftedRun(t *testing.T, backend string) {
 		t.Fatal("held continue was admitted")
 	}
 	assertHeldRunStatus(t, endpoint, heldID, oldBundle)
+	if got := servedClockEvents(t, endpoint, siblingID, siblingTimer.EventType); len(got) != 0 {
+		t.Fatal("healthy timer published before the joined restart and continue")
+	}
 	requireServedOKJSONRPC(t, endpoint, "run.continue", map[string]any{"run_id": siblingID, "idempotency_key": "continue-healthy-sibling"})
 	waitDriftFixtureTimer(t, endpoint, siblingID, siblingTimer.EventType)
 	if after := storetest.ObserveEntityMutationHistory(t, t.Context(), selected, heldID); len(history) == 0 || !reflect.DeepEqual(history, after) {
