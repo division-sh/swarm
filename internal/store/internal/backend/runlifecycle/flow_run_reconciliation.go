@@ -9,6 +9,7 @@ import (
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/sourceartifact"
+	"github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/sourceadmission"
 	storedata "github.com/division-sh/swarm/internal/store/internal/durabledata"
 	"github.com/google/uuid"
 )
@@ -49,6 +50,10 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 		return runtimerunlifecycle.FlowRunReconciliation{}, err
 	}
 	out := runtimerunlifecycle.FlowRunReconciliation{LandingRun: current, CommittedMutation: runtimerunlifecycle.MutationExactNoop}
+	out.RetainedForkHandoff, err = observeStandingLandingHandoff(ctx, tx, current, source)
+	if err != nil {
+		return out, err
+	}
 	if found {
 		if !current.Source.Matches(source) && current.State.Active() {
 			prior, err := LoadRunRootedSourceTx(ctx, tx, current.RunID, postgres)
@@ -91,4 +96,11 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 	}
 	out.Created = true
 	return out, nil
+}
+
+func observeStandingLandingHandoff(ctx context.Context, tx sourceadmission.RowQueryer, landing runtimerunlifecycle.LandingRun, source runtimecorrelation.SourceArtifactFact) (bool, error) {
+	if (landing.State != runtimerunlifecycle.StateLive && landing.State != runtimerunlifecycle.StatePaused) || !landing.Source.Matches(source) {
+		return false, nil
+	}
+	return sourceadmission.ObserveRetainedLiveHandoff(ctx, tx, landing.RunID, landing.Source.BundleHash())
 }

@@ -7,7 +7,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/division-sh/swarm/internal/runtime/core/eventreceiver"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 )
 
 // ParkLiveRun joins process-local attempts without terminalizing the retained
@@ -72,4 +74,35 @@ func (am *AgentManager) ReconcileLiveRun(ctx context.Context, runID string) erro
 		}
 	}
 	return result
+}
+
+// ReconcileContinuedForkAttachment restores the live fork's exact topology
+// before the Continue owner releases queued work. Neither a paused run nor a
+// selected execution grant can pass the native live handoff check.
+func (am *AgentManager) ReconcileContinuedForkAttachment(ctx context.Context, runID string) error {
+	current, err := am.liveForkAttachmentCurrent(ctx, runID)
+	if err != nil || !current {
+		return err
+	}
+	return am.ReconcileLiveRun(ctx, runID)
+}
+
+func (am *AgentManager) liveForkAttachmentCurrent(ctx context.Context, runID string) (bool, error) {
+	am.mu.RLock()
+	ordinary := am.receiverExecution.Kind() == eventreceiver.ExecutionNormal
+	am.mu.RUnlock()
+	if !ordinary {
+		return false, nil
+	}
+	reader, ok := am.lifecycle.persistence().(interface {
+		InspectLiveForkReconciliation(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	current, err := reader.InspectLiveForkReconciliation(ctx, runID)
+	if failures.OnlyBranches(err, func(cause error) bool { return errors.Is(cause, ErrRunExecutionNotOwned) }) {
+		return false, nil
+	}
+	return current, err
 }

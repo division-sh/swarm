@@ -28,7 +28,7 @@ func (rt *Runtime) ArmDeclaredFlowClocks(ctx context.Context, activations []Stan
 	}
 	source := rt.Options.WorkflowModule.SemanticSource()
 	for _, activation := range activations {
-		if activation.RunState != runlifecycle.StateLive && activation.RunState != runlifecycle.StatePaused {
+		if activation.ParkedFork || (activation.RunState != runlifecycle.StateLive && activation.RunState != runlifecycle.StatePaused) {
 			continue
 		}
 		for _, declaration := range semanticview.ClockSchedules(source) {

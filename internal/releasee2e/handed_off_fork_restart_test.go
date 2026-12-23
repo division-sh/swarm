@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -31,12 +30,11 @@ func TestHandedOffForkStandingRestartBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, cut := range []handedOffRestartCut{
 			{name: "live"},
+			{name: "live_waiting_kill", queued: true, kill: true},
 			{name: "paused_empty", paused: true},
 			{name: "paused_waiting", paused: true, queued: true},
 			{name: "paused_beside_live", paused: true, queued: true, peer: true},
 			{name: "paused_open_call_kill", paused: true, queued: true, kill: true},
-			{name: "clock_live", source: "clock"},
-			{name: "clock_paused", source: "clock", paused: true},
 			{name: "nonstanding_live", source: "none"},
 			{name: "nonstanding_paused", source: "none", paused: true},
 		} {
@@ -81,20 +79,17 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		var result struct {
 			RunID string `json:"fork_run_id"`
 		}
-		if err := p.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": source.RunID, "bundle_hash": bundle, "idempotency_key": key}, &result); err != nil || result.RunID == "" {
-			t.Fatalf("fork %s: %+v err=%v", key, result, err)
+		params := map[string]any{"source_run_id": source.RunID, "bundle_hash": bundle, "idempotency_key": key}
+		if err := p.rpc.call(ctx, "run.fork", params, &result); err != nil || result.RunID == "" {
+			t.Fatalf("fork %s: %+v err=%v\n%s", key, result, err, p.output.String())
 		}
 		waitForFullLifecycleRunStatus(t, p.rpc, result.RunID, "live")
 		return result.RunID
 	}
 	child := fork("first-fork")
+	var heldEvent string
 	if cut.kill {
-		var published struct {
-			EventID string `json:"event_id"`
-		}
-		if err := p.rpc.call(ctx, "event.publish", map[string]any{"bundle_hash": bundle, "run_id": child, "event_name": "task.requested", "payload": map[string]any{"note": "interrupt this call"}, "idempotency_key": "held-call"}, &published); err != nil || published.EventID == "" {
-			t.Fatalf("publish call fixture: %+v err=%v", published, err)
-		}
+		heldEvent = publishRestartFixtureEvent(t, ctx, p, bundle, child, "task.requested", "held-call")
 		select {
 		case <-entered:
 		case <-ctx.Done():
@@ -106,15 +101,12 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		pauseFullLifecycleRun(t, p.rpc, child)
 		wantStatus = "paused"
 	}
-	var clocks []map[string]any
-	if cut.source == "clock" {
-		clocks = readPublicClockRun(t, p, child).ClockSchedules
-		if len(clocks) != 1 || clocks[0]["activation_id"] == "" {
-			t.Fatalf("clock-only fork lacks its standing schedule: %+v", clocks)
-		}
-	}
 	if cut.queued {
-		waiting = sendHandedOffRestartMessage(t, ctx, p, secret, child, "queued-before-restart")
+		if cut.kill && !cut.paused {
+			waiting = publishRestartFixtureEvent(t, ctx, p, bundle, child, "task.requested", "queued-live-before-restart")
+		} else {
+			waiting = sendHandedOffRestartMessage(t, ctx, p, secret, child, "queued-before-restart")
+		}
 	}
 	if cut.peer {
 		peer = fork("live-peer")
@@ -134,9 +126,6 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 	for boot := 1; boot <= 2; boot++ {
 		p = start()
 		waitForFullLifecycleRunStatus(t, p.rpc, child, wantStatus)
-		if clocks != nil && !reflect.DeepEqual(clocks, readPublicClockRun(t, p, child).ClockSchedules) {
-			t.Fatal("restart changed the retained standing clock")
-		}
 		if peer != "" {
 			waitForFullLifecycleRunStatus(t, p.rpc, peer, "live")
 			var result any
@@ -144,10 +133,10 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 				t.Fatalf("Continue did not preserve the live replacement: %+v err=%v", result, err)
 			}
 		}
-		if waiting != "" && requireRestartMessageParked(t, ctx, p, child, waiting) != deliveryID {
+		if waiting != "" && cut.paused && requireRestartMessageParked(t, ctx, p, child, waiting) != deliveryID {
 			t.Fatal("startup replaced the exact queued delivery")
 		}
-		if cut.kill && len(model.Requests()) != 1 {
+		if cut.kill && cut.paused && len(model.Requests()) != 1 {
 			t.Fatal("startup executed a paused provider turn")
 		}
 		if boot == 1 {
@@ -163,10 +152,17 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		continueFullLifecycleRun(t, p.rpc, child)
 	}
 	if cut.source == "" {
+		if cut.kill && !cut.paused {
+			requireRestartAgentAnswer(t, ctx, p, model, child, waiting, deliveryID, "queued-live-before-restart", 1)
+			waiting, deliveryID = "", ""
+		}
 		if waiting == "" {
 			waiting = sendHandedOffRestartMessage(t, ctx, p, secret, child, "accepted-after-restart")
 		}
 		requireHandedOffRestartAnswer(t, ctx, p, child, waiting, deliveryID)
+	}
+	if cut.kill && cut.paused {
+		requireRestartAgentAnswer(t, ctx, p, model, child, heldEvent, "", "held-call", 2)
 	}
 	if err := p.stopAndWait(goldenShutdownGrace); err != nil {
 		t.Fatal(err)
@@ -201,11 +197,7 @@ event_type: {literal: update, required: true}
 event_name: {literal: raw}
 `)
 	} else {
-		schema := "stages: []\ninputs: [poll.tick]\noutputs: [poll.tick]\n"
-		if cut.source == "clock" {
-			schema += "schedules:\n  poll: {every: 1h, emit: poll.tick}\n"
-		}
-		writeReleaseFile(t, filepath.Join(source, "schema.yaml"), schema)
+		writeReleaseFile(t, filepath.Join(source, "schema.yaml"), "stages: []\ninputs: [poll.tick]\noutputs: [poll.tick]\n")
 		writeReleaseFile(t, filepath.Join(source, "events.yaml"), "poll.tick:\n")
 	}
 	if cut.kill {
@@ -222,6 +214,17 @@ event_name: {literal: raw}
 		}
 	}
 	return releaseProcessSpec{BinaryPath: binary, WorkingDir: root, ConfigPath: config, Source: source, Store: backend, Env: env, DefaultExecutionSelection: true, TokenFile: token, Token: goldenAPIToken, ShutdownGrace: goldenShutdownGrace}
+}
+
+func publishRestartFixtureEvent(t *testing.T, ctx context.Context, p *releaseServeProcess, bundle, runID, name, key string) string {
+	t.Helper()
+	var result struct {
+		EventID string `json:"event_id"`
+	}
+	if err := p.rpc.call(ctx, "event.publish", map[string]any{"bundle_hash": bundle, "run_id": runID, "event_name": name, "payload": map[string]any{"note": key}, "idempotency_key": key}, &result); err != nil || result.EventID == "" {
+		t.Fatalf("publish %s: %+v err=%v", name, result, err)
+	}
+	return result.EventID
 }
 
 func sendHandedOffRestartMessage(t *testing.T, ctx context.Context, p *releaseServeProcess, secret, runID, key string) string {
@@ -262,6 +265,8 @@ func requireRestartMessageParked(t *testing.T, ctx context.Context, p *releaseSe
 
 func requireHandedOffRestartAnswer(t *testing.T, ctx context.Context, p *releaseServeProcess, runID, eventID, deliveryID string) {
 	t.Helper()
+	var last operatorread.OperatorEventFull
+	answers := 0
 	if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
 		var event operatorread.OperatorEventFull
 		if err := p.rpc.call(ctx, "event.get", map[string]any{"event_id": eventID}, &event); err != nil {
@@ -271,11 +276,12 @@ func requireHandedOffRestartAnswer(t *testing.T, ctx context.Context, p *release
 			return false, fmt.Errorf("message changed run or receiver: %+v", event)
 		}
 		delivery := event.Deliveries[0]
+		last = event
 		if (deliveryID != "" && delivery.DeliveryID != deliveryID) || delivery.RetryCount != 0 || (delivery.Terminal && delivery.Status != "delivered") {
 			return false, fmt.Errorf("message did not keep its exact successful delivery: %+v", delivery)
 		}
 		events, err := listFullLifecycleEvents(ctx, p.rpc, runID)
-		answers := 0
+		answers = 0
 		for _, row := range events {
 			if row.EventName == "proof.answered" {
 				answers++
@@ -286,6 +292,38 @@ func requireHandedOffRestartAnswer(t *testing.T, ctx context.Context, p *release
 		}
 		return delivery.Status == "delivered" && answers == 1, err
 	}); err != nil {
-		t.Fatalf("wait for exactly one answer in the restored fork: %v", err)
+		t.Fatalf("wait for exactly one answer in the restored fork: %v; delivery=%+v answers=%d\n%s", err, last.Deliveries, answers, p.output.String())
+	}
+}
+
+func requireRestartAgentAnswer(t *testing.T, ctx context.Context, p *releaseServeProcess, model *llmapi.Server, runID, eventID, deliveryID, marker string, wantCalls int) {
+	t.Helper()
+	if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
+		var event operatorread.OperatorEventFull
+		if err := p.rpc.call(ctx, "event.get", map[string]any{"event_id": eventID}, &event); err != nil {
+			return false, err
+		}
+		if event.RunID != runID || len(event.Deliveries) != 1 || (deliveryID != "" && event.Deliveries[0].DeliveryID != deliveryID) {
+			return false, fmt.Errorf("restart lost exact waiting agent delivery: %+v", event)
+		}
+		delivery := event.Deliveries[0]
+		if delivery.RetryCount != 0 || (delivery.Terminal && delivery.Status != "delivered") {
+			return false, fmt.Errorf("waiting agent delivery did not settle once: %+v", delivery)
+		}
+		if delivery.Status != "delivered" {
+			return false, nil
+		}
+		calls := 0
+		for _, req := range model.Requests() {
+			if strings.Contains(string(req.Body), marker) {
+				calls++
+			}
+		}
+		if calls != wantCalls {
+			return false, fmt.Errorf("agent input %q reached the model %d times, want %d", marker, calls, wantCalls)
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

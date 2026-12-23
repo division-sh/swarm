@@ -97,12 +97,15 @@ func (pc *PipelineCoordinator) prepareLiveTargets(ctx context.Context, req LiveT
 			results = append(results, result)
 			continue
 		}
-		if err := pc.workflowStore.AdmitRunExecutionPosture(ctx, reconciled.RunID, pc.executionPosture); err != nil {
-			return nil, nil, err
+		parked := reconciled.RetainedForkHandoff && reconciled.State == runlifecycle.StatePaused
+		if !parked {
+			if err := pc.workflowStore.AdmitRunExecutionPosture(ctx, reconciled.RunID, pc.executionPosture); err != nil {
+				return nil, nil, err
+			}
 		}
 		operationCtx := correlation.WithRunID(ctx, reconciled.RunID)
 		operationCtx = effects.WithExecutionMode(operationCtx, effects.ExecutionMode(pc.executionPosture.RootMode()))
-		if preparation == nil {
+		if preparation == nil && !parked {
 			if err := owner.ReconcileDynamicFlowRuntimeReadinessPlansForRun(operationCtx, req.ObservedAt.UTC()); err != nil {
 				return nil, nil, err
 			}
@@ -116,11 +119,18 @@ func (pc *PipelineCoordinator) prepareLiveTargets(ctx context.Context, req LiveT
 		if err != nil {
 			return nil, nil, err
 		}
-		if activation.Instance != (flowidentity.Instance{}) {
+		if activation.Instance != (flowidentity.Instance{}) && !parked {
 			if result.Instance.TemplateID != activation.Instance.TemplateID {
 				activation.InitialState, activation.Bookkeeping = "", nil
 			}
-			if preparation != nil {
+			if preparation != nil && reconciled.RetainedForkHandoff {
+				// The actual attachment requires the admitted grant, not the
+				// prepared one that is sufficient for standing projection.
+				completions = append(completions, func() error {
+					_, err := owner.EnsureFlowInstance(operationCtx, activation)
+					return err
+				})
+			} else if preparation != nil {
 				var complete func() error
 				result.Created, complete, err = preparation.PrepareStandingFlowInstance(operationCtx, activation)
 				if err == nil {

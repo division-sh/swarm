@@ -55,6 +55,7 @@ type StandingActivation struct {
 	Construction runtimeflowidentity.Instance
 	Created      bool
 	RunState     runtimestanding.State
+	ParkedFork   bool
 }
 
 type standingTargetPlan struct {
@@ -477,6 +478,7 @@ func standingTargetsFromResults(fact runtimecorrelation.SourceArtifactFact, sele
 		activations = append(activations, StandingActivation{
 			BundleHash: fact.BundleHash(), FlowPath: declaration.FlowPath,
 			RunID: reconciliation.RunID, RunState: reconciliation.State, Construction: instance, Created: result.Created,
+			ParkedFork: reconciliation.RetainedForkHandoff && reconciliation.State == runtimestanding.StatePaused,
 		})
 		for _, target := range plan.targets {
 			target.BundleHash = fact.BundleHash()
@@ -495,7 +497,7 @@ func (rt *Runtime) restoreAdoptedStandingWorkflowTimers(ctx context.Context, act
 	restored := make(map[string]struct{}, len(activations))
 	for _, activation := range activations {
 		runID := strings.TrimSpace(activation.RunID)
-		if activation.Created || (activation.RunState != runtimestanding.StateLive && activation.RunState != runtimestanding.StatePaused) || runID == "" {
+		if activation.ParkedFork || activation.Created || (activation.RunState != runtimestanding.StateLive && activation.RunState != runtimestanding.StatePaused) || runID == "" {
 			continue
 		}
 		if _, ok := restored[runID]; ok {

@@ -75,6 +75,14 @@ func (rt *Runtime) ReconcileLiveRun(ctx context.Context, runID string) error {
 	return err
 }
 
+func (rt *Runtime) ReconcileContinuedForkAttachment(ctx context.Context, runID string) error {
+	ctx, err := rt.runWakeupContext(ctx, runID)
+	if err != nil {
+		return err
+	}
+	return rt.Manager.ReconcileContinuedForkAttachment(ctx, runID)
+}
+
 // ReconcileContinuedRunWakeups re-arms the exact durable cursor after a paused
 // run's queued work has been released by its existing Continue owner.
 func (rt *Runtime) ReconcileContinuedRunWakeups(ctx context.Context, runID string) error {

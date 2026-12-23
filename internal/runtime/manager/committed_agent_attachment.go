@@ -5,8 +5,31 @@ import (
 	"errors"
 
 	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
+	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 )
+
+// A persisted delivery can see Continue's live commit before the process has
+// restored the flow. Only its exact admitted handoff and owned actor plan may
+// use the same attachment owner here; a missing actor alone is not evidence.
+func (am *AgentManager) attachContinuedForkAgent(ctx context.Context, identity agentidentity.Identity) error {
+	if am.workflowInstances == nil || identity.Name.Source != agentidentity.NameSourceDeclared {
+		return nil
+	}
+	current, err := am.liveForkAttachmentCurrent(ctx, identity.RunID)
+	if err != nil || !current {
+		return err
+	}
+	instancePath := identity.Route.InstancePath
+	if identity.Route.Presence == agentidentity.RouteRoot {
+		instancePath = "."
+	}
+	row, found, err := am.workflowInstances.LoadDynamicFlowRuntimeReadiness(ctx, identity.RunID, flowidentity.RouteForInstancePath(instancePath))
+	if err != nil || !found || !row.Eligible() || !readinessPlanOwnsAgent(row.Plan, identity) {
+		return err
+	}
+	return am.reconcileDynamicFlowRuntimeReadiness(ctx, identity.RunID, row.InstancePath)
+}
 
 // An observed attachment proves its exact installing census, including whether
 // it owns this actor. Missing observation proves neither membership nor absence.
