@@ -32,8 +32,13 @@ import (
 
 func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 	for _, backend := range servedparity.RequiredBackends {
-		for _, operation := range []string{"disk", "new_process", "new_process_equal", "retained_reset", "source_reset", "fork"} {
+		operations := []string{"disk", "new_process", "new_process_equal", "retained_reset", "source_reset", "fork"}
+		if backend == servedparity.BackendDefaultSQLite {
+			operations = append(operations, "learned_paused_fork")
+		}
+		for _, operation := range operations {
 			t.Run(string(backend)+"/"+operation, func(t *testing.T) {
+				step := sourceForkDeadlineSteps(t, operation == "learned_paused_fork")
 				previous := buildSelectedAPICapabilities
 				buildSelectedAPICapabilities = func(owner *selectedStoreOwner, req selectedAPICapabilityRequest) (selectedAPICapabilities, error) {
 					caps, err := previous(owner, req)
@@ -59,7 +64,14 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 						nativeRead = reader.ReadNativeInboxQualificationParent
 					}
 				})
-				h, db, hash := startChannelAnchorJourney(t, backend, "source-lifecycle-token", false)
+				var h *channelOnboardingE2EHarness
+				var db *sql.DB
+				var hash string
+				if operation == "learned_paused_fork" {
+					h, db, hash = startLearnedSQLiteSourceForkJourney(t, step)
+				} else {
+					h, db, hash = startChannelAnchorJourney(t, backend, "source-lifecycle-token", false)
+				}
 				observation := openChannelFixtureObservation(t, string(backend), h.storeDSN)
 				if h.registration.DeploymentRegistration {
 					if nativeRead == nil {
@@ -88,6 +100,7 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 				}
 				standingCard := waitChannelAnchorCard(t, db, standingRun, decisioncard.AnchorKindStageGate, "chat")
 				waitChannelAnchorReceipt(t, db, standingCard)
+				step("standing card and receipt")
 				seed := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
 					"event_name": "work.requested", "bundle_hash": hash, "payload": map[string]any{"seed": true},
 					"idempotency_key": "source-lifecycle-seed",
@@ -99,6 +112,7 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 					t.Fatal("source-lifecycle card lacks frozen control")
 				}
 				waitChannelDeliverySendsSettled(t, db, observation)
+				step("work publication, card receipt and channel settlement")
 				frozen := readChannelSourceHistory(t, observation, card)
 				var originalSource []byte
 				if err := db.QueryRow(`SELECT source_blob FROM source_artifacts WHERE bundle_hash=$1`, hash).Scan(&originalSource); err != nil {
@@ -331,16 +345,22 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 							t.Fatalf("reconnect revived predecessor consumer: %s %v", state, err)
 						}
 					}
-				case "fork":
+				case "fork", "learned_paused_fork":
 					waitServedRunDeliveryQuiescence(t, deliveryReader, seed.RunID)
+					step("quiescence")
 					requireServedOKJSONRPC(t, h.rpcEndpoint(), "run.pause", map[string]any{"run_id": seed.RunID, "idempotency_key": uuid.NewString()})
+					step("run.pause")
 					frontier := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
 						"event_name": "work.requested", "run_id": seed.RunID, "source_event_id": seed.EventID,
 						"payload": map[string]any{"seed": true}, "idempotency_key": uuid.NewString(),
 					})
+					step("paused frontier publication")
 					params := map[string]any{"source_run_id": seed.RunID, "fork_event_id": frontier.EventID, "idempotency_key": uuid.NewString()}
 					var fork apiv1.RunForkExecutionResult
-					response := requestServedJSONRPC(t, h.rpcEndpoint(), "run.fork", params)
+					response := func() servedJSONRPCEnvelope {
+						defer step("run.fork (5s client)")
+						return requestServedJSONRPC(t, h.rpcEndpoint(), "run.fork", params)
+					}()
 					if response.Error != nil {
 						query := `SELECT json_object('state',o.state,'fork_run_id',o.fork_run_id,'failure',o.failure_json,
 							'deliveries',(SELECT json_group_array(json_object('id',d.delivery_id,'event',e.event_name,
@@ -363,6 +383,7 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 						t.Fatal(err)
 					}
 					waitServedSelectedForkFrontier(t, receiverReader, deliveryReader, fork.ForkRunID, frontier.EventID)
+					step("selected frontier settlement")
 					var supersessionCount, exactLineageCount int
 					if err := db.QueryRow(`SELECT COUNT(*) FROM events WHERE run_id=$1 AND event_name='mailbox.card_superseded'`, fork.ForkRunID).Scan(&supersessionCount); err != nil {
 						t.Fatal(err)
@@ -431,17 +452,26 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 					requireServedOKJSONRPC(t, h.rpcEndpoint(), "run.pause", map[string]any{
 						"run_id": fork.ForkRunID, "idempotency_key": "selected-source-pause-before-ordinary",
 					})
-					ordinary := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
+					ordinaryParams := map[string]any{
 						"event_name": "work.requested", "bundle_hash": hash, "payload": map[string]any{"seed": true}, "idempotency_key": uuid.NewString(),
-					})
-					ordinaryCard := waitChannelAnchorCard(t, db, ordinary.RunID, decisioncard.AnchorKindStageGate, "chat/reviews")
-					ordinaryMessage := waitChannelAnchorReceipt(t, db, ordinaryCard)
-					ordinaryToken, ok := telegramCallbackToken(h.provider.Delivery(ordinaryMessage-1), "Approve")
-					if !ok {
-						t.Fatal("normal run lost decision control")
 					}
-					postChannelSourceControl(t, callback, signing, ordinaryCard, ordinaryToken, ordinaryMessage)
-					waitMailboxCardDecision(t, h.rpcEndpoint(), ordinaryCard)
+					if operation == "learned_paused_fork" {
+						refusal := requireServedJSONRPCError(t, h.rpcEndpoint(), "event.publish", ordinaryParams)
+						details, _ := refusal.Data["details"].(map[string]any)
+						if refusal.Data["code"] != apiv1.EventPublishRejectedCode || details["reason"] != "all_runs_paused" {
+							t.Fatalf("ordinary publication while source and fork are paused: got %+v, want EVENT_PUBLISH_REJECTED/all_runs_paused", refusal)
+						}
+					} else {
+						ordinary := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), ordinaryParams)
+						ordinaryCard := waitChannelAnchorCard(t, db, ordinary.RunID, decisioncard.AnchorKindStageGate, "chat/reviews")
+						ordinaryMessage := waitChannelAnchorReceipt(t, db, ordinaryCard)
+						ordinaryToken, ok := telegramCallbackToken(h.provider.Delivery(ordinaryMessage-1), "Approve")
+						if !ok {
+							t.Fatal("normal run lost decision control")
+						}
+						postChannelSourceControl(t, callback, signing, ordinaryCard, ordinaryToken, ordinaryMessage)
+						waitMailboxCardDecision(t, h.rpcEndpoint(), ordinaryCard)
+					}
 					waitChannelDeliverySendsSettled(t, db, observation)
 					h.stop(t)
 					h.start(t)
@@ -468,6 +498,43 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 			})
 		}
 	}
+}
+
+func sourceForkDeadlineSteps(t *testing.T, enabled bool) func(string) {
+	if !enabled {
+		return func(string) {}
+	}
+	start := time.Now()
+	return func(name string) {
+		now := time.Now()
+		t.Logf("SQLite learned fork: %s took %s", name, now.Sub(start))
+		start = now
+	}
+}
+
+func startLearnedSQLiteSourceForkJourney(t *testing.T, step func(string)) (*channelOnboardingE2EHarness, *sql.DB, string) {
+	t.Helper()
+	const token = "source-lifecycle-token"
+	h := prepareChannelAnchorSource(t, servedparity.BackendDefaultSQLite, token, false, 0, nil)
+	h.start(t)
+	t.Cleanup(func() { h.stop(t) })
+	hash := channelAnchorBundleHash(t, h.rpcEndpoint())
+	step("source and serve startup")
+	ready := runChannelOnboardingCLIJourney(t, h.opts.ConfigPath, h.endpoint, h.provider, "connect", token, 1001, "private", 0)
+	if ready.Operation == nil || ready.Activation == nil || ready.Readiness == nil || !ready.Readiness.Ready {
+		t.Fatal("SQLite fork requires a ready learned activation")
+	}
+	assertChannelOnboardingReadinessGeneration(t, "SQLite fork learned activation", ready)
+	if ready.Operation.OperationID == "" || ready.Operation.DeploymentRegistration || ready.Operation.Phase != string(channelonboarding.PhaseSucceeded) {
+		t.Fatal("SQLite fork requires the original runtime-learned channel")
+	}
+	step("runtime-learned channel connect")
+	db, err := sql.Open("sqlite", h.storeDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return h, db, hash
 }
 
 func runRegisteredSourceLifecycle(t *testing.T, h *channelOnboardingE2EHarness, observation storetest.ChannelObservation, backend servedparity.Backend, sourceReader *sourceArtifactReader, hash, operation string, receiverReader receiverProofStateReader, deliveryReader servedRunDeliveryReader, cards decisioncard.Store, nativeRead func(context.Context, channelnative.TransportParent) (channelnative.Qualification, error)) {

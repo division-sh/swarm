@@ -379,6 +379,18 @@ func startChannelAnchorJourneyWithDraftTTL(t *testing.T, backend servedparity.Ba
 
 func prepareChannelAnchorPublicJourney(t *testing.T, backend servedparity.Backend, token string, withSummary bool, draftTTL time.Duration, configure func(*cliapp.ServeOptions)) *channelOnboardingE2EHarness {
 	t.Helper()
+	h := prepareChannelAnchorSource(t, backend, token, withSummary, draftTTL, configure)
+	if withSummary {
+		h.registration = registerChannelFixtureAccount(t, h.opts.ConfigPath, token, "420079")
+		configureChannelFixtureHITL(t, h.opts.ConfigPath, "420079")
+	} else {
+		h.registration = registerChannelFixtureAccount(t, h.opts.ConfigPath, token, "420079", h.provider)
+	}
+	return h
+}
+
+func prepareChannelAnchorSource(t *testing.T, backend servedparity.Backend, token string, withSummary bool, draftTTL time.Duration, configure func(*cliapp.ServeOptions)) *channelOnboardingE2EHarness {
+	t.Helper()
 	h := newChannelOnboardingE2EHarness(t, backend, true)
 	writeChannelAnchorJourneySource(t, h.opts.SourceRoot, withSummary)
 	h.opts.SourceRoot = nestChannelAnchorJourneyHolder(t, h.opts.SourceRoot, withSummary)
@@ -417,12 +429,6 @@ func prepareChannelAnchorPublicJourney(t *testing.T, backend servedparity.Backen
 	}
 	if err := credentials.Set(context.Background(), "telegram.webhook_signing_secret", "telegram-secret"); err != nil {
 		t.Fatal(err)
-	}
-	if withSummary {
-		h.registration = registerChannelFixtureAccount(t, h.opts.ConfigPath, token, "420079")
-		configureChannelFixtureHITL(t, h.opts.ConfigPath, "420079")
-	} else {
-		h.registration = registerChannelFixtureAccount(t, h.opts.ConfigPath, token, "420079", h.provider)
 	}
 	return h
 }

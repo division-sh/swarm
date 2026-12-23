@@ -693,10 +693,11 @@ type channelOnboardingJourneyReadback struct {
 		ProofStatus       string `json:"proof_status"`
 	} `json:"identity"`
 	Operation *struct {
-		OperationID    string `json:"operation_id"`
-		TargetSelector string `json:"target_selector"`
-		Phase          string `json:"phase"`
-		Coordinate     struct {
+		OperationID            string `json:"operation_id"`
+		DeploymentRegistration bool   `json:"deployment_registration"`
+		TargetSelector         string `json:"target_selector"`
+		Phase                  string `json:"phase"`
+		Coordinate             struct {
 			BundleHash                   string `json:"bundle_hash"`
 			RuntimeInstanceID            string `json:"runtime_instance_id"`
 			ContextPublicationGeneration uint64 `json:"context_publication_generation"`
