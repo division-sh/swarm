@@ -21,13 +21,13 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
 			for file, body := range map[string]string{
 				"manifest.yaml":          manifest,
 				"schema.yaml":            "inputs: [order.placed]\noutputs: [order.placed]\nconnect:\n  - {event: order.placed, from: ., to: receiver}\n",
-				"events.yaml":            "order.placed:\n  order_id: text\n  detail: FullDetail\n  customer_id: text\n",
+				"events.yaml":            "order.placed:\n  order_id: text\n  detail: FullDetail\n  details: map[text]FullDetail\n  customer_id: text\n",
 				"types.yaml":             "FullDetail:\n  total: integer\n  internal_note: text\n",
 				"receiver/manifest.yaml": manifest,
 				"receiver/schema.yaml":   "stages:\n  collecting: {}\ninputs: [order.placed]\n",
 				"receiver/events.yaml":   "order.placed:\n  _embed: [Order]\n",
-				"receiver/types.yaml":    "Order:\n  order_id: text\n  detail: Detail\nDetail:\n  total: integer\n",
-				"receiver/state.yaml":    "items: [Order]\nrecord: Order?\npart: Detail?\nparts: map[text]Detail\nraw: json?\n",
+				"receiver/types.yaml":    "Order:\n  order_id: text\n  detail: Detail\n  details: map[text]Detail\nDetail:\n  total: integer\n",
+				"receiver/state.yaml":    "items: [Order]\nrecord: Order?\npart: Detail?\nparts: map[text]Detail\nraw: json?\nraw_details: json?\n",
 				"receiver/nodes.yaml": `collector:
   order.placed:
     accumulate: {target: items, key: order_id}
@@ -37,6 +37,7 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
         - {target_field: part, value: payload.detail}
         - {op: set, target: state.parts, key: payload.order_id, value: payload.detail}
         - {target_field: raw, value: payload.detail}
+        - {target_field: raw_details, value: payload.details}
 `,
 			} {
 				writeWorkflowValidationFixtureFile(t, filepath.Join(root, file), body)
@@ -50,9 +51,10 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
 						t.Fatalf("portable verify of %s: exit=%d, %s / %s", filepath.Base(location), code, &out, &diagnostics)
 					}
 				}
+				t.Log("standalone and composed portable verify accepted the typed map")
 			}
 			part := map[string]any{"total": float64(12)}
-			record := map[string]any{"order_id": "same-order", "detail": part}
+			record := map[string]any{"order_id": "same-order", "detail": part, "details": map[string]any{"first": part}}
 			t.Run("standalone", func(t *testing.T) {
 				var deliveries servedRunDeliveryReader
 				captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { deliveries = p.deps.DeliveryStore.SummarizeRun })
@@ -65,6 +67,9 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
 				var entity operatorread.OperatorEntityFull
 				requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": result.RunID, "entity_id": result.RunID}, &entity)
 				requireReceiverRecordFields(t, entity, record, part, part)
+				if !reflect.DeepEqual(entity.Fields["raw_details"], record["details"]) {
+					t.Fatalf("standalone JSON details: %#v", entity.Fields["raw_details"])
+				}
 			})
 			var deliveries servedRunDeliveryReader
 			captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { deliveries = p.deps.DeliveryStore.SummarizeRun })
@@ -75,7 +80,8 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
 					"event_name": "order.placed", "bundle_hash": rt.BundleHash,
 					"idempotency_key": fmt.Sprintf("receiver-record-%d", i),
 					"payload": map[string]any{"order_id": "same-order", "customer_id": extra,
-						"detail": map[string]any{"total": 12, "internal_note": extra}},
+						"detail":  map[string]any{"total": 12, "internal_note": extra},
+						"details": map[string]any{"first": map[string]any{"total": 12, "internal_note": extra}}},
 				}
 				if runID != "" {
 					params["run_id"] = runID
@@ -89,13 +95,23 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
 				var stored operatorread.OperatorEventFull
 				requireServedJSONRPCResult(t, rt.Endpoint, "event.get", map[string]any{"event_id": result.EventID}, &stored)
 				detail, _ := stored.Payload["detail"].(map[string]any)
-				if stored.Payload["customer_id"] != extra || detail["internal_note"] != extra || len(stored.Deliveries) != 1 || stored.Deliveries[0].Status != "delivered" {
+				details, _ := stored.Payload["details"].(map[string]any)
+				if len(stored.Deliveries) == 1 && stored.Deliveries[0].Failure != nil {
+					t.Fatalf("event %d delivery failed: %+v", i, *stored.Deliveries[0].Failure)
+				}
+				if stored.Payload["customer_id"] != extra || detail["internal_note"] != extra ||
+					!reflect.DeepEqual(details["first"], map[string]any{"total": float64(12), "internal_note": extra}) ||
+					len(stored.Deliveries) != 1 || stored.Deliveries[0].Status != "delivered" {
 					t.Fatalf("event %d lost payload or exact successful delivery: %+v", i, stored)
 				}
 			}
 			var entity operatorread.OperatorEntityFull
 			requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": runID, "entity_id": flowidentity.EntityID("receiver")}, &entity)
-			requireReceiverRecordFields(t, entity, record, part, map[string]any{"total": float64(12), "internal_note": "original"})
+			raw := map[string]any{"total": float64(12), "internal_note": "original"}
+			requireReceiverRecordFields(t, entity, record, part, raw)
+			if want := (map[string]any{"first": raw}); !reflect.DeepEqual(entity.Fields["raw_details"], want) {
+				t.Fatalf("JSON details = %#v, want %#v", entity.Fields["raw_details"], want)
+			}
 		})
 	}
 }
