@@ -26468,7 +26468,7 @@ test_specification:
       package_level_tests: |
         `tests/...` contains package-wide or cross-flow scenario proofs that may involve multiple flows in the package.
       flow_local_tests: |
-        For `<flow-path>/tests/...`, select `<flow-path>` as the source root. Flow-local tests are intended to ship with imported/published flow packages so consumers can run executable conformance scenarios against their bindings.
+        Automatic discovery uses only the selected flow's `tests/...`. An explicit admitted `<flow-path>/tests/...` file can be run from the enclosing source, retaining its declaring flow. Flow-local tests are intended to ship with imported/published flow packages so consumers can run executable conformance scenarios against their bindings.
     source_authority:
       merge_bearing_owner: platform-spec.yaml
       rule: >
@@ -29533,7 +29533,7 @@ cli_specification:
         - exact /v1/rpc event.publish calls with event_name, payload, canonical bundle_hash, optional run_id/source_event_id/ target/emitter/idempotency_key params only; no direct DB/store/runtime/EventBus publish path
         - setup alias publish targets lower only to event.publish target and fail before mutation when the alias is unknown, root-flow-scoped, or combined with explicit target_flow_instance/target_entity_id
         - mailbox decisions are preceded by mailbox.list and fail closed unless exactly one pending mailbox item matches
-        - scenario discovery rejects files outside the selected flow's tests directory
+        - automatic discovery visits only the selected flow's tests directory; explicit labels must name YAML in an admitted flow's tests resource branch
         - fixture from paths cannot escape the contract root, set overrides are applied before schema validation, and invalid fixture/schema variants fail before mutation
         - entity current_state, fields, and gates expectations either resolve setup aliases through entity.get or resolve unmatched rows through paginated entity.list, fail closed on zero/multiple detail matches, and read canonical detail through entity.get
         - no live LLM credentials, ProviderContract mock/local activation, or cataloge2e private scenario format is required
