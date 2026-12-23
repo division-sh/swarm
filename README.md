@@ -255,6 +255,21 @@ development serve and plain retained serve; only the managed quick tunnel is
 development-only. The public listener exposes `/webhooks/*` only and never
 exposes API, MCP, health, or other control-plane routes.
 
+### Slack setup (unreleased)
+
+Import the Slack pack with `swarm import slack <directory>`. To send messages,
+run `swarm secrets set slack.bot_token` and paste the bot token at the hidden
+prompt. To receive signed events as well, run
+`swarm secrets set slack.webhook_signing_secret` with the signing secret from
+the same Slack app. Do not put either value in a flow or config file.
+
+Use deployment `swarm verify <directory>` to check presence without contacting
+Slack. An invalid or revoked token is reported when a send fails. Replace the
+token with the same command and restart `serve`. Use a Slack app without
+[token rotation](https://docs.slack.dev/authentication/using-token-rotation/):
+rotating tokens expire after 12 hours, rotation cannot be switched off on that
+app, and this connector does not refresh tokens.
+
 ### Serve-owned HTTPS on a static address
 
 Point a DNS name you control at the public static address with an A record for

@@ -469,12 +469,8 @@ func TestOAuthConnectPublicJourneyBothStores(t *testing.T) {
 				requireConnectorSecretsAbsent(t, result.output, secrets)
 				return result
 			}
-			writeOAuthJourneySource(t, source, slack.Server.URL, func(args ...string) {
-				if result := command("", args...); result.err != nil {
-					t.Fatalf("public import failed: %s", result.output)
-				}
-			})
-			begin := command("slack-secret\n", "connections", "connect", "slack.slack_oauth", "--grant", "authorization_code_pkce", "--provider", "slack", "--auth-url", slack.Server.URL+"/authorize", "--token-url", slack.Server.URL+"/oauth.v2.access", "--client-id", "slack-client", "--client-secret-stdin", "--redirect-url", "http://127.0.0.1/callback", "--scope", "chat:write", "--json")
+			writeOAuthJourneySource(t, source, slack.Server.URL)
+			begin := command("slack-secret\n", "connections", "connect", "fixture_oauth.consent", "--grant", "authorization_code_pkce", "--provider", "fixture_oauth", "--auth-url", slack.Server.URL+"/authorize", "--token-url", slack.Server.URL+"/oauth.v2.access", "--client-id", "slack-client", "--client-secret-stdin", "--redirect-url", "http://127.0.0.1/callback", "--scope", "chat:write", "--json")
 			var begun struct {
 				State        string `json:"state"`
 				AuthorizeURL string `json:"authorize_url"`
@@ -486,12 +482,12 @@ func TestOAuthConnectPublicJourneyBothStores(t *testing.T) {
 			if err != nil || authorize.Query().Get("state") != begun.State || authorize.Query().Get("code_challenge_method") != "S256" || authorize.Query().Get("code_challenge") == "" {
 				t.Fatal("public authorize URL lost state/PKCE binding")
 			}
-			wrong := command("fixture-code\n", "connections", "callback", "slack.slack_oauth", "--state", "wrong-state", "--code-stdin", "--json")
+			wrong := command("fixture-code\n", "connections", "callback", "fixture_oauth.consent", "--state", "wrong-state", "--code-stdin", "--json")
 			if wrong.err == nil || !strings.Contains(wrong.output, "state mismatch") || slack.TokenCalls.Load() != 0 {
 				t.Fatalf("wrong-state callback admitted/exchanged: err=%v requests=%d", wrong.err, slack.TokenCalls.Load())
 			}
-			requirePublicOAuthStatus(t, command("", "connections", "status", "slack.slack_oauth", "--json"), "pending_consent")
-			completed := command("fixture-code\n", "connections", "callback", "slack.slack_oauth", "--state", begun.State, "--code-stdin", "--json")
+			requirePublicOAuthStatus(t, command("", "connections", "status", "fixture_oauth.consent", "--json"), "pending_consent")
+			completed := command("fixture-code\n", "connections", "callback", "fixture_oauth.consent", "--state", begun.State, "--code-stdin", "--json")
 			if completed.err != nil || slack.TokenCalls.Load() != 1 {
 				t.Fatal("correct-state callback did not exchange exactly once")
 			}
@@ -505,7 +501,7 @@ func TestOAuthConnectPublicJourneyBothStores(t *testing.T) {
 			default:
 				t.Fatal("token endpoint did not observe the correct callback")
 			}
-			requirePublicOAuthStatus(t, command("", "connections", "status", "slack.slack_oauth", "--json"), "connected")
+			requirePublicOAuthStatus(t, command("", "connections", "status", "fixture_oauth.consent", "--json"), "connected")
 			requireConnectorSecretsAbsent(t, begin.output+wrong.output+completed.output, secrets)
 			process := startReleaseServe(t, releaseProcessSpec{BinaryPath: binary, WorkingDir: base, Source: source, ConfigPath: config, Store: backend, TokenFile: token, Token: goldenAPIToken, Env: env, RedactValues: secrets})
 			ctx, cancel := context.WithTimeout(t.Context(), goldenStartupTimeout)
@@ -520,7 +516,7 @@ func TestOAuthConnectPublicJourneyBothStores(t *testing.T) {
 			if err := process.rpc.call(ctx, "event.publish", map[string]any{"bundle_hash": hash, "event_name": "oauth.requested", "payload": map[string]any{"text": "public OAuth journey"}, "idempotency_key": "oauth-once"}, &published); err != nil || published.RunID == "" {
 				t.Fatalf("public OAuth input failed: %v", err)
 			}
-			waitConnectorPublicResult(t, process, published.RunID, "send_slack.succeeded", 1, secrets)
+			waitConnectorPublicResult(t, process, published.RunID, "send_fixture.succeeded", 1, secrets)
 			requireConnectorCall(t, slack.SideEffects, "POST", "/api/chat.postMessage", "Bearer fresh-token", map[string]any{"channel": "C123", "text": "public OAuth journey"})
 			if slack.Calls.Load() != 1 || slack.TokenCalls.Load() != 1 {
 				t.Fatal("served OAuth journey repeated token exchange or provider effect")
@@ -543,25 +539,36 @@ func requirePublicOAuthStatus(t *testing.T, result releaseCommandResult, want st
 			Present bool   `json:"present"`
 		} `json:"connections"`
 	}
-	if result.err != nil || json.Unmarshal([]byte(result.output), &status) != nil || len(status.Connections) != 1 || status.Connections[0].Key != "slack.slack_oauth" || !status.Connections[0].Present || status.Connections[0].Status != want {
+	if result.err != nil || json.Unmarshal([]byte(result.output), &status) != nil || len(status.Connections) != 1 || status.Connections[0].Key != "fixture_oauth.consent" || !status.Connections[0].Present || status.Connections[0].Status != want {
 		t.Fatalf("public connection status did not equal %s", want)
 	}
 }
 
-func writeOAuthJourneySource(t *testing.T, root, endpoint string, command func(...string)) {
+func writeOAuthJourneySource(t *testing.T, root, endpoint string) {
 	t.Helper()
 	writeReleaseFile(t, filepath.Join(root, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
 	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [oauth.requested]\n")
 	writeReleaseFile(t, filepath.Join(root, "events.yaml"), "oauth.requested: {text: string}\n")
-	writeReleaseFile(t, filepath.Join(root, "nodes.yaml"), "sender:\n  oauth.requested:\n    activity:\n      id: send_slack\n      tool: slack.post_message\n      input:\n        channel: \"C123\"\n        text: payload.text\n")
-	command("import", "slack", root, "--json")
-	path := filepath.Join(root, "slack", "connector.yaml")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), "https://slack.com/") {
-		t.Fatal("embedded Slack connector lost its exact provider origin")
-	}
-	writeReleaseFile(t, path, strings.ReplaceAll(string(raw), "https://slack.com", endpoint))
+	writeReleaseFile(t, filepath.Join(root, "nodes.yaml"), "sender:\n  oauth.requested:\n    activity:\n      id: send_fixture\n      tool: fixture_oauth.send\n      input:\n        channel: \"C123\"\n        text: payload.text\n")
+	writeReleaseFile(t, filepath.Join(root, "fixture_oauth", "manifest.yaml"), `version: 1.0.0
+platform_version: '*'
+capabilities:
+  can: {call_provider_actions: [send], lower_through_activity: true, journal_activity_attempts: true}
+  cannot: [bypass activity_attempts, retry non_idempotent_write automatically, expose credential values]
+`)
+	writeReleaseFile(t, filepath.Join(root, "fixture_oauth", "connector.yaml"), fmt.Sprintf(`tools:
+  send:
+    category: provider_connector
+    handler_type: http
+    managed_credential: {key: consent, scopes: ['chat:write']}
+    input_schema:
+      type: object
+      properties: {channel: {type: string}, text: {type: string}}
+      required: [channel, text]
+    response_success: {kind: json_field_equals, path: response.body.ok, equals: true}
+    http:
+      method: POST
+      url: %q
+      body: {channel: '{{input.channel}}', text: '{{input.text}}'}
+`, endpoint+"/api/chat.postMessage"))
 }

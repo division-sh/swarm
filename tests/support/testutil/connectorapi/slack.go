@@ -11,18 +11,19 @@ import (
 	"testing"
 )
 
+const SlackBotToken = "fixture-slack-bot-token"
+
 type Slack struct {
 	Server        *httptest.Server
 	TokenCalls    atomic.Int64
 	Calls         atomic.Int64
 	SideEffects   chan Call
 	TokenRequests chan url.Values
-	RefusedAuth   chan string
 }
 
 func NewSlack(t testing.TB) *Slack {
 	t.Helper()
-	fake := &Slack{SideEffects: make(chan Call, 8), TokenRequests: make(chan url.Values, 8), RefusedAuth: make(chan string, 8)}
+	fake := &Slack{SideEffects: make(chan Call, 8), TokenRequests: make(chan url.Values, 8)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/oauth.v2.access", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -70,16 +71,12 @@ func NewSlack(t testing.TB) *Slack {
 		}
 		auth := r.Header.Get("Authorization")
 		text := fmt.Sprint(body["text"])
-		if text == "always unauthorized" {
-			fake.refuseAndRecordAuth(w, auth)
-			return
-		}
-		if auth == "Bearer fresh-token" && text == "needs 401 refresh" {
+		if text == "provider 401" {
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "token_expired"})
 			return
 		}
-		if auth != "Bearer fresh-token" && auth != "Bearer after-401-token" {
+		if auth != "Bearer "+SlackBotToken && auth != "Bearer fresh-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "bad_token"})
 			return
@@ -100,13 +97,4 @@ func NewSlack(t testing.TB) *Slack {
 	})
 	fake.Server = httptest.NewServer(mux)
 	return fake
-}
-
-func (s *Slack) refuseAndRecordAuth(w http.ResponseWriter, auth string) {
-	select {
-	case s.RefusedAuth <- auth:
-	default:
-	}
-	w.WriteHeader(http.StatusUnauthorized)
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "token_expired"})
 }

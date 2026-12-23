@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	runtimepkg "github.com/division-sh/swarm/internal/runtime"
+	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	runtimemanagedcredentials "github.com/division-sh/swarm/internal/runtime/managedcredentials"
@@ -167,10 +169,37 @@ func runNotionManagedCredentialConnectorSurface(t *testing.T, backend slackManag
 		t.Fatalf("%s 429 failure events = %d, want 1", backend.name, got)
 	}
 
+	assertNotionManagedConnectorTerminal401(t, backend, fake, bus, gateway, webhookPath)
 	assertNotionManagedConnectorMissingCredential(t, backend, fake.Server.URL)
 	_ = pc
-	for _, secret := range []string{"expired-token", "fresh-token", "after-401-token", "refresh-secret", "rotated-refresh", "after-401-refresh", "notion-secret"} {
+	for _, secret := range []string{"expired-token", "fresh-token", "after-401-token", "terminal-refresh-token", "refresh-secret", "rotated-refresh", "after-401-refresh", "notion-secret"} {
 		assertSlackManagedConnectorNoStoredSecret(t, backend, secret)
+	}
+}
+
+func assertNotionManagedConnectorTerminal401(t *testing.T, backend slackManagedConnectorBackend, fake *fakeNotionManagedConnectorServer, bus *runtimebus.EventBus, gateway *runtimepkg.InboundGateway, webhookPath string) {
+	t.Helper()
+	beforeCalls, beforeRefreshes := fake.providerHTTPRequestCount(), fake.refreshCount()
+	fake.RefuseSends.Store(true)
+	defer fake.RefuseSends.Store(false)
+	const updateID = "223456793"
+	publishTelegramMessageToSlack(t, backend, bus, gateway, webhookPath, updateID, "always unauthorized")
+	source := loadSlackManagedConnectorInboundEventID(t, backend, updateID)
+	attempt := waitForNotionManagedConnectorTerminalActivityAttempt(t, backend, source)
+	if attempt.Status != runtimepipeline.ActivityAttemptStatusFailed || attempt.Failure == nil || attempt.Failure.Detail.Code != "provider_unauthorized" {
+		t.Fatal("second 401 must fail the managed activity with provider_unauthorized")
+	}
+	requireSlackManagedConnectorResultEventEventually(t, backend, attempt.ResultEventID, attempt.ResultEventType)
+	waitForInboundBusQuiescence(t, bus)
+	fake.requireNoSideEffectCall(t, backend.name, "second 401")
+	if got := countSlackManagedConnectorActivityAttemptsForSource(t, backend, source); got != 1 {
+		t.Fatalf("second 401 journal rows = %d, want 1", got)
+	}
+	if requests, refreshes := fake.providerHTTPRequestCount()-beforeCalls, fake.refreshCount()-beforeRefreshes; requests != 2 || refreshes != 1 || len(fake.RefusedAuth) != 2 {
+		t.Fatalf("second 401 target requests=%d refreshes=%d recorded headers=%d, want 2/1/2", requests, refreshes, len(fake.RefusedAuth))
+	}
+	if first, second := <-fake.RefusedAuth, <-fake.RefusedAuth; first != "Bearer after-401-token" || second != "Bearer terminal-refresh-token" {
+		t.Fatal("second 401 did not use the refreshed credential on the second request")
 	}
 }
 
