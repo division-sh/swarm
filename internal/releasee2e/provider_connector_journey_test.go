@@ -58,7 +58,7 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 			env := append(goldenProcessEnv(t, base, store.passwordEnv, 0),
 				"SWARM_MANAGED_CREDENTIALS_FILE="+filepath.Join(base, "managed-credentials.json"),
 				"SWARM_CREDENTIALS_FILE="+filepath.Join(base, "credentials.json"))
-			secrets := []string{"slack-secret", "notion-secret", "graph-client-secret", "fresh-token", "after-401-token", "graph-fresh-token", "graph-after-401-token", "refresh-secret", "rotated-refresh", "after-401-refresh", "fixture-github-installation-token", "connector-webhook-secret", "slack-webhook-secret", github.PrivateKey}
+			secrets := []string{connectorapi.SlackBotToken, "notion-secret", "graph-client-secret", "fresh-token", "after-401-token", "graph-fresh-token", "graph-after-401-token", "refresh-secret", "rotated-refresh", "after-401-refresh", "fixture-github-installation-token", "connector-webhook-secret", "slack-webhook-secret", github.PrivateKey}
 			command := func(input string, args ...string) string {
 				t.Helper()
 				result := runReleaseCommand(t, goldenStartupTimeout, base, env, input, binary, append([]string{"--config", config}, args...)...)
@@ -69,13 +69,12 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 				return result.output
 			}
 			writeConnectorPublicSource(t, source, endpoints, github.Fixture.Input, command)
-			connectPublicConnectorCode(t, command, "slack.slack_oauth", "slack", slack.Server.URL+"/oauth.v2.access", "slack-client", "slack-secret", "--scope", "chat:write")
 			connectPublicConnectorCode(t, command, "notion.notion_oauth", "notion", notion.Server.URL+"/v1/oauth/token", "notion-client", "notion-secret", "--grant-model", "workspace_grant", "--token-client-auth", "basic", "--token-body", "json", "--token-header", "Notion-Version=2026-03-11")
 			command("graph-client-secret\n", "connections", "connect", "microsoft_graph.microsoft_graph_app", "--grant", "client_credentials", "--provider", "microsoft_graph", "--token-url", graph.Server.URL+"/tenant/oauth2/v2.0/token", "--client-id", "graph-client", "--client-secret-stdin", "--scope", "https://graph.microsoft.com/.default", "--json")
 			command(github.PrivateKey, "connections", "connect", "github.github_app", "--grant", "github_app_installation", "--provider", "github", "--api-base-url", github.Server.URL, "--client-id", "github-app-client-id", "--installation-id", "1001", "--private-key-stdin", "--json")
 			command("connector-webhook-secret\n", "secrets", "set", "github.webhook_signing_secret", "--stdin")
 			command("slack-webhook-secret\n", "secrets", "set", "slack.webhook_signing_secret", "--stdin")
-			for _, key := range []string{"slack.slack_oauth", "notion.notion_oauth", "microsoft_graph.microsoft_graph_app", "github.github_app"} {
+			for _, key := range []string{"notion.notion_oauth", "microsoft_graph.microsoft_graph_app", "github.github_app"} {
 				var status struct {
 					Connections []struct {
 						Key, Status string
@@ -98,8 +97,34 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 			certificate := filepath.Join(base, "public-ca.pem")
 			writeReleaseFile(t, certificate, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: publicOrigin.Certificate().Raw})))
 			env = append(env, "SSL_CERT_FILE="+certificate)
-			process := startReleaseServe(t, releaseProcessSpec{BinaryPath: binary, WorkingDir: base, Source: source, ConfigPath: config, Store: backend, TokenFile: token, Token: goldenAPIToken, Env: env,
-				PublicWebhookBaseURL: publicOrigin.URL, PublicWebhookListen: publicListen, RedactValues: secrets})
+			spec := releaseProcessSpec{BinaryPath: binary, WorkingDir: base, Source: source, ConfigPath: config, Store: backend, TokenFile: token, Token: goldenAPIToken, Env: env,
+				PublicWebhookBaseURL: publicOrigin.URL, PublicWebhookListen: publicListen, RedactValues: secrets}
+			missingToken := "swarm secrets set -- 'slack.bot_token'"
+			missing := runReleaseCommand(t, goldenStartupTimeout, base, env, "", binary, "--config", config, "verify", source, "--json")
+			requireConnectorSecretsAbsent(t, missing.output, secrets)
+			if !strings.Contains(missing.output, missingToken) {
+				t.Fatalf("deployment verify did not teach the missing bot token: %s", missing.output)
+			}
+			refused := startReleaseServe(t, spec)
+			refusalCtx, cancelRefusal := context.WithTimeout(t.Context(), goldenStartupTimeout)
+			readyErr := refused.waitReady(refusalCtx)
+			cancelRefusal()
+			select {
+			case <-refused.exited:
+				if readyErr == nil || refused.waitError() == nil || !strings.Contains(refused.output.String(), missingToken) {
+					t.Fatalf("serve did not refuse the missing bot token: %v", readyErr)
+				}
+			default:
+				t.Fatal("serve did not exit on missing Slack bot token")
+			}
+			if slack.Calls.Load() != 0 || slack.TokenCalls.Load() != 0 {
+				t.Fatal("presence checks contacted Slack")
+			}
+			command(connectorapi.SlackBotToken+"\n", "secrets", "set", "slack.bot_token", "--stdin")
+			if verified := command("", "verify", source, "--json"); strings.Contains(verified, missingToken) {
+				t.Fatal("deployment verify still reports missing Slack bot token")
+			}
+			process := startReleaseServe(t, spec)
 			ctx, cancel := context.WithTimeout(t.Context(), goldenStartupTimeout)
 			defer cancel()
 			if err := process.waitReady(ctx); err != nil {
@@ -150,12 +175,11 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 			}
 			t.Run("slack", func(t *testing.T) {
 				publish(t, "slack", "hello from telegram", "succeeded", 1)
-				requireConnectorCall(t, slack.SideEffects, "POST", "/api/chat.postMessage", "Bearer fresh-token", map[string]any{"channel": "C123", "text": "hello from telegram"})
-				publish(t, "slack", "needs 401 refresh", "succeeded", 2)
-				requireConnectorCall(t, slack.SideEffects, "POST", "/api/chat.postMessage", "Bearer after-401-token", map[string]any{"channel": "C123", "text": "needs 401 refresh"})
-				publish(t, "slack", "provider ok false", "failed", 1)
-				if slack.Calls.Load() != 4 || slack.TokenCalls.Load() != 2 || len(slack.SideEffects) != 0 {
-					t.Fatal("Slack lost exact success/401-refresh/provider-error accounting")
+				requireConnectorCall(t, slack.SideEffects, "POST", "/api/chat.postMessage", "Bearer "+connectorapi.SlackBotToken, map[string]any{"channel": "C123", "text": "hello from telegram"})
+				publish(t, "slack", "provider 401", "failed", 1)
+				publish(t, "slack", "provider ok false", "failed", 2)
+				if slack.Calls.Load() != 3 || slack.TokenCalls.Load() != 0 || len(slack.SideEffects) != 0 {
+					t.Fatalf("Slack HTTP calls=%d token exchanges=%d extra effects=%d, want 3/0/0", slack.Calls.Load(), slack.TokenCalls.Load(), len(slack.SideEffects))
 				}
 				postConnectorSlackWebhook(t, process, publicOrigin.URL, publicOrigin.Client(), runID, slack, secrets)
 			})
@@ -399,7 +423,7 @@ func postConnectorSlackWebhook(t *testing.T, process *releaseServeProcess, origi
 		if got := slack.Calls.Load(); got != calls {
 			t.Fatalf("Slack control changed provider call count: got=%d want=%d", got, calls)
 		}
-		if slack.TokenCalls.Load() != 2 || len(slack.SideEffects) != 0 {
+		if slack.TokenCalls.Load() != 0 || len(slack.SideEffects) != 0 {
 			t.Fatal("Slack control changed token exchanges or left an extra effect")
 		}
 	}
@@ -408,8 +432,8 @@ func postConnectorSlackWebhook(t *testing.T, process *releaseServeProcess, origi
 	if status, body, contentType := post(challenge, time.Now(), "slack-webhook-secret"); status != http.StatusOK || body != "signed-slack-challenge" || contentType != "text/plain; charset=utf-8" {
 		t.Fatalf("Slack challenge HTTP=%d content-type=%q body=%q", status, contentType, body)
 	}
-	unchanged(before, 4)
-	body := []byte(`{"type":"event_callback","event_id":"signed-slack-delivery","token":"redacted-slack-token","event":{"type":"message","channel":"C-INBOUND","text":"signed Slack callback","user":"U-SYNTHETIC"}}`)
+	unchanged(before, 3)
+	body := []byte(`{"type":"event_callback","event_id":"signed-slack-delivery","token":"redacted-slack-token","event":{"type":"app_mention","channel":"C-INBOUND","text":"<@U-BOT> signed Slack callback","user":"U-SYNTHETIC"}}`)
 	for _, control := range []struct {
 		name, secret string
 		timestamp    time.Time
@@ -421,7 +445,7 @@ func postConnectorSlackWebhook(t *testing.T, process *releaseServeProcess, origi
 		if status, response, _ := post(body, control.timestamp, control.secret); status != http.StatusUnauthorized {
 			t.Fatalf("Slack %s HTTP=%d: %s", control.name, status, response)
 		}
-		unchanged(before, 4)
+		unchanged(before, 3)
 	}
 	type slackPublicationReceipt struct {
 		Status          string   `json:"status"`
@@ -436,11 +460,11 @@ func postConnectorSlackWebhook(t *testing.T, process *releaseServeProcess, origi
 	}
 	var receipt slackPublicationReceipt
 	status, response, _ := post(body, time.Now(), "slack-webhook-secret")
-	if status != http.StatusAccepted || json.Unmarshal([]byte(response), &receipt) != nil || receipt.Status != "accepted" || receipt.RunID != runID || receipt.FlowPath != "." || receipt.Provider != "slack" || receipt.ProviderEventID != "signed-slack-delivery" || receipt.ProviderType != "message" || receipt.PublicationID == "" || len(receipt.EventIDs) != 1 || receipt.EventIDs[0] == "" || !reflect.DeepEqual(receipt.EventNames, []string{"inbound.slack.message"}) {
+	if status != http.StatusAccepted || json.Unmarshal([]byte(response), &receipt) != nil || receipt.Status != "accepted" || receipt.RunID != runID || receipt.FlowPath != "." || receipt.Provider != "slack" || receipt.ProviderEventID != "signed-slack-delivery" || receipt.ProviderType != "app_mention" || receipt.PublicationID == "" || len(receipt.EventIDs) != 1 || receipt.EventIDs[0] == "" || !reflect.DeepEqual(receipt.EventNames, []string{"inbound.slack.app_mention"}) {
 		t.Fatalf("Slack signed callback HTTP=%d receipt=%s", status, response)
 	}
 	result := waitConnectorPublicResult(t, process, runID, "send_slack_webhook.succeeded", 1, append(secrets, "redacted-slack-token"))
-	requireConnectorCall(t, slack.SideEffects, "POST", "/api/chat.postMessage", "Bearer after-401-token", map[string]any{"channel": "C-INBOUND", "text": "signed-slack-delivery"})
+	requireConnectorCall(t, slack.SideEffects, "POST", "/api/chat.postMessage", "Bearer "+connectorapi.SlackBotToken, map[string]any{"channel": "C-INBOUND", "text": "signed-slack-delivery"})
 	var published []goldenEvent
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -448,7 +472,7 @@ func postConnectorSlackWebhook(t *testing.T, process *releaseServeProcess, origi
 		events, err := listGoldenEvents(ctx, process.rpc, runID)
 		published = nil
 		for _, event := range events {
-			if event.EventName == "inbound.slack.message" {
+			if event.EventName == "inbound.slack.app_mention" {
 				published = append(published, event)
 			}
 		}
@@ -460,10 +484,10 @@ func postConnectorSlackWebhook(t *testing.T, process *releaseServeProcess, origi
 		t.Fatalf("Slack publication/result identity mismatch: publications=%+v result=%+v", published, result)
 	}
 	input := published[0]
-	wantBody := map[string]any{"type": "event_callback", "event_id": "signed-slack-delivery", "token": "[redacted]", "event": map[string]any{"type": "message", "channel": "C-INBOUND", "text": "signed Slack callback", "user": "U-SYNTHETIC"}}
-	wantHeaders := map[string]any{"slack_event_id": "signed-slack-delivery", "slack_event_type": "message", "user_agent": "slack-signed-journey"}
+	wantBody := map[string]any{"type": "event_callback", "event_id": "signed-slack-delivery", "token": "[redacted]", "event": map[string]any{"type": "app_mention", "channel": "C-INBOUND", "text": "<@U-BOT> signed Slack callback", "user": "U-SYNTHETIC"}}
+	wantHeaders := map[string]any{"slack_event_id": "signed-slack-delivery", "slack_event_type": "app_mention", "user_agent": "slack-signed-journey"}
 	delivery := input.Deliveries[0]
-	if input.Source != "inbound-gateway" || input.ProducerType != "external" || input.ExecutionMode != "live" || input.Payload["provider"] != "slack" || input.Payload["provider_event_id"] != "signed-slack-delivery" || input.Payload["provider_delivery_id"] != "signed-slack-delivery" || input.Payload["provider_event_type"] != "message" || input.Payload["event_type"] != "message" || !reflect.DeepEqual(input.Payload["payload"], wantBody) || !reflect.DeepEqual(input.Payload["headers"], wantHeaders) {
+	if input.Source != "inbound-gateway" || input.ProducerType != "external" || input.ExecutionMode != "live" || input.Payload["provider"] != "slack" || input.Payload["provider_event_id"] != "signed-slack-delivery" || input.Payload["provider_delivery_id"] != "signed-slack-delivery" || input.Payload["provider_event_type"] != "app_mention" || input.Payload["event_type"] != "app_mention" || !reflect.DeepEqual(input.Payload["payload"], wantBody) || !reflect.DeepEqual(input.Payload["headers"], wantHeaders) {
 		t.Fatalf("Slack admitted payload/route mismatch: %+v", input)
 	}
 	if delivery.SubscriberType != "node" || delivery.SubscriberID != "Lg.c2xhY2std2ViaG9vay13b3JrZXI" || delivery.Status != "delivered" || delivery.Target.Kind != "existing_entity" || delivery.Target.FlowID != "." || delivery.Target.FlowInstance != runID || delivery.Target.EntityID != input.EntityID || input.NoDelivery != nil || len(input.DeadLetters) != 0 {
@@ -479,7 +503,7 @@ func postConnectorSlackWebhook(t *testing.T, process *releaseServeProcess, origi
 	if !reflect.DeepEqual(receipt, duplicate) {
 		t.Fatalf("Slack replay changed original receipt: original=%+v replay=%+v", receipt, duplicate)
 	}
-	unchanged(before, 5)
+	unchanged(before, 4)
 }
 
 func connectorPublishedEventIDs(events []goldenEvent) []string {
@@ -516,7 +540,7 @@ func TestEmbeddedConnectorPublicationSnapshotRetainsEveryNonDiagnosticEvent(t *t
 func writeConnectorPublicSource(t *testing.T, root string, endpoints map[string]string, githubInput map[string]any, command func(string, ...string) string) {
 	t.Helper()
 	writeReleaseFile(t, filepath.Join(root, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
-	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [slack.requested, notion.requested, microsoft_graph.requested, github.requested, inbound.github.issue_opened, inbound.slack.message]\n")
+	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [slack.requested, notion.requested, microsoft_graph.requested, github.requested, inbound.github.issue_opened, inbound.slack.app_mention]\n")
 	inputs := map[string]any{}
 	nodes := map[string]any{}
 	literal := func(value any) *yaml.Node {
@@ -572,7 +596,7 @@ func writeConnectorPublicSource(t *testing.T, root string, endpoints map[string]
 	}
 	nodes["github-webhook-worker"] = map[string]any{"inbound.github.issue_opened": map[string]any{"activity": map[string]any{"id": "send_github_webhook", "tool": "github.create_issue", "input": githubValues}}}
 	// The shipped raw body is opaque JSON; acknowledge its typed delivery ID without selecting body members.
-	nodes["slack-webhook-worker"] = map[string]any{"inbound.slack.message": map[string]any{"activity": map[string]any{"id": "send_slack_webhook", "tool": "slack.post_message", "input": map[string]any{"channel": literal("C-INBOUND"), "text": "payload.provider_event_id"}}}}
+	nodes["slack-webhook-worker"] = map[string]any{"inbound.slack.app_mention": map[string]any{"activity": map[string]any{"id": "send_slack_webhook", "tool": "slack.post_message", "input": map[string]any{"channel": literal("C-INBOUND"), "text": "payload.provider_event_id"}}}}
 	for path, document := range map[string]any{"events.yaml": inputs, "nodes.yaml": nodes} {
 		raw, err := yaml.Marshal(document)
 		if err != nil {

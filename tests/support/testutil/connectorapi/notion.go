@@ -15,11 +15,13 @@ type Notion struct {
 	TokenCalls  atomic.Int64
 	Calls       atomic.Int64
 	SideEffects chan Call
+	RefuseSends atomic.Bool
+	RefusedAuth chan string
 }
 
 func NewNotion(t testing.TB) *Notion {
 	t.Helper()
-	fake := &Notion{SideEffects: make(chan Call, 8)}
+	fake := &Notion{SideEffects: make(chan Call, 8), RefusedAuth: make(chan string, 8)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/oauth/token", fake.serveToken)
 	mux.HandleFunc("/v1/blocks/block-123/children", fake.serveChildren)
@@ -59,6 +61,10 @@ func (fake *Notion) serveToken(w http.ResponseWriter, r *http.Request) {
 		wantRefresh = "rotated-refresh"
 		access = "after-401-token"
 		refresh = "after-401-refresh"
+	}
+	if fake.RefuseSends.Load() {
+		wantRefresh = "after-401-refresh"
+		access = "terminal-refresh-token"
 	}
 	if grant == "authorization_code" && body["code"] != "fixture-code" {
 		http.Error(w, "bad authorization code", http.StatusUnauthorized)
@@ -103,6 +109,10 @@ func (fake *Notion) serveChildren(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth := r.Header.Get("Authorization")
+	if fake.RefuseSends.Load() {
+		fake.refuseAndRecordAuth(w, auth)
+		return
+	}
 	if call == 2 && auth == "Bearer fresh-token" {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]any{"object": "error", "status": 401, "code": "unauthorized", "message": "token expired"})
@@ -126,4 +136,13 @@ func (fake *Notion) serveChildren(w http.ResponseWriter, r *http.Request) {
 			{"object": "block", "id": "child-1"},
 		},
 	})
+}
+
+func (fake *Notion) refuseAndRecordAuth(w http.ResponseWriter, auth string) {
+	select {
+	case fake.RefusedAuth <- auth:
+	default:
+	}
+	w.WriteHeader(http.StatusUnauthorized)
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "error", "status": 401, "code": "unauthorized", "message": "token expired"})
 }

@@ -3,10 +3,7 @@ tools:
     category: provider_connector
     description: post Slack messages
     handler_type: http
-    managed_credential:
-      key: slack_oauth
-      scopes:
-        - chat:write
+    credentials: [bot_token]
     input_schema:
       type: object
       properties:
@@ -24,6 +21,8 @@ tools:
     http:
       method: POST
       url: https://slack.com/api/chat.postMessage
+      headers:
+        Authorization: "Bearer {{credentials.bot_token}}"
       body:
         channel: "{{input.channel}}"
         text: "{{input.text}}"
