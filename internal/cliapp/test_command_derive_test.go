@@ -74,10 +74,20 @@ func TestDiscoverScenarioTestFilesUsesCanonicalTestsResourceBranches(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 2 || files[0].Path != "orders/tests/child.yaml" || files[0].FlowID != "orders" || files[1].Path != "tests/root.yaml" || files[1].FlowID != "." {
-		t.Fatalf("discovered scenarios = %#v, want only canonical root and child tests branches", files)
+	if len(files) != 1 || files[0].Path != "tests/root.yaml" || files[0].FlowID != "." {
+		t.Fatalf("discovered scenarios = %#v, want only the selected flow's tests branch", files)
 	}
-	if _, err := discoverScenarioTestFiles(bundle, []string{"data/tests/root-fixture.yaml"}); err == nil || !strings.Contains(err.Error(), "not an admitted YAML member of a tests/ resource branch") {
-		t.Fatalf("explicit nested resource scenario error = %v", err)
+	for _, label := range []string{"orders/tests/child.yaml", "data/tests/root-fixture.yaml", "mocks/tests/root-case.yaml"} {
+		if _, err := discoverScenarioTestFiles(bundle, []string{label}); err == nil || !strings.Contains(err.Error(), "not an admitted YAML member of a tests/ resource branch") {
+			t.Fatalf("explicit nested resource scenario %s error = %v", label, err)
+		}
+	}
+	child, err := sourceartifact.AdmitDirectory(filepath.Join(root, "orders"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err = discoverScenarioTestFiles(&runtimecontracts.WorkflowContractBundle{SourceArtifact: child}, nil)
+	if err != nil || len(files) != 1 || files[0].Path != "tests/child.yaml" || files[0].FlowID != "." {
+		t.Fatalf("selected child scenarios = %#v, err=%v", files, err)
 	}
 }

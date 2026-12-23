@@ -144,22 +144,26 @@ func MissingStaticCredentialRequirements(ctx context.Context, source semanticvie
 // InspectStaticCredentialRequirements retains the provenance from the same
 // observations used by the missing-credential admission check.
 func InspectStaticCredentialRequirements(ctx context.Context, source semanticview.Source, opts Options) ([]runtimecredentials.Descriptor, error) {
-	index := runtimecredentials.BuildRequirementIndex(source)
+	var index map[string][]runtimecredentials.Requirement
+	if reachability := opts.EffectReachability; reachability.useLiveToolDemand {
+		index = runtimecredentials.BuildUsedToolRequirementIndex(source, reachability.liveCredentialTools)
+	} else {
+		index = runtimecredentials.BuildRequirementIndex(source)
+	}
 	keys := sortedSetKeysLocal(index)
 	out := make([]runtimecredentials.Descriptor, 0, len(keys))
 	for _, key := range keys {
-		requirements := liveStaticCredentialRequirements(source, opts, index[key])
+		requirements := liveStaticCredentialRequirements(opts, index[key])
 		if len(requirements) == 0 {
 			continue
 		}
 		if opts.Credentials == nil {
 			return nil, staticCredentialInspectionError(key, fmt.Errorf("credential store is not configured"))
 		}
-		descriptor, err := runtimecredentials.Describe(ctx, opts.Credentials, source, key)
+		descriptor, err := runtimecredentials.DescribeRequirement(ctx, opts.Credentials, key, requirements)
 		if err != nil {
 			return nil, staticCredentialInspectionError(key, err)
 		}
-		descriptor.RequiredBy = requirements
 		out = append(out, descriptor)
 	}
 	return out, nil
@@ -170,7 +174,7 @@ func staticCredentialInspectionError(key string, cause error) error {
 	return fmt.Errorf("required static credential inspection is unavailable for %s: %w", key, failure)
 }
 
-func liveStaticCredentialRequirements(_ semanticview.Source, opts Options, requirements []runtimecredentials.Requirement) []runtimecredentials.Requirement {
+func liveStaticCredentialRequirements(opts Options, requirements []runtimecredentials.Requirement) []runtimecredentials.Requirement {
 	out := make([]runtimecredentials.Requirement, 0, len(requirements))
 	for _, requirement := range requirements {
 		if requiresLiveCredential(opts, requirement.Kind, requirement.Name) {
@@ -180,7 +184,7 @@ func liveStaticCredentialRequirements(_ semanticview.Source, opts Options, requi
 	return out
 }
 
-func liveManagedCredentialRequirements(_ semanticview.Source, opts Options, requirements []runtimemanagedcredentials.Requirement) []runtimemanagedcredentials.Requirement {
+func liveManagedCredentialRequirements(opts Options, requirements []runtimemanagedcredentials.Requirement) []runtimemanagedcredentials.Requirement {
 	out := make([]runtimemanagedcredentials.Requirement, 0, len(requirements))
 	for _, requirement := range requirements {
 		if requiresLiveCredential(opts, requirement.Kind, requirement.Name) {
@@ -195,29 +199,27 @@ func requiresLiveCredential(opts Options, kind, name string) bool {
 }
 
 func MissingManagedCredentialRequirements(ctx context.Context, source semanticview.Source, opts Options) ([]runtimemanagedcredentials.RequirementDescriptor, error) {
-	index := runtimemanagedcredentials.BuildRequirementIndex(source)
-	applicable := false
+	var index map[string][]runtimemanagedcredentials.Requirement
+	if reachability := opts.EffectReachability; reachability.useLiveToolDemand {
+		index = runtimemanagedcredentials.BuildUsedToolRequirementIndex(source, reachability.liveCredentialTools)
+	} else {
+		index = runtimemanagedcredentials.BuildRequirementIndex(source)
+	}
+	out := make([]runtimemanagedcredentials.RequirementDescriptor, 0)
 	for _, key := range sortedSetKeysLocal(index) {
-		if len(liveManagedCredentialRequirements(source, opts, index[key])) == 0 {
+		requirements := liveManagedCredentialRequirements(opts, index[key])
+		if len(requirements) == 0 {
 			continue
 		}
-		applicable = true
 		if opts.ManagedCredentials == nil {
 			failure := failures.New(failures.ClassDependencyUnavailable, "managed_credential_inspection_unavailable", "bootverify", "managed_credential_inspection", map[string]any{"credential_key": key})
 			return nil, fmt.Errorf("required managed credential inspection is unavailable for %s: %w", key, failure)
 		}
-	}
-	if !applicable {
-		return nil, nil
-	}
-	descriptors, err := runtimemanagedcredentials.ListRequirementDescriptors(ctx, opts.ManagedCredentials, source)
-	if err != nil {
-		return nil, failures.Wrap(failures.ClassDependencyUnavailable, "managed_credential_inspection_unavailable", "bootverify", "managed_credential_inspection", map[string]any{"requirement_keys": sortedSetKeysLocal(index)}, err)
-	}
-	out := make([]runtimemanagedcredentials.RequirementDescriptor, 0)
-	for _, descriptor := range descriptors {
-		descriptor.RequiredBy = liveManagedCredentialRequirements(source, opts, descriptor.RequiredBy)
-		for _, requirement := range descriptor.RequiredBy {
+		descriptor, err := runtimemanagedcredentials.DescribeRequirement(ctx, opts.ManagedCredentials, key, requirements)
+		if err != nil {
+			return nil, failures.Wrap(failures.ClassDependencyUnavailable, "managed_credential_inspection_unavailable", "bootverify", "managed_credential_inspection", map[string]any{"requirement_keys": []string{key}}, err)
+		}
+		for _, requirement := range requirements {
 			evaluation := runtimemanagedcredentials.EvaluateRequirement(descriptor, requirement)
 			if !evaluation.Satisfied {
 				out = append(out, evaluation.Descriptor)

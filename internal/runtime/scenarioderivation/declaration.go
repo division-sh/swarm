@@ -90,34 +90,22 @@ func LoadDeclarations(artifact *sourceartifact.AdmittedSourceArtifact) ([]Locate
 		return nil, fmt.Errorf("scenario declaration discovery requires an admitted flow tree")
 	}
 	out := make([]LocatedDeclaration, 0)
-	var visit func(*sourceartifact.FlowNode) error
-	visit = func(flow *sourceartifact.FlowNode) error {
-		for _, label := range flow.Resources("tests") {
-			ext := strings.ToLower(path.Ext(label))
-			if ext != ".yaml" && ext != ".yml" {
-				continue
-			}
-			entry, ok := artifact.Entry(label)
-			if !ok {
-				return fmt.Errorf("scenario resource %q is missing from its admitted source artifact", label)
-			}
-			declaration, found, err := ParseDeclaration(entry.Bytes(), label)
-			if err != nil {
-				return fmt.Errorf("%s: %w", label, err)
-			}
-			if found {
-				out = append(out, LocatedDeclaration{Path: label, Declaration: declaration})
-			}
+	for _, label := range root.Resources("tests") {
+		ext := strings.ToLower(path.Ext(label))
+		if ext != ".yaml" && ext != ".yml" {
+			continue
 		}
-		for _, child := range flow.Children() {
-			if err := visit(child); err != nil {
-				return err
-			}
+		entry, ok := artifact.Entry(label)
+		if !ok {
+			return nil, fmt.Errorf("scenario resource %q is missing from its admitted source artifact", label)
 		}
-		return nil
-	}
-	if err := visit(root); err != nil {
-		return nil, err
+		declaration, found, err := ParseDeclaration(entry.Bytes(), label)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", label, err)
+		}
+		if found {
+			out = append(out, LocatedDeclaration{Path: label, Declaration: declaration})
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out, nil
