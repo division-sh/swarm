@@ -19,6 +19,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/manager"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
@@ -267,6 +268,7 @@ func inspectVerifyRecoverySnapshot(ctx context.Context, snapshot *storeselected.
 	retained := &verifyRetainedAdmissionInventory{}
 	hash := result.BootReport.SourceArtifactHash
 	subject := "source:" + hash
+	ctx = inspectVerifyRunDrift(ctx, snapshot, result, subject)
 	var emptySourceErr error
 	if source == nil {
 		emptySourceErr = inspectServeEmptySourcePopulation(ctx, snapshot)
@@ -322,9 +324,6 @@ func inspectVerifyRecoverySnapshot(ctx context.Context, snapshot *storeselected.
 		return err
 	})
 	retained.channels = inspectVerifyRetainedChannels(ctx, snapshot, subject, result)
-	verifyDeploymentObservation(ctx, result, "run_mutation_drift", "internal/store/selected.AdmissionSnapshot.InspectRunMutationDrift", subject, failures.ClassSchemaInvalid, func(ctx context.Context) error {
-		return inspectVerifyRunDrift(ctx, snapshot)
-	})
 	retained.forksOK = verifyDeploymentObservation(ctx, result, "selected_fork_recovery_admission", "internal/runtime/runforkexecution.InspectSelectedForkRecoveries", subject, failures.ClassLifecycleConflict, func(ctx context.Context) error {
 		loader, err := verifyRetainedSourceLoader(repo, packBases)
 		if err != nil {
@@ -382,27 +381,24 @@ func inspectVerifyEmptySourceTimerRecovery(ctx context.Context, snapshot *stores
 	return runtime.InspectSurvivingTimerRecoveryAdmission(ctx, timers, cfg.Config.Runtime.RecoveryOnStartup)
 }
 
-func inspectVerifyRunDrift(ctx context.Context, snapshot *storeselected.AdmissionSnapshot) error {
-	runs, err := snapshot.ActiveNonStandingRunBundleAvailabilities(ctx)
-	if err != nil {
-		return err
-	}
-	var drift []error
-	for _, run := range runs {
-		report, err := snapshot.InspectRunMutationDrift(ctx, run.RunID)
+func inspectVerifyRunDrift(ctx context.Context, snapshot *storeselected.AdmissionSnapshot, result *runtime.WorkflowContractValidationResult, subject string) context.Context {
+	const owner = "internal/store/selected.AdmissionSnapshot.InspectStartupRunDrift"
+	var ids []string
+	verifyDeploymentObservation(ctx, result, "run_mutation_drift", owner, subject, failures.ClassSchemaInvalid, func(ctx context.Context) error {
+		drift, err := snapshot.InspectStartupRunDrift(ctx)
 		if err != nil {
-			drift = append(drift, fmt.Errorf("run %s: %s: %w", run.RunID, err, verifyRunFailure(run.RunID, err)))
-			continue
+			return err
 		}
-		if len(report.Rows) != 0 {
-			var rendered strings.Builder
-			if err := writeVerifyRunResult(&rendered, verifyRunCommandResult{DriftReport: report, Status: "drift", Errors: []failures.Envelope{}}); err != nil {
-				return err
-			}
-			drift = append(drift, fmt.Errorf("run %s: %s", run.RunID, rendered.String()))
+		for _, item := range drift {
+			ids = append(ids, item.Run.RunID)
+			result.BootReport.ExecutionObligations = append(result.BootReport.ExecutionObligations, bootverify.AdmissionExecutionObligation{
+				ID: "hold_drifted_run", Owner: owner, Subject: "run:" + item.Run.RunID,
+				Reason: mutationlog.StartupHoldReason + "; boot rechecks this before holding the run",
+			})
 		}
-	}
-	return errors.Join(drift...)
+		return nil
+	})
+	return mutationlog.WithStartupHeldRuns(ctx, mutationlog.NewStartupRunHolds(ids))
 }
 
 func PrepareBundleUpgrade(ctx context.Context, reader runbundle.UpgradeReader, artifacts runforkexecution.SourceArtifactSelectedContractSourceStore, repo string, candidate semanticview.Source, packBases packartifact.PlatformPackBaseResolver) (*runbundle.UpgradePlan, error) {

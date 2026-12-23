@@ -202,23 +202,22 @@ func registryProofVerify(t *testing.T, options cliapp.ServeOptions, runID, phase
 	for _, observation := range stage.Validation.BootReport.Observations {
 		if observation.CheckID == "run_mutation_drift" {
 			observed = true
-			if phase == "clean" && observation.Status != "passed" {
+			if observation.Status != "passed" {
 				t.Fatalf("shared stage drift decision: phase=%s observation=%+v", phase, observation)
-			}
-			if phase == "drift" {
-				if observation.Status != "failed" {
-					t.Fatalf("shared stage did not refuse drift: %+v", observation)
-				}
-				for _, evidence := range []string{runID, entityID, "verdict", "watchlist", "injected-drift"} {
-					if !strings.Contains(observation.Reason, evidence) {
-						t.Fatalf("shared stage drift refusal lost %q: %+v", evidence, observation)
-					}
-				}
 			}
 		}
 	}
 	if !observed {
 		t.Fatal("shared stage omitted active Live drift inspection")
+	}
+	var holds []string
+	for _, obligation := range stage.Validation.BootReport.ExecutionObligations {
+		if obligation.ID == "hold_drifted_run" {
+			holds = append(holds, obligation.Subject)
+		}
+	}
+	if (phase == "clean" && len(holds) != 0) || (phase == "drift" && !reflect.DeepEqual(holds, []string{"run:" + runID})) {
+		t.Fatalf("%s stage holds: %v", phase, holds)
 	}
 	request := storeselected.AuthorityRequest{Selection: local.StoreSelection}
 	if request.Selection.Backend == storebackend.BackendPostgres {

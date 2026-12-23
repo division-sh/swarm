@@ -13,6 +13,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/runtime/core/forkrecipient"
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 )
 
@@ -120,7 +121,9 @@ func InspectSelectedContractRouteRecoveries(ctx context.Context, reader Selected
 		if err != nil {
 			return nil, err
 		}
-		recovered[strings.TrimSpace(record.ForkRunID)] = truth
+		if runID := strings.TrimSpace(record.ForkRunID); !mutationlog.StartupHeld(ctx, runID) {
+			recovered[runID] = truth
+		}
 	}
 	return recovered, nil
 }

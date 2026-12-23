@@ -9,21 +9,25 @@ import (
 	"github.com/division-sh/swarm/internal/durabledata"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
+	"github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 )
 
 func (o SelectedContractExecutionOwner) replaySelectedForkOperation(ctx context.Context, request SelectedContractExecutionRequest, elected *runfork.ForkOperationReplayRequiredError) (_ SelectedContractExecutionResult, found bool, finalErr error) {
+	if _, err := o.require(); err != nil {
+		return SelectedContractExecutionResult{}, false, err
+	}
 	canonical, err := detachedSelectedForkOperation(request.ForkOperation)
 	if err != nil {
 		return SelectedContractExecutionResult{}, false, err
 	}
-	operation, err := o.beginPreparation(ctx)
-	if err != nil {
-		return SelectedContractExecutionResult{}, false, err
-	}
-	observer := &PreparedSelectedFork{owner: o, operation: operation}
-	defer func() { finalErr = errors.Join(finalErr, o.completePreparation(observer)) }()
-	ctx = operation.PreparationContext()
+	var operation *selectedContractOperation
+	defer func() {
+		if operation != nil {
+			finalErr = errors.Join(finalErr, o.completePreparation(&PreparedSelectedFork{owner: o, operation: operation}))
+		}
+	}()
 	for {
 		record, exists, live, err := o.observeSelectedForkOperation(ctx, *canonical, operation)
 		if err != nil || !exists {
@@ -39,6 +43,16 @@ func (o SelectedContractExecutionOwner) replaySelectedForkOperation(ctx context.
 			return SelectedContractExecutionResult{}, true, fmt.Errorf("durable fork operation ended with %s: %s: %s",
 				record.Status, record.Failure.Code, record.Failure.Reason)
 		case runfork.ForkOperationMaterialized:
+			if operation == nil {
+				// The initial observation validates the held-run refusal without
+				// installing an entry. Re-read under the admitted operation.
+				operation, err = o.beginPreparation(ctx)
+				if err != nil {
+					return SelectedContractExecutionResult{}, true, err
+				}
+				ctx = operation.PreparationContext()
+				continue
+			}
 			if !live {
 				result, err := o.recoverSelectedForkOperation(ctx, record, operation, request)
 				return result, true, err
@@ -99,7 +113,10 @@ func (o SelectedContractExecutionOwner) observeSelectedForkOperation(ctx context
 	if err := validateObservedSelectedForkOperation(record, request); err != nil {
 		return runfork.ForkOperationRecord{}, false, false, err
 	}
-	if record.Status != runfork.ForkOperationMaterialized {
+	if contexts.startupHolds.Contains(record.ForkRunID) {
+		return record, true, false, &runcontrol.StateError{Err: runcontrol.ErrDispatchBlocked, RunID: record.ForkRunID, Detail: mutationlog.StartupHoldReason}
+	}
+	if operation == nil || record.Status != runfork.ForkOperationMaterialized {
 		return record, true, false, nil
 	}
 	for _, entry := range contexts.entries {

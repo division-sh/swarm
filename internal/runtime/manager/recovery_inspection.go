@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 )
@@ -44,12 +45,20 @@ func InspectRecoverableStateSnapshot(ctx context.Context, source correlation.Sou
 	if err != nil {
 		return RecoverableStateSnapshot{}, fmt.Errorf("load persisted agents: %w", err)
 	}
-	snapshot.PersistedAgentCount = len(agents)
+	for _, agent := range agents {
+		if !mutationlog.StartupHeld(ctx, agent.Config.Identity.RunID) {
+			snapshot.PersistedAgentCount++
+		}
+	}
 	recoveries, err := reader.ListSelectedContractRouteRecoveryRecords(ctx)
 	if err != nil {
 		return RecoverableStateSnapshot{}, fmt.Errorf("list selected-contract route recoveries: %w", err)
 	}
-	snapshot.PersistedSelectedContractRouteRecoveryCount = len(recoveries)
+	for _, recovery := range recoveries {
+		if !mutationlog.StartupHeld(ctx, recovery.ForkRunID) {
+			snapshot.PersistedSelectedContractRouteRecoveryCount++
+		}
+	}
 	presence, err := reader.GlobalWorkPresence(ctx)
 	if err != nil {
 		return RecoverableStateSnapshot{}, fmt.Errorf("load pipeline work presence: %w", err)

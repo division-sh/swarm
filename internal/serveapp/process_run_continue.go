@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/agenttopology"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/sourceartifact"
@@ -65,6 +66,9 @@ func lockContinueOperation(ctx context.Context, mu *sync.Mutex) error {
 func (s *processLifecycleSupervisor) continueRunRuntime(ctx context.Context, req runcontrol.TransitionRequest) (runcontrol.TransitionResult, error) {
 	if s == nil {
 		return runcontrol.TransitionResult{}, errors.New("run continue requires process lifecycle ownership")
+	}
+	if s.startupHeldRuns.Contains(req.RunID) {
+		return runcontrol.TransitionResult{}, &runcontrol.StateError{Err: runcontrol.ErrDispatchBlocked, RunID: req.RunID, Detail: mutationlog.StartupHoldReason}
 	}
 	if err := lockContinueOperation(ctx, &s.operationMu); err != nil {
 		return runcontrol.TransitionResult{}, err

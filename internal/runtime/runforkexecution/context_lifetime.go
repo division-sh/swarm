@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
@@ -17,16 +18,17 @@ import (
 // tracker. Work tokens remain exclusively owned by worklifetime.Process and
 // SelectedForkOccurrence; entries preserve their exact binding and resource handoff.
 type selectedForkContexts struct {
-	mu         sync.Mutex
-	retired    bool
-	draining   bool
-	recovered  bool
-	recovering bool
-	entries    map[*selectedContractOperation]*selectedForkContext
-	cleanupErr error
-	process    *worklifetime.Process
-	capability startupownership.ProcessCapability
-	stops      map[string]*SelectedForkContextUse
+	mu           sync.Mutex
+	retired      bool
+	draining     bool
+	recovered    bool
+	recovering   bool
+	entries      map[*selectedContractOperation]*selectedForkContext
+	cleanupErr   error
+	process      *worklifetime.Process
+	capability   startupownership.ProcessCapability
+	stops        map[string]*SelectedForkContextUse
+	startupHolds mutationlog.StartupRunHolds
 }
 
 type selectedForkContext struct {

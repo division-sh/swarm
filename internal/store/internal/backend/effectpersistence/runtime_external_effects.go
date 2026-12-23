@@ -18,6 +18,7 @@ import (
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionmode"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/plangeneration"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	runtimeownership "github.com/division-sh/swarm/internal/runtime/startupownership"
@@ -1192,8 +1193,12 @@ func loadExternalEffectRecoveryCandidates(ctx context.Context, tx *sql.Tx, postg
 		if err := rows.Scan(&candidate.OperationID, &candidate.AttemptID, &candidate.OperationMode, &candidate.AttemptMode, &candidate.AuthorityEvidence, &candidate.LineageRunID, &candidate.AuthorityRunID, &candidate.ConcreteAgentRunID, &candidate.AgentRunID, &candidate.AuthorityKind, &candidate.EffectKind, &candidate.HasUsageTarget, &candidate.State); err != nil {
 			return nil, err
 		}
-		if _, err := candidate.runID(); err != nil {
+		runID, err := candidate.runID()
+		if err != nil {
 			return nil, err
+		}
+		if selectedExecutionID == "" && mutationlog.StartupHeld(ctx, runID) {
+			continue
 		}
 		candidates = append(candidates, candidate)
 	}

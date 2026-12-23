@@ -37,6 +37,7 @@ import (
 	llmselection "github.com/division-sh/swarm/internal/runtime/llm/selection"
 	runtimemanagedcredentials "github.com/division-sh/swarm/internal/runtime/managedcredentials"
 	runtimemanager "github.com/division-sh/swarm/internal/runtime/manager"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	runtimepublicingress "github.com/division-sh/swarm/internal/runtime/publicingress"
 	runtimeregistration "github.com/division-sh/swarm/internal/runtime/registration"
@@ -1358,6 +1359,17 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 			return 3
 		}
 	}
+	var heldRuns mutationlog.StartupRunHolds
+	if req.BootChecks != nil {
+		heldRuns, err = holdDriftedStartupRuns(ctx, stores, processCapability, presenter)
+		if err != nil {
+			presenter.fail(5, "run_mutation_drift", err)
+			return 3
+		}
+	}
+	supervisor.startupHeldRuns = heldRuns
+	ctx = mutationlog.WithStartupHeldRuns(ctx, heldRuns)
+	runtimeCtx = mutationlog.WithStartupHeldRuns(runtimeCtx, heldRuns)
 	if resetRecovery != nil {
 		loadedBundles, err = loadServeRecoveredResetSources(ctx, repo, stores.SourceArtifactStore(), resetRecovery, platformPackBases,
 			func(artifact *sourceartifact.AdmittedSourceArtifact, source semanticview.Source) (*sourceartifact.RuntimeProjection, error) {
@@ -1837,7 +1849,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 	handlers := apiv1.MergeOperatorHandlers(
 		apiv1.OperatorHealthHandlers(apiv1.HealthHandlerOptions{ExecutionPosture: posture, Ready: readyFn, Database: apiStoreCaps.Database, Publication: runtimeContextManager}),
 		apiv1.OperatorRuntimeIdentityHandlers(apiv1.RuntimeIdentityHandlerOptions{Identity: runtimeIdentity, Publication: runtimeContextManager}),
-		apiv1.OperatorRunReadHandlers(apiv1.RunReadHandlerOptions{Runs: apiStoreCaps.Runs, FanOutRuntime: apiStoreCaps.FanOutRuntime, RuntimeReadiness: supervisor.continuedRunReadiness}),
+		apiv1.OperatorRunReadHandlers(apiv1.RunReadHandlerOptions{Runs: apiStoreCaps.Runs, FanOutRuntime: apiStoreCaps.FanOutRuntime, RuntimeReadiness: supervisor.continuedRunReadiness, StartupHeld: heldRuns.Contains}),
 		apiv1.OperatorObservabilityHandlers(apiv1.ObservabilityHandlerOptions{Observability: apiStoreCaps.Observability}),
 		apiv1.OperatorEntityHandlers(apiv1.EntityHandlerOptions{Entities: apiStoreCaps.Entities}),
 		apiv1.OperatorAgentConversationHandlers(apiv1.AgentConversationHandlerOptions{Agents: apiStoreCaps.Agents, Conversations: apiStoreCaps.Conversations, DeliveryLifecycle: stores.AgentDeliveryLifecycle(), Usage: stores.AgentUsage()}),

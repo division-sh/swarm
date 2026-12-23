@@ -14,6 +14,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/correlation"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 )
 
 const wakeupCallbackTimeout = 10 * time.Second
@@ -278,6 +279,9 @@ func (l *Lifecycle) restore(ctx context.Context, controlsOnly bool) (int, error)
 	}
 	reconciled := 0
 	for _, activation := range activations {
+		if mutationlog.StartupHeld(ctx, activation.Command.RunID) {
+			continue
+		}
 		if controlsOnly && activation.Command.OwnerKind == OwnerInstance {
 			continue
 		}
