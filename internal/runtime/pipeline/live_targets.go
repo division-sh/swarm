@@ -94,7 +94,7 @@ func (pc *PipelineCoordinator) prepareLiveTargets(ctx context.Context, req LiveT
 			return nil, nil, err
 		}
 		result := LiveTargetMutationResult{Reconciliation: reconciled}
-		if mutationlog.StartupHeld(ctx, reconciled.RunID) || !reconciled.State.Active() || !reconciled.Source.Matches(source) {
+		if !canPrepareStandingLanding(ctx, reconciled, source) {
 			results = append(results, result)
 			continue
 		}
@@ -154,4 +154,8 @@ func (pc *PipelineCoordinator) prepareLiveTargets(ctx context.Context, req LiveT
 		}
 		return nil
 	}, nil
+}
+
+func canPrepareStandingLanding(ctx context.Context, reconciled runlifecycle.FlowRunReconciliation, source correlation.SourceArtifactFact) bool {
+	return !mutationlog.StartupHeld(ctx, reconciled.RunID) && reconciled.State.Active() && reconciled.Source.Matches(source)
 }
