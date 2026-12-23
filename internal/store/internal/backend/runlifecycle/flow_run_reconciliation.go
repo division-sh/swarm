@@ -7,6 +7,7 @@ import (
 	"time"
 
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/sourceadmission"
@@ -50,6 +51,9 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 		return runtimerunlifecycle.FlowRunReconciliation{}, err
 	}
 	out := runtimerunlifecycle.FlowRunReconciliation{LandingRun: current, CommittedMutation: runtimerunlifecycle.MutationExactNoop}
+	if found && mutationlog.StartupHeld(ctx, current.RunID) {
+		return out, nil
+	}
 	out.RetainedForkHandoff, err = observeStandingLandingHandoff(ctx, tx, current, source)
 	if err != nil {
 		return out, err
