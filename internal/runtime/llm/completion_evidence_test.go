@@ -71,8 +71,11 @@ func TestCompletion2270NoContributorDoubleCharge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spend := completionSpendForContext(context.Background(), llmselection.Profile{ID: "claude_cli", Provider: "claude", Transport: "cli"}, AgentTurnRecord{}, usage,
-		llmselection.ResolvedModel{ModelAlias: "cheap", ConcreteModel: "requested-haiku"})
+	ctx := context.Background()
+	profile := llmselection.Profile{ID: "claude_cli", Provider: "claude", Transport: "cli"}
+	model := llmselection.ResolvedModel{ModelAlias: "cheap", ConcreteModel: "requested-haiku"}
+	cost := priceCompletionUsage(ctx, profile, model.ConcreteModel, &usage)
+	spend := completionSpendForContext(ctx, profile, AgentTurnRecord{}, usage, model, cost)
 	if spend.CostUSD != 0.25 || *usage.InputTokens != 30 || usage.ResolvedModel != "" || len(usage.Evidence.Models) != 2 {
 		t.Fatalf("per-model reports changed total accounting: spend=%+v usage=%+v", spend, usage)
 	}
@@ -159,10 +162,12 @@ func TestCompletion2270ContributorDimensionsIndependent(t *testing.T) {
 
 func TestCompletion2270EstimateUsesFrozenRequestModel(t *testing.T) {
 	usage := apiCompletionUsageFromRaw([]byte(`{"model":"reported-opus","usage":{"input_tokens":1000000,"output_tokens":0}}`), "input_tokens", "output_tokens")
-	spend := completionSpendForContext(context.Background(), llmselection.Profile{ID: "anthropic", Provider: "anthropic", Transport: "api"}, AgentTurnRecord{}, usage,
-		llmselection.ResolvedModel{ModelAlias: "cheap", ConcreteModel: "requested-haiku"})
-	if spend.CostUSD != 0.8 {
-		t.Fatalf("observation changed the existing request estimate: cost=%g, want 0.8", spend.CostUSD)
+	profile := llmselection.Profile{ID: "anthropic", Provider: "anthropic", Transport: "api"}
+	if cost := priceCompletionUsage(context.Background(), profile, "claude-haiku-4-5-20251001", &usage); cost != 1 || usage.CostProvenance() != runtimeeffects.CompletionCostEstimated {
+		t.Fatalf("observation changed the listed request estimate: cost=%g usage=%+v", cost, usage)
+	}
+	if cost := priceCompletionUsage(context.Background(), profile, "requested-haiku", &usage); cost != 0 || usage.CostProvenance() != runtimeeffects.CompletionCostUnavailable || *usage.InputTokens != 1000000 {
+		t.Fatalf("unknown model must retain its counts without a locally estimated price: cost=%g usage=%+v", cost, usage)
 	}
 }
 

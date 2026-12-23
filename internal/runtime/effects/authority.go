@@ -362,6 +362,7 @@ type Authority struct {
 	FenceGeneration      uint64
 	Target               UsageTarget
 	BudgetScopes         []BudgetAdmissionScope
+	CompletionUnpriced   bool // Process-local price decision; never attempt evidence.
 	ExecutionMode        ExecutionMode
 }
 

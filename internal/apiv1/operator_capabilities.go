@@ -7,6 +7,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/apiidempotency"
 	"github.com/division-sh/swarm/internal/runtime"
+	"github.com/division-sh/swarm/internal/runtime/budgetspend"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	decisioncard "github.com/division-sh/swarm/internal/runtime/decisioncard"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
@@ -58,6 +59,7 @@ type RuntimeIdentityHandlerOptions struct {
 type RunReadHandlerOptions struct {
 	Runs             RunReadStore
 	RuntimeReadiness func(context.Context, string) (*RunRuntimeReadiness, error)
+	MonthlyBudget    func(context.Context, string) ([]budgetspend.MonthlyScope, error)
 	// Optional process-local enrichment. Store-only readers remain explicitly unavailable.
 	FanOutRuntime func(context.Context, fanoutobligation.ListPage) (fanoutobligation.ListPage, error)
 }

@@ -12,6 +12,7 @@ import (
 	operatorread "github.com/division-sh/swarm/internal/operatorread"
 
 	"github.com/division-sh/swarm/internal/runtime"
+	"github.com/division-sh/swarm/internal/runtime/budgetspend"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
@@ -100,6 +101,7 @@ type runDiagnosis struct {
 	TestQuiescence   operatorread.RunTestQuiescence              `json:"test_quiescence"`
 	Instances        []operatorread.RunInstanceOperationalStatus `json:"instances"`
 	Attributions     []operatorread.RunTurnAttribution           `json:"attributions"`
+	MonthlyBudget    []budgetspend.MonthlyScope                  `json:"monthly_budget_scopes,omitempty"`
 }
 
 var runListStatuses = map[string]struct{}{
@@ -246,6 +248,13 @@ func OperatorRunReadHandlers(opts RunReadHandlerOptions) map[string]MethodHandle
 					observedAt = &observed
 				}
 			}
+			var monthlyBudget []budgetspend.MonthlyScope
+			if opts.MonthlyBudget != nil {
+				monthlyBudget, err = opts.MonthlyBudget(ctx, runID)
+				if err != nil {
+					return nil, err
+				}
+			}
 			return runDiagnosis{
 				Run:              report.Header,
 				RuntimeReadiness: readiness,
@@ -260,6 +269,7 @@ func OperatorRunReadHandlers(opts RunReadHandlerOptions) map[string]MethodHandle
 				TestQuiescence:   report.TestQuiescence,
 				Instances:        status.Instances,
 				Attributions:     status.Attributions,
+				MonthlyBudget:    monthlyBudget,
 			}, nil
 		},
 	}

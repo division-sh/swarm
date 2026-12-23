@@ -13,6 +13,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/cli/argcount"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/budgetspend"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
 	"github.com/division-sh/swarm/internal/runtime/genericschedule"
@@ -106,6 +107,7 @@ type DiagnosticRunDiagnosisResult struct {
 	TestQuiescence   *diagnosticRunTestQuiescence                `json:"test_quiescence"`
 	Instances        []operatorread.RunInstanceOperationalStatus `json:"instances"`
 	Attributions     []operatorread.RunTurnAttribution           `json:"attributions"`
+	MonthlyBudget    []budgetspend.MonthlyScope                  `json:"monthly_budget_scopes,omitempty"`
 }
 
 type diagnosticRunTestQuiescence struct {
@@ -1416,6 +1418,13 @@ func writeDiagnosticRunDiagnosis(out io.Writer, result DiagnosticRunDiagnosisRes
 	}
 	rows := make([]cliLabeledDetailRow, 0)
 	state := stringPointerValue(result.OperationalState)
+	for _, budget := range result.MonthlyBudget {
+		scope := string(budget.Scope)
+		if budget.EntityID != "" {
+			scope += " " + budget.EntityID
+		}
+		rows = append(rows, cliLabeledDetailRow{Label: "monthly cap", Value: fmt.Sprintf("%s, %s UTC: $%.2f of $%d known; %d unpriced calls not counted", scope, budget.MonthStartUTC.Format("2006-01"), budget.KnownSpendUSD, budget.CapUSD, budget.UnpricedCalls)})
+	}
 	for _, attribution := range result.Attributions {
 		value := fmt.Sprintf("instance %s", attribution.FlowInstance)
 		if attribution.AgentID != "" {

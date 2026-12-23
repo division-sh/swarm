@@ -25,6 +25,9 @@ func prepareCompletionBudgetReservationsPostgres(ctx context.Context, tx *sql.Tx
 	if len(scopes) == 0 {
 		return nil, nil
 	}
+	if err := requireCompletionBudgetPrice(authority, scopes); err != nil {
+		return nil, err
+	}
 	period := completionBudgetPeriod(now)
 	for _, scope := range scopes {
 		if _, err := tx.ExecContext(ctx, `
@@ -58,6 +61,9 @@ func prepareCompletionBudgetReservationsSQLite(ctx context.Context, tx *sql.Tx, 
 	if len(scopes) == 0 {
 		return nil, nil
 	}
+	if err := requireCompletionBudgetPrice(authority, scopes); err != nil {
+		return nil, err
+	}
 	period := completionBudgetPeriod(now)
 	for _, scope := range scopes {
 		if _, err := tx.ExecContext(ctx, `
@@ -80,6 +86,25 @@ func prepareCompletionBudgetReservationsSQLite(ctx context.Context, tx *sql.Tx, 
 		reservations = append(reservations, completionBudgetReservation{Period: period, Kind: scope.Kind, Key: scope.Key, CapUSD: scope.CapUSD, Amount: remaining})
 	}
 	return reservations, nil
+}
+
+func requireCompletionBudgetPrice(authority runtimeeffects.Authority, scopes []runtimeeffects.BudgetAdmissionScope) error {
+	if !authority.CompletionUnpriced {
+		return nil
+	}
+	caps := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		key := scope.Kind
+		if key == "entity" {
+			key = "per_entity"
+		}
+		caps = append(caps, "budget."+key+"_monthly_cap")
+	}
+	request := authority.CompletionRequest
+	return runtimefailures.New(runtimefailures.ClassBudgetExhausted, "completion_model_price_missing", "llm-completion-authority", "authorize_attempt", map[string]any{
+		"budget_kind": "spend", "provider": request.Provider, "model": request.RequestedModel, "caps": caps,
+		"setting": "budget.model_prices." + request.Provider + "." + request.RequestedModel,
+	})
 }
 
 func insertCompletionBudgetReservationsPostgres(ctx context.Context, tx *sql.Tx, attemptID string, reservations []completionBudgetReservation, now time.Time) error {

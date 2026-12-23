@@ -742,6 +742,8 @@ type OperatorAgentUsageByAccounting struct {
 
 type OperatorAgentUsageTotals struct {
 	LedgerEntries            int     `json:"ledger_entries"`
+	UnpricedEntries          int     `json:"unpriced_entries"`
+	EntriesWithoutCounts     int     `json:"entries_without_token_counts"`
 	InputTokens              int64   `json:"input_tokens"`
 	OutputTokens             int64   `json:"output_tokens"`
 	CostUSD                  float64 `json:"cost_usd"`
@@ -749,6 +751,23 @@ type OperatorAgentUsageTotals struct {
 	ProviderReportedCostUSD  float64 `json:"provider_reported_cost_usd"`
 	ReservationExhaustionUSD float64 `json:"reservation_exhaustion_usd"`
 	UnattributedCostUSD      float64 `json:"unattributed_cost_usd"`
+}
+
+func (t OperatorAgentUsageTotals) MarshalJSON() ([]byte, error) {
+	type fields OperatorAgentUsageTotals
+	wire := struct {
+		fields
+		CostUSD      *float64 `json:"cost_usd,omitempty"`
+		InputTokens  *int64   `json:"input_tokens,omitempty"`
+		OutputTokens *int64   `json:"output_tokens,omitempty"`
+	}{fields: fields(t)}
+	if t.LedgerEntries == 0 || t.UnpricedEntries < t.LedgerEntries {
+		wire.CostUSD = &t.CostUSD
+	}
+	if t.LedgerEntries == 0 || t.EntriesWithoutCounts < t.LedgerEntries {
+		wire.InputTokens, wire.OutputTokens = &t.InputTokens, &t.OutputTokens
+	}
+	return json.Marshal(wire)
 }
 
 type OperatorAgentUsageBreakdown struct {

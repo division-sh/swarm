@@ -282,6 +282,9 @@ func continuedRunFailureDetail(err error) string {
 	if err == nil {
 		return ""
 	}
+	if detail, ok := runlifecycle.SourcePriceRefusalDetail(err); ok {
+		return detail
+	}
 	message := strings.TrimSpace(err.Error())
 	if len(message) == 0 || len(message) > 96 {
 		return "details unavailable"
