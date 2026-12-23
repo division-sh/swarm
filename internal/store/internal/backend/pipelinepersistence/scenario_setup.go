@@ -17,6 +17,7 @@ import (
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/scenarioexecution"
 	"github.com/division-sh/swarm/internal/runtime/workflowexpr"
+	"github.com/division-sh/swarm/internal/sourceartifact"
 	privatemutationlog "github.com/division-sh/swarm/internal/store/internal/backend/mutationlog"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	privaterunforkrevision "github.com/division-sh/swarm/internal/store/internal/backend/runforkrevision"
@@ -58,13 +59,8 @@ func (s *PipelinePostgresOwner) CommitScenarioSetup(ctx context.Context, command
 				RunID: req.RunID, Origin: req.Origin,
 				Source: fact, RootAdmission: root, StartedAt: req.CreatedAt,
 			})
-			if err != nil {
+			if err := scenarioSetupCreationError(command, req.RunID, root.Reference(), disposition, err); err != nil {
 				return err
-			}
-			if disposition == runtimerunlifecycle.MutationApplied && !command.Mock {
-				if err := command.RunPrice.Check(req.RunID, root.Reference(), "."); err != nil {
-					return err
-				}
 			}
 			if req.ScenarioExecutionProfile != nil {
 				if err := storescenarioexecution.EnsurePostgres(txctx, tx, req.RunID, *req.ScenarioExecutionProfile, req.CreatedAt); err != nil {
@@ -178,13 +174,8 @@ func (s *PipelineSQLiteOwner) CommitScenarioSetup(ctx context.Context, command r
 				RunID: req.RunID, Origin: req.Origin,
 				Source: fact, RootAdmission: root, StartedAt: req.CreatedAt,
 			})
-			if err != nil {
+			if err := scenarioSetupCreationError(command, req.RunID, root.Reference(), disposition, err); err != nil {
 				return err
-			}
-			if disposition == runtimerunlifecycle.MutationApplied && !command.Mock {
-				if err := command.RunPrice.Check(req.RunID, root.Reference(), "."); err != nil {
-					return err
-				}
 			}
 			if req.ScenarioExecutionProfile != nil {
 				if err := storescenarioexecution.EnsureSQLite(txctx, tx, req.RunID, *req.ScenarioExecutionProfile, req.CreatedAt); err != nil {
@@ -260,6 +251,13 @@ func (s *PipelineSQLiteOwner) CommitScenarioSetup(ctx context.Context, command r
 		return runtimepipeline.ScenarioSetupResult{}, outcome.Err()
 	}
 	return acknowledgeScenarioSetup(result), errors.Join(outcome.Err(), s.publishCardChanges(acknowledged, runtimepipeline.ChannelCardsChanged(result.Activations)))
+}
+
+func scenarioSetupCreationError(command runtimebus.ScenarioSetupCommand, runID string, root sourceartifact.RootAdmissionReference, disposition runtimerunlifecycle.MutationDisposition, creationErr error) error {
+	if creationErr != nil || disposition != runtimerunlifecycle.MutationApplied || command.Mock {
+		return creationErr
+	}
+	return command.RunPrice.Check(runID, root, ".")
 }
 
 func acknowledgeScenarioSetup(result runtimepipeline.ScenarioSetupResult) runtimepipeline.ScenarioSetupResult {
