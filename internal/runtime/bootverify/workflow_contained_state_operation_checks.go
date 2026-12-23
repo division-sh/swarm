@@ -46,7 +46,8 @@ func checkContainedStateOperationCompliance(c *checkerContext) []Finding {
 		}
 		if ref.Write.Operation != runtimecontracts.WorkflowDataOperationDelete && ref.Write.Value.HasLiteralValue() {
 			if _, err := entityruntime.NormalizeContainedOperationValue(contract, target, string(ref.Write.Operation), ref.Write.Value.Literal); err != nil {
-				findings = append(findings, containedStateOperationFinding(ref, fmt.Sprintf("value: %v", err)))
+				detail := literalStateWriteError(ref.Write.Value.Literal, target.OperandType(string(ref.Write.Operation)), err)
+				findings = append(findings, containedStateOperationFinding(ref, fmt.Sprintf("%s: value: %v", ref.SourceFile, detail)))
 			}
 		}
 	}

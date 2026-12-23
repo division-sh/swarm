@@ -267,6 +267,7 @@ func appendDataAccumulationExecutableReaders(out *[]WorkflowExecutableReader, ki
 		if paths := entityruntime.MutationRequiredPaths(write); len(paths) != 0 {
 			*out = append(*out, WorkflowExecutableReader{Kind: prefix + ".target_parent", Phase: phase, RequiredEntityPaths: paths})
 		}
+		valueStart := len(*out)
 		if write.Value.IsZero() {
 			if source := strings.TrimSpace(write.Source()); source != "" {
 				expression := source
@@ -277,6 +278,9 @@ func appendDataAccumulationExecutableReaders(out *[]WorkflowExecutableReader, ki
 			}
 		}
 		appendExpressionValueExecutableReaders(out, prefix+".value", write.Value, phase)
+		for index := valueStart; index < len(*out); index++ {
+			(*out)[index].DataWrite = &write
+		}
 		appendExpressionValueExecutableReaders(out, prefix+".key", write.Key, phase)
 		appendExpressionValueExecutableReaders(out, prefix+".index", write.Index, phase)
 		for index := before; index < len(*out); index++ {
@@ -499,6 +503,7 @@ type WorkflowExecutableReader struct {
 	AssignmentError           string
 	WriteIndex                int
 	HasWriteIndex             bool
+	DataWrite                 *runtimecontracts.WorkflowDataWrite
 	EmitSite                  *runtimecontracts.HandlerDeclarativeEmitSite
 	EmitField                 string
 	Kind                      string

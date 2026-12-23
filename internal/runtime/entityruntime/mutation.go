@@ -22,6 +22,21 @@ type Mutation struct {
 
 const MutationClear = "clear"
 
+// MutationValueError retains the authored operand identity, never an evaluated key.
+type MutationValueError struct {
+	Path, ExpectedType string
+	cause              fieldValueError
+}
+
+func (e *MutationValueError) Error() string { return e.cause.Error() }
+
+func mutationValueError(path, expectedType string, err error) error {
+	if cause, ok := err.(fieldValueError); ok {
+		return &MutationValueError{Path: path, ExpectedType: expectedType, cause: cause}
+	}
+	return err
+}
+
 // ValidateClearTarget is shared by authored-operation admission and execution.
 // Clearability is a declaration/ownership rule, independent of current presence.
 func ValidateClearTarget(contract Contract, target string) error {
@@ -174,7 +189,8 @@ func (p *MutationPlan) apply(next map[string]any, op Mutation) (string, error) {
 		if op.HasKey || op.HasIndex {
 			return "", fmt.Errorf("field mutation must not declare key or index")
 		}
-		if _, err := ResolveFieldPath(p.contract, path); err != nil {
+		field, err := ResolveFieldPath(p.contract, path)
+		if err != nil {
 			return "", err
 		}
 		if op.Operation == MutationClear {
@@ -194,7 +210,7 @@ func (p *MutationPlan) apply(next map[string]any, op Mutation) (string, error) {
 			}
 			value, err := NormalizeFieldValue(p.contract, path, op.Value)
 			if err != nil {
-				return "", err
+				return "", mutationValueError(path, field.Type, err)
 			}
 			parent[leaf] = value
 		}
@@ -220,7 +236,7 @@ func (p *MutationPlan) apply(next map[string]any, op Mutation) (string, error) {
 		if op.Operation != ContainedOperationDelete {
 			value, err = NormalizeContainedOperationValue(p.contract, target, op.Operation, op.Value)
 			if err != nil {
-				return "", err
+				return "", mutationValueError(path, target.OperandType(op.Operation), err)
 			}
 		} else if op.Value != nil {
 			return "", fmt.Errorf("delete must not carry a value")

@@ -2842,6 +2842,11 @@ func (e *Executor) applyDataAccumulation(frame *executionFrame, spec runtimecont
 	defer func() {
 		if err != nil {
 			frame.state.State.StateCarrier.Fields = before
+			var invalid *entityruntime.MutationValueError
+			if errors.As(err, &invalid) {
+				err = failures.New(failures.ClassSchemaInvalid, "schema_validation_failed", "workflow", "data_accumulation",
+					map[string]any{"state_write_field": invalid.Path, "expected_type": invalid.ExpectedType})
+			}
 		}
 	}()
 	for _, write := range spec.Writes {

@@ -6164,6 +6164,33 @@ func sourceWithChildOutputPinAndRootConnect(t testing.TB) semanticview.Source {
 	return mustCompileEngineSource(semanticviewtest.WithInstanceDeclarations(t, bundle, canonicalrouting.CopyInstanceDeclarations(t, "child")))
 }
 
+func TestExecutor_DataAccumulationFixedMismatchWithoutAdmission(t *testing.T) {
+	source := stubSourceWithRootEntityContract()
+	bundle, _ := semanticview.Bundle(source)
+	bundle.RootEntities["state"].Fields["seen"] = runtimecontracts.EntityFieldDecl{Type: "boolean"}
+	exec, err := NewExecutor(RuntimeDependencies{
+		Source:    sourceWithFixtureStages(source, ".", "pending", "pending"),
+		StateRepo: stubStateRepo{}, MutationOwner: stubMutationOwner{}, Locker: stubLocker{},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = exec.ExecuteSemanticFixture(context.Background(), ExecutionRequest{
+		ExecutionFlowID: identity.NormalizeFlowID("."),
+		EntityID:        "entity-1",
+		Node:            testRootExecutableNode(t, "node-1"),
+		Event:           eventtest.RunCreatingRootIngress("evt-1", "task.completed", "", "", json.RawMessage(`{}`), 0, "", "", events.EventEnvelope{}, time.Time{}),
+		Handler: runtimecontracts.SystemNodeEventHandler{DataAccumulation: runtimecontracts.WorkflowDataAccumulation{
+			Writes: []runtimecontracts.WorkflowDataWrite{{TargetField: "seen", Value: runtimecontracts.LiteralExpression("true")}},
+		}},
+		State: testStateSnapshot("pending", map[string]any{"seen": false}, nil),
+	})
+	failure, ok := failures.EnvelopeFromError(err)
+	if !ok || failure.Class != failures.ClassSchemaInvalid || failure.Retryable || failure.Message != "Field seen must fit declared type boolean" {
+		t.Fatalf("executor accepted the fixed mismatch or returned the wrong failure: %v", err)
+	}
+}
+
 func TestExecutor_DataAccumulationTargetPathWritesNestedEntityLeaf(t *testing.T) {
 	exec, err := NewExecutor(RuntimeDependencies{
 		Source:        sourceWithFixtureStages(stubSourceWithRootEntityContract(), ".", "pending", "pending"),

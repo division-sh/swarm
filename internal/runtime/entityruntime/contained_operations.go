@@ -71,6 +71,13 @@ func NormalizeContainedOperationValue(contract Contract, target ContainedOperati
 	}
 }
 
+func (t ContainedOperationTarget) OperandType(operation string) string {
+	if operation == ContainedOperationAppend || operation == ContainedOperationUpdate {
+		return t.ListItemType
+	}
+	return t.TargetType
+}
+
 func NormalizeContainedOperationKey(contract Contract, keyType string, value any) (string, error) {
 	ref := runtimecontracts.CatalogTypeReference{Type: keyType, Catalog: contract.Types}
 	resolved, err := ref.ResolveMapKey()

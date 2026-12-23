@@ -103,7 +103,7 @@ func NormalizeFieldValue(contract Contract, fieldName string, value any) (any, e
 	if fieldName == "operator_account" && contract.source != nil {
 		bundle, ok := semanticview.Bundle(contract.source)
 		if !ok || bundle == nil {
-			return nil, fieldTypeError(fieldName, "requires its admitted source")
+			return nil, fmt.Errorf("field %s requires its admitted source", fieldName)
 		}
 		providers, err := packadmission.ProviderSourceForBundle(bundle)
 		if err != nil {
