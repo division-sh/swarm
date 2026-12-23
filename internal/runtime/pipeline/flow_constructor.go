@@ -297,12 +297,9 @@ func (c FlowConstructor) InitialFields(payload map[string]any, resolvedKey any) 
 				validationPayload[key] = value
 			}
 		}
-		if bundle, ok := semanticview.Bundle(c.source); ok {
-			receiver, declared := bundle.ConnectedReceiverDeclaration(c.flowID, c.input)
-			if declared {
-				validationPayload = eventschema.ProjectConnectedValue(validationPayload, receiver.AcceptanceSchema(), schema.Schema.Schema).(map[string]any)
-			}
-		}
+		bundle, _ := semanticview.Bundle(c.source)
+		receiver, _ := bundle.ConnectedReceiverDeclaration(c.flowID, c.input)
+		validationPayload = eventschema.ProjectConnectedValue(validationPayload, receiver.AcceptanceSchema(), schema.Schema.Schema).(map[string]any)
 		if err := eventschema.ValidatePayloadAgainstSchema(schema.Schema.Schema, validationPayload); err != nil {
 			return nil, fmt.Errorf("constructor %s payload: %w", c.input, err)
 		}

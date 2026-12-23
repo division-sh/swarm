@@ -209,14 +209,9 @@ func (p *FanOutEvaluation) EvaluateOrdinal(ctx context.Context, item any, ordina
 	var evaluation *workflowexpr.ValueEvaluation
 	evaluationAttempted := false
 	transformed, err := evaluateEmitFields(p.emit, func(target string, expression runtimecontracts.ExpressionValue) (value any, present bool, err error) {
-		base := base
-		if _, direct := workflowexpr.DirectPayloadSelection(expression); direct && p.carried != nil {
-			base = WithPayload(base, p.carried)
-		}
+		base := p.fieldContext(base, expression)
 		defer func() {
-			if err == nil && present {
-				value = p.executor.projectEmitField(&frame, p.schema, target, expression, value)
-			}
+			value = p.executor.projectEmitField(&frame, p.schema, target, expression, value)
 		}()
 		field := p.fields[fanOutFieldKey{target, expression.CEL, expression.Kind}]
 		if expression.Kind != runtimecontracts.ExpressionKindCEL || expression.IsZero() {
@@ -258,6 +253,13 @@ func (p *FanOutEvaluation) EvaluateOrdinal(ctx context.Context, item any, ordina
 	}
 	emit.Context = p.intent.Request.Capsule.Context.Continuation()
 	return emit, nil
+}
+
+func (p *FanOutEvaluation) fieldContext(base BaseContext, expression runtimecontracts.ExpressionValue) BaseContext {
+	if _, direct := workflowexpr.DirectPayloadSelection(expression); direct && p.carried != nil {
+		return WithPayload(base, p.carried)
+	}
+	return base
 }
 
 func cloneFanOutCapsule(c fanoutobligation.Capsule) fanoutobligation.Capsule {
