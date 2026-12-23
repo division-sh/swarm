@@ -43,6 +43,10 @@ func CompileActivityToolBindings(source Source) (Source, error) {
 			if !exists || imported.Classification() != contracts.CompiledEventSchemaImported {
 				continue
 			}
+			if imported.EventName() != pin.EventType() && previous.Provenance() == pin.Provenance() {
+				pins[index] = previous
+				continue
+			}
 			pins[index], err = pin.BindImportedEventSchema(imported)
 			if err != nil {
 				return nil, err

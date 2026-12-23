@@ -201,8 +201,8 @@ func connectedProducerOwnershipConflict(bundle *WorkflowContractBundle, left, ri
 	a, aFound, aErr := bundle.ResolveCompiledFlowEventSchema(left.producerFlowID, left.producerName)
 	b, bFound, bErr := bundle.ResolveCompiledFlowEventSchema(right.producerFlowID, right.producerName)
 	if aErr != nil || bErr != nil || !aFound || !bFound {
-		return fmt.Errorf("%w: input %s has ambiguous connected producer ownership: %s and %s do not both have compiled send acceptance",
-			ErrMultipleAuthoritativeOwners, left.receiverEvent, left.producerEndpoint, right.producerEndpoint)
+		return fmt.Errorf("%w: ambiguous connected producer ownership: two senders %s:%s and %s:%s feed input %s; their descriptions are not both bound",
+			ErrMultipleAuthoritativeOwners, left.producerFlowID, left.producerEvent, right.producerFlowID, right.producerEvent, left.receiverEvent)
 	}
 	if a.AcceptanceSchemaDigest() == b.AcceptanceSchemaDigest() {
 		return nil
@@ -422,6 +422,20 @@ func (b *WorkflowContractBundle) ResolveExecutableNodeEventCatalogEntry(ref runt
 	return entry, key, ok
 }
 
+type flowProviderTriggerDeclaration interface {
+	DeclaresFlowProviderTriggerEvent(sourceartifact.RootedSource, string, string) bool
+}
+
+func (b *WorkflowContractBundle) declaresProviderTriggerOutput(row eventSchemaOwnershipRow) bool {
+	localInput := row.producerEndpoint == "." && row.producerFlowID == row.ownerFlowPath && b.FlowHasInputEvent(row.producerFlowID, row.producerEvent)
+	provider, ok := b.PackAdmission.(flowProviderTriggerDeclaration)
+	if !ok || (!localInput && !b.FlowHasOutputEvent(row.producerFlowID, row.producerEvent)) {
+		return false
+	}
+	rooted, err := b.RootedSource()
+	return err == nil && provider.DeclaresFlowProviderTriggerEvent(rooted, row.producerFlowID, row.producerEvent)
+}
+
 func (b *WorkflowContractBundle) executableNodeHandlerEventDeclared(ref runtimeidentity.ExecutableNode, eventType string) bool {
 	if _, _, found := b.ResolveExecutableNodeEventCatalogEntry(ref, eventType); found {
 		return true
@@ -429,9 +443,7 @@ func (b *WorkflowContractBundle) executableNodeHandlerEventDeclared(ref runtimei
 	if PlatformEventCatalogContains(b.Platform, eventType) {
 		return true
 	}
-	if provider, ok := b.PackAdmission.(interface {
-		DeclaresFlowProviderTriggerEvent(sourceartifact.RootedSource, string, string) bool
-	}); ok {
+	if provider, ok := b.PackAdmission.(flowProviderTriggerDeclaration); ok {
 		if rooted, err := b.RootedSource(); err == nil {
 			if provider.DeclaresFlowProviderTriggerEvent(rooted, ref.FlowPath(), eventType) {
 				return true
