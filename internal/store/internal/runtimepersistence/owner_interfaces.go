@@ -429,7 +429,7 @@ type runForkOwnerMethods interface {
 	FailRunForkSelectedContractRuntimeExecution(ctx context.Context, authority effects.Authority, failure json.RawMessage) error
 	HeartbeatOperatorConversationForkChat(ctx context.Context, prepared runfork.ConversationForkChatPrepared, now time.Time) error
 	HeartbeatRunForkSelectedContractRuntimeExecution(ctx context.Context, authority effects.Authority, lease time.Duration) error
-	InspectSelectedMaterializationReplay(ctx context.Context, plan runfork.RunForkPlan) ([]runfork.RunForkUnsupportedBlocker, error)
+	InspectSelectedMaterializationReplay(ctx context.Context, plan runfork.RunForkPlan, pins *runfork.RunForkPinInspection) ([]runfork.RunForkUnsupportedBlocker, error)
 	IssueRunForkSelectedContractRuntimeExecution(ctx context.Context, req runfork.SelectedContractRuntimeExecutionIssueRequest) (runfork.SelectedContractRuntimeExecution, error)
 	ListOperatorConversationForks(ctx context.Context, opts runfork.ConversationForkListOptions) (runfork.ConversationForkListResult, error)
 	ListRunForkSelectedContractRouteRecoveries(ctx context.Context) ([]runfork.RunForkSelectedContractRouteRecovery, error)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ func TestRootInputFeedLocalAndConnectedCLIExecuteBothStores(t *testing.T) {
 	base := goldenReleaseRoot(t)
 	binary := buildReleaseBinary(t, base)
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, selector := range []string{"--data", "--pin"} {
+		for _, selector := range []string{"--data", "--pin", "--fork-pin-rpc", "--fork-pin-cli"} {
 			t.Run(backend+"/"+strings.TrimPrefix(selector, "--"), func(t *testing.T) {
 				root := filepath.Join(base, backend, strings.TrimPrefix(selector, "--"))
 				config, env := clockReleaseConfig(t, root, backend)
@@ -56,6 +57,10 @@ func TestRootInputFeedLocalAndConnectedCLIExecuteBothStores(t *testing.T) {
 					t.Fatalf("connected source identity: %+v error=%v", health, err)
 				}
 				id := waitForFullLifecycleStandingRun(t, process.rpc, servedHash, "").RunID
+				if strings.HasPrefix(selector, "--fork-pin-") {
+					assertForkPinRefusesBeforePause(t, ctx, process, binary, root, config, backend, env, servedHash, id, selector == "--fork-pin-cli")
+					return
+				}
 				if selector == "--pin" {
 					rows, err := os.ReadFile(filepath.Join(root, "rows.jsonl"))
 					if err != nil {
@@ -114,6 +119,74 @@ func TestRootInputFeedLocalAndConnectedCLIExecuteBothStores(t *testing.T) {
 			})
 		}
 	}
+}
+
+func assertForkPinRefusesBeforePause(t *testing.T, ctx context.Context, process *releaseServeProcess, binary, root, config, backend string, env []string, hash, runID string, cli bool) {
+	t.Helper()
+	declaration := map[string]any{"flow_path": ".", "event": "company.registered"}
+	importVersion := func(slug string, head receiptRestartHead) receiptRestartSourceResult {
+		t.Helper()
+		params := receiptRestartSourceParams(hash, uuid.NewString(), head, fmt.Sprintf("{\"slug\":%q,\"name\":\"Fixture\",\"eng_roles\":8}\n", slug))
+		params["declaration"] = declaration
+		var result receiptRestartSourceResult
+		if err := process.rpc.call(ctx, "data.import", params, &result); err != nil || result.Outcome != "accepted" || result.Candidate.VersionID == "" {
+			t.Fatalf("import fork pin fixture: %+v, %v", result, err)
+		}
+		return result
+	}
+	before, err := listFullLifecycleRuns(ctx, process.rpc, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeEvents, err := listGoldenEvents(ctx, process.rpc, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cli {
+		first := importVersion("retired", receiptRestartHead{State: "absent"})
+		last := importVersion("current", first.Head.After)
+		var prune receiptRestartPruneResult
+		if err := process.rpc.call(ctx, "data.prune", map[string]any{"prune_invocation_id": uuid.NewString(),
+			"declaration": declaration, "version_id": first.Candidate.VersionID, "expected_head": last.Head.After}, &prune); err != nil || prune.Outcome != "pruned" {
+			t.Fatalf("prune fixture version: %+v, %v", prune, err)
+		}
+		result := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, "run", "fork", runID, "--api-server", process.apiBase,
+			"--api-token-file", "api-token", "--pin", "company.registered@"+first.Candidate.VersionID)
+		if result.err == nil || !strings.Contains(result.output, "DATA_PAYLOAD_PRUNED") {
+			t.Fatalf("expected the server's pruned pin refusal: %v\n%s", result.err, result.output)
+		}
+	} else {
+		unknownVersion := "resource-version-v1:sha256:" + strings.Repeat("1", 64)
+		for _, tc := range []struct {
+			ref  map[string]any
+			code string
+		}{
+			{map[string]any{"flow_path": ".", "event": "probe.unbound"}, "DATA_PIN_CONFLICT"},
+			{declaration, "DATA_VERSION_NOT_FOUND"},
+		} {
+			var result map[string]any
+			err := process.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": runID,
+				"data_pin_overrides": []any{map[string]any{"declaration": tc.ref, "version_id": unknownVersion}}}, &result)
+			if err == nil || !strings.Contains(err.Error(), tc.code) {
+				t.Fatalf("expected %s: %v", tc.code, err)
+			}
+		}
+	}
+	after, err := listFullLifecycleRuns(ctx, process.rpc, hash)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("pin refusal changed run lifecycle or created a child: before=%+v after=%+v err=%v", before, after, err)
+	}
+	afterEvents, err := listGoldenEvents(ctx, process.rpc, runID)
+	if err != nil || !reflect.DeepEqual(beforeEvents, afterEvents) {
+		t.Fatalf("pin refusal changed the source event history: %v", err)
+	}
+	input := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, "run", "start", "--connect", process.apiBase,
+		"--expect-bundle", hash, "--data", "company.registered=rows.jsonl", "--run-id", runID, "--idempotency-key", uuid.NewString(), "--no-follow")
+	if input.err != nil {
+		t.Fatalf("publish rows after fork refusal: %v\n%s", input.err, input.output)
+	}
+	waitForGoldenTerminalRun(t, process, goldenStoreSelection{name: backend}, runID, goldenStartupTimeout)
+	assertRootInputFeedBinaryRows(t, process, runID, binary, root, config, env)
 }
 
 func assertRootInputFeedBinaryRows(t *testing.T, process *releaseServeProcess, runID, binary, root, config string, env []string) {
