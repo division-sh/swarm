@@ -72,7 +72,14 @@ func (r IntentRequest) ProjectSource(value any) ([]any, error) {
 	if err := r.ValidateSourceProjection(); err != nil {
 		return nil, err
 	}
-	items, err := r.Capsule.SourceProjection.ProjectSource(value)
+	projection := r.Capsule.SourceProjection
+	project := projection.ProjectSource
+	if r.Source.Kind == SourceEventPayloadField {
+		// The collection and its type were admitted before the intent was
+		// committed. The reload reads that same immutable payload field.
+		project = projection.ProjectDeliveredCollection
+	}
+	items, err := project(value)
 	if err != nil {
 		return nil, err
 	}

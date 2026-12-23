@@ -2,25 +2,45 @@ package engine
 
 import (
 	rc "github.com/division-sh/swarm/internal/runtime/contracts"
+	"github.com/division-sh/swarm/internal/runtime/core/paths"
 	"github.com/division-sh/swarm/internal/runtime/entityruntime"
+	"github.com/division-sh/swarm/internal/runtime/eventschema"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/workflowexpr"
 )
 
 func (e *Executor) connectedReceiverType(frame *executionFrame) (rc.ResolvedCatalogType, bool) {
+	return e.connectedReceiverDeclaration(frame).StructuralType()
+}
+
+func (e *Executor) connectedReceiverDeclaration(frame *executionFrame) rc.CompiledEventSchema {
 	bundle, ok := semanticview.Bundle(e.deps.Source)
 	if !ok {
-		return rc.ResolvedCatalogType{}, false
+		return rc.CompiledEventSchema{}
 	}
 	eventType := frame.req.HandlerEventKey
 	if eventType == "" {
 		eventType = string(frame.req.Event.Type())
 	}
-	view, ok := bundle.ConnectedReceiverDeclaration(frame.req.Node.FlowPath(), eventType)
-	if !ok {
-		return rc.ResolvedCatalogType{}, false
+	view, _ := bundle.ConnectedReceiverDeclaration(frame.req.Node.FlowPath(), eventType)
+	return view
+}
+
+func (e *Executor) projectPayloadPath(frame *executionFrame, path paths.Path, value any, destination map[string]any) any {
+	if path.Root != paths.RootPayload {
+		return value
 	}
-	return view.StructuralType()
+	receiver := eventschema.DeclaredValueSchema(e.connectedReceiverDeclaration(frame).AcceptanceSchema(), path.Segments)
+	return eventschema.ProjectConnectedValue(value, receiver, destination)
+}
+
+func (e *Executor) projectEmitField(frame *executionFrame, resolution semanticview.EventSchemaResolution, field string, expression rc.ExpressionValue, value any) any {
+	path, direct := workflowexpr.DirectPayloadSelection(expression)
+	if !direct || !resolution.HasSchema {
+		return value
+	}
+	target := eventschema.DeclaredValueSchema(resolution.Schema.Schema, paths.Parse(field).Segments)
+	return e.projectPayloadPath(frame, path, value, target)
 }
 
 func (e *Executor) appendConnectedEntityWrite(frame *executionFrame, write rc.WorkflowDataWrite, op entityruntime.Mutation) error {

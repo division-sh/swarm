@@ -34,6 +34,8 @@ type FanOutEvaluation struct {
 	frame    executionFrame
 	emit     runtimecontracts.EmitSpec
 	fields   map[fanOutFieldKey]preparedFanOutField
+	schema   semanticview.EventSchemaResolution
+	carried  map[string]any
 	envelope events.EventEnvelope
 	routeErr error
 }
@@ -53,6 +55,10 @@ type fanOutFieldKey struct {
 // semantics once. Item failures still surface from EvaluateOrdinal, through the
 // same shaping and failure classification path as single-ordinal execution.
 func (e *Executor) PrepareFanOutEvaluation(ctx context.Context, intent fanoutobligation.Intent, trigger events.Event) (*FanOutEvaluation, error) {
+	return e.PrepareFanOutEvaluationWithCarry(ctx, intent, trigger, events.DeliveryPayloadProjection{})
+}
+
+func (e *Executor) PrepareFanOutEvaluationWithCarry(ctx context.Context, intent fanoutobligation.Intent, trigger events.Event, carry events.DeliveryPayloadProjection) (*FanOutEvaluation, error) {
 	if e == nil || e.deps.Source == nil {
 		return nil, ErrMissingSemanticSource
 	}
@@ -137,8 +143,18 @@ func (e *Executor) PrepareFanOutEvaluation(ctx context.Context, intent fanoutobl
 	itemType := plan.ItemType.Clone()
 	options.ItemAlias = plan.ItemAlias
 	options.ItemType = &itemType
-	prepared := &FanOutEvaluation{executor: e, intent: intent, frame: *frame, emit: emitSpec, fields: make(map[fanOutFieldKey]preparedFanOutField)}
 	resolution := semanticview.ResolveEventSchema(e.deps.Source, frame.req.ExecutionFlowID.String(), strings.TrimSpace(eventType))
+	prepared := &FanOutEvaluation{executor: e, intent: intent, frame: *frame, emit: emitSpec, fields: make(map[fanOutFieldKey]preparedFanOutField), schema: resolution}
+	if !carry.Empty() {
+		local, err := events.NewDeliveryEvent(trigger, events.DeliveryRoute{PayloadProjection: carry})
+		if err != nil {
+			return nil, err
+		}
+		prepared.carried, err = decodeFanOutPayload(local.Event().Payload())
+		if err != nil {
+			return nil, err
+		}
+	}
 	for target, expression := range emitSpec.Fields {
 		target = strings.TrimSpace(target)
 		if target == "" {
@@ -183,7 +199,7 @@ func (p *FanOutEvaluation) EvaluateOrdinal(ctx context.Context, item any, ordina
 	base := p.executor.currentContext(&frame)
 	// Ref/literal results may alias raw inputs during output-path assembly.
 	// Share a projection only when every evaluated field has CEL result isolation.
-	shareProjection := true
+	shareProjection := p.carried == nil
 	for target, expression := range p.emit.Fields {
 		if strings.TrimSpace(target) != "" && !expression.IsZero() && expression.Kind != runtimecontracts.ExpressionKindCEL {
 			shareProjection = false
@@ -192,7 +208,16 @@ func (p *FanOutEvaluation) EvaluateOrdinal(ctx context.Context, item any, ordina
 	}
 	var evaluation *workflowexpr.ValueEvaluation
 	evaluationAttempted := false
-	transformed, err := evaluateEmitFields(p.emit, func(target string, expression runtimecontracts.ExpressionValue) (any, bool, error) {
+	transformed, err := evaluateEmitFields(p.emit, func(target string, expression runtimecontracts.ExpressionValue) (value any, present bool, err error) {
+		base := base
+		if _, direct := workflowexpr.DirectPayloadSelection(expression); direct && p.carried != nil {
+			base = WithPayload(base, p.carried)
+		}
+		defer func() {
+			if err == nil && present {
+				value = p.executor.projectEmitField(&frame, p.schema, target, expression, value)
+			}
+		}()
 		field := p.fields[fanOutFieldKey{target, expression.CEL, expression.Kind}]
 		if expression.Kind != runtimecontracts.ExpressionKindCEL || expression.IsZero() {
 			return evalExpressionValue(base, state, expression, field.options)

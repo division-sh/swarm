@@ -33,6 +33,10 @@ var lifecycleRestartVerifyDSNTargets sync.Map // *testing.T -> *string, verifica
 // Restarts the real serve owner against the same selected database, not seeded
 // lifecycle rows or a replacement receiver/transition implementation.
 func lifecycleRestartHarness(t *testing.T, backend, root string, readinessBudget ...time.Duration) (*cliapp.ServeOptions, func() (*serveRuntimeTestProcess, servedControlProofRuntime)) {
+	return lifecycleRestartHarnessWithRunner(t, backend, root, runFrom, readinessBudget...)
+}
+
+func lifecycleRestartHarnessWithRunner(t *testing.T, backend, root string, run func(context.Context, string, cliapp.ServeOptions) int, readinessBudget ...time.Duration) (*cliapp.ServeOptions, func() (*serveRuntimeTestProcess, servedControlProofRuntime)) {
 	t.Helper()
 	var deliveryReader servedRunDeliveryReader
 	captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { deliveryReader = p.deps.DeliveryStore.SummarizeRun })
@@ -82,7 +86,7 @@ func lifecycleRestartHarness(t *testing.T, backend, root string, readinessBudget
 				opts.TestRuntimeReadyHook(rt)
 			}
 		}
-		process := startServeRuntimeTestProcess(t, startOptions)
+		process := startRuntimeTestProcessWithRunner(t, repoRootForTest(), startOptions, run)
 		if len(readinessBudget) == 0 {
 			process.waitForReadyLine()
 		} else {

@@ -14998,6 +14998,15 @@ flow_model:
       unchanged. A computed value is not narrowed and is checked when written.
       A receiver without its own description still checks exact equality
       between the accumulate item type and its inherited payload description.
+    connected_closed_values: >-
+      An extra field not described by the receiver is omitted from a direct
+      copy only where a closed destination rejects it: an authored emission
+      (including a deferred fan-out emission), a payload fan-out collection,
+      a compute module input, or a keyed constructor input.
+      An undeclared delivery-owned key follows the same rule without changing
+      the resolved instance key. Missing fields, wrong types, computed values,
+      open destinations, agent input, HTTP tool input, and the stored message
+      retain their usual semantics.
     connected_owner_cardinality: >-
       Equal compiled producer acceptance descriptions count as one schema
       owner for the shared receiver view. Distinct descriptions are refused
