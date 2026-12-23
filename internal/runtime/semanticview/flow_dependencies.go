@@ -2,7 +2,16 @@ package semanticview
 
 import (
 	"strings"
+
+	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 )
+
+// CredentialToolUse is an effective tool resolved at its actual call scope.
+type CredentialToolUse struct {
+	FlowPath string
+	ToolID   string
+	Entry    runtimecontracts.ToolSchemaEntry
+}
 
 // CredentialStoreKeyForFlow preserves the authored logical credential key.
 // Package-local remapping was retired with package.yaml.

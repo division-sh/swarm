@@ -92,8 +92,11 @@ func TestCredentialChecksUseTypedSelectionAndExactResponseAuthority(t *testing.T
 
 func TestCredentialChecksRetainAgentFreeToolRequirement(t *testing.T) {
 	source, plan := mockConnectorCredentialFixture(t, "static", false, false)
-	bundle := &runtimecontracts.WorkflowContractBundle{Tools: source.ToolEntries()}
-	agentFree := semanticview.Wrap(bundle)
+	bundle := &runtimecontracts.WorkflowContractBundle{
+		Tools: source.ToolEntries(),
+		Nodes: map[string]runtimecontracts.SystemNodeContract{"provider-sender": scopedReachabilityActivityNode()},
+	}
+	agentFree := semanticviewtest.WrapRootAgents(bundle)
 	reachability := mockConnectorEffectReachability(t, agentFree, plan)
 	findings := newCheckerContext(context.Background(), agentFree, Options{
 		Credentials:        bootverifyCredentialStore{values: map[string]string{}},
@@ -222,6 +225,16 @@ func TestMockOnlyPostureRequiresMockAgentsAndExactActivityResponses(t *testing.T
 
 func TestCredentialChecksCensusScopedAgentsHiddenByAmbiguousAlias(t *testing.T) {
 	source, plan := scopedAliasMockConnectorFixture(t, true)
+	bundle, ok := semanticview.Bundle(source)
+	if !ok {
+		t.Fatal("missing fixture bundle")
+	}
+	for _, path := range []string{"project-live", "flow-live"} {
+		flow := bundle.FlowTree.ByID[path]
+		agent := flow.Agents["shared-worker"]
+		agent.Tools = []string{"provider.send"}
+		flow.Agents["shared-worker"] = agent
+	}
 
 	reachability := mockConnectorEffectReachability(t, source, plan)
 	liveAgents := strings.Join(reachability.LiveAgentIDs(), "\n")
@@ -323,6 +336,42 @@ func TestManagedCredentialChecksRetainMixedSourceRequirement(t *testing.T) {
 	}
 }
 
+func TestCredentialDemandUsesOnlyTheResolvedScopedToolContract(t *testing.T) {
+	source, _ := scopedAliasMockConnectorFixture(t, true)
+	bundle, ok := semanticview.Bundle(source)
+	if !ok {
+		t.Fatal("missing fixture bundle")
+	}
+	base := source.ToolEntries()["provider.send"]
+	for flow, scope := range map[string]string{"project-live": "used", "flow-live": "unused"} {
+		entry, err := base.WithManagedCredential(runtimecontracts.ManagedCredentialRef{
+			Key: "shared_managed_key", Scopes: []string{scope},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bundle.FlowTree.ByID[flow].Tools = map[string]runtimecontracts.ToolSchemaEntry{"provider.send": entry}
+	}
+	usedFlow := bundle.FlowTree.ByID["project-live"]
+	usedFlow.Nodes["shared-sender"] = scopedReachabilityActivityNode()
+	source = semanticview.Wrap(bundle)
+	opts := Options{
+		EffectReachability: mockConnectorEffectReachability(t, source, nil),
+		ManagedCredentials: runtimemanagedcredentials.NewMemoryStore(),
+	}
+	static, err := InspectStaticCredentialRequirements(t.Context(), source, opts)
+	if err != nil || len(static) != 0 {
+		t.Fatalf("unused inherited static tool required a credential: %+v, %v", static, err)
+	}
+	managed, err := MissingManagedCredentialRequirements(t.Context(), source, opts)
+	if err != nil || len(managed) != 1 || managed[0].Key != "shared_managed_key" || len(managed[0].RequiredBy) != 1 {
+		t.Fatalf("managed demand did not identify one used contract: %+v, %v", managed, err)
+	}
+	if req := managed[0].RequiredBy[0]; req.Name != "provider.send" || strings.Join(req.Scopes, ",") != "used" {
+		t.Fatalf("unused sibling contract contributed to boot requirements: %+v", req)
+	}
+}
+
 func mockConnectorCredentialFixture(t *testing.T, credentialKind string, includeSibling, includeUnmocked bool) (semanticview.Source, *providerconnectors.MockResponsePlan) {
 	t.Helper()
 	connector := runtimecontracts.MustToolSchemaEntry(runtimecontracts.WithToolCategory("provider_connector"), runtimecontracts.WithToolHandler(runtimecontracts.MustToolHandlerKind("http")), runtimecontracts.WithToolSchemas(runtimecontracts.MustToolInputSchema(runtimecontracts.ToolSchemaKind("object")),
@@ -360,6 +409,7 @@ func mockConnectorCredentialFixture(t *testing.T, credentialKind string, include
 			"mock-agent": {
 				ID:             "mock-agent",
 				Model:          llmselection.ModelAliasRegular,
+				Tools:          []string{"provider.send"},
 				ResolvedIntent: bootverifyTestResolvedIntent("mock-agent"),
 				Mock: mockperformance.Performance{
 					Kind:   "python",
@@ -375,6 +425,7 @@ func mockConnectorCredentialFixture(t *testing.T, credentialKind string, include
 		bundle.Agents["live-agent"] = runtimecontracts.AgentRegistryEntry{
 			ID:             "live-agent",
 			Model:          llmselection.ModelAliasRegular,
+			Tools:          []string{"provider.send"},
 			ResolvedIntent: bootverifyTestResolvedIntent("live-agent"),
 		}
 	}
@@ -451,6 +502,7 @@ root-node:
 	bundle := loadFixtureBundleAt(t, repoRoot, root, runtimecontracts.DefaultPlatformSpecFile(repoRoot))
 	connectorSource, _ := mockConnectorCredentialFixture(t, "static", false, false)
 	bundle.Tools = connectorSource.ToolEntries()
+	bundle.FlowTree.Root.Tools = bundle.Tools
 	source := semanticview.Wrap(bundle)
 	plan, err := providerconnectors.CompileMockResponsePlan(source)
 	if err != nil {

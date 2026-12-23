@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/division-sh/swarm/internal/cliapp"
+	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
+	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/tests/support/testutil"
 )
 
@@ -336,6 +338,119 @@ func TestDormantIngressDoesNotWaiveLiveModelReadiness(t *testing.T) {
 
 func TestDormantIngressDoesNotWaiveIndependentOutboundCredential(t *testing.T) {
 	testDormantIngressDoesNotWaiveIndependentOutboundCredential(t)
+}
+
+func TestServeRequiresImportedProviderCredentialsOnlyForUsedTools(t *testing.T) {
+	for _, used := range []bool{false, true} {
+		name := "unused"
+		if used {
+			name = "used"
+		}
+		t.Run(name, func(t *testing.T) {
+			isolateCLIAPIConfigEnv(t)
+			unsetStoreSelectorEnv(t)
+			t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
+			t.Setenv("SWARM_MANAGED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "managed.json"))
+			root := filepath.Join(t.TempDir(), "project")
+			copyReleaseFixtureTree(t, filepath.Join(repoRootForTest(), "examples/routing/root-ingress"), root)
+			var out, errOut bytes.Buffer
+			if code := executeCLIFrom(t.Context(), root, []string{"import", "notion"}, &out, &errOut, nil); code != 0 {
+				t.Fatalf("swarm import notion exit=%d\n%s\n%s", code, out.String(), errOut.String())
+			}
+			out.Reset()
+			errOut.Reset()
+			if code := executeCLIFrom(t.Context(), root, []string{"describe", "pack", "notion"}, &out, &errOut, nil); code != 0 || !strings.Contains(out.String(), "notion.notion_oauth") {
+				t.Fatalf("describe pack lost the imported credential requirement: exit=%d\n%s\n%s", code, out.String(), errOut.String())
+			}
+			if used {
+				path := filepath.Join(root, "nodes.yaml")
+				nodes, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeStandingCandidateFile(t, path, string(nodes)+`notifier:
+  platform.boot:
+    activity:
+      id: append_item
+      tool: notion.append_block_children
+      input:
+        block_id: "fixture"
+        children: []
+`)
+			}
+			args := []string{"serve", "--dev", "--no-feed", "--workspace-backend", "host",
+				"--swarm-dir", filepath.Join(t.TempDir(), "state"), "--api-listen-addr", "127.0.0.1:0", "--mcp-listen-addr", "127.0.0.1:0"}
+			process := startRuntimeTestProcessWithRunner(t, root, cliapp.ServeOptions{}, func(ctx context.Context, root string, opts cliapp.ServeOptions) int {
+				return executeCLIFrom(ctx, root, args, opts.Output, opts.ErrorOutput, Run)
+			})
+			if !used {
+				process.waitForReadyLine()
+				if code := process.stop(); code != 0 {
+					t.Fatalf("unused connector serve stop=%d\n%s", code, process.outputString())
+				}
+				return
+			}
+			code, exited := process.waitForExit(15 * time.Second)
+			output := process.outputString()
+			if !exited || code == 0 || serveOutputIsReady(output) ||
+				!strings.Contains(output, "managed_credential_state @ notion.notion_oauth") ||
+				!strings.Contains(output, "tool notion.append_block_children") {
+				t.Fatalf("used connector should refuse with its exact credential before ready: exit=%d exited=%t\n%s", code, exited, output)
+			}
+		})
+	}
+}
+
+func TestDormantIngressClaimedTelegramRequiresTokenOnRestartBothStores(t *testing.T) {
+	for _, backend := range servedparity.RequiredBackends {
+		t.Run(string(backend), func(t *testing.T) {
+			h := newChannelOnboardingE2EHarness(t, backend, true)
+			h.registration = registerChannelFixtureAccount(t, h.opts.ConfigPath, "claimed-token", "420079", h.provider)
+			tokenKey := ""
+			for _, credential := range h.registration.CredentialAdmissions {
+				if credential.Role == "telegram.telegram_bot_token" {
+					if tokenKey != "" {
+						t.Fatal("competing admitted tokens")
+					}
+					tokenKey = credential.StoreKey
+				}
+			}
+			if tokenKey == "" {
+				t.Fatal("registered account has no admitted token")
+			}
+			h.start(t)
+			waitForInboundAdmissionServeOutput(t, h.process, "credential "+tokenKey+" ")
+			h.stop(t)
+			store, err := runtimecredentials.NewFileStore(h.credentialPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Delete(t.Context(), tokenKey); err != nil {
+				t.Fatal(err)
+			}
+			if _, present, err := store.Get(t.Context(), tokenKey); err != nil || present {
+				t.Fatalf("claimed credential not removed: present=%t err=%v", present, err)
+			}
+			registrations, deliveries := h.provider.Counts()
+			process := startServeRuntimeTestProcess(t, h.opts)
+			code, exited := process.waitForExit(15 * time.Second)
+			output := process.outputString()
+			if !exited || code == 0 ||
+				!strings.Contains(output, "channel publication credential admission is no longer current") {
+				t.Fatalf("claimed channel should refuse before ready for missing %s: exit=%d exited=%t\n%s", tokenKey, code, exited, output)
+			}
+			for _, line := range strings.Split(output, "\n") {
+				fields := strings.Fields(line)
+				if len(fields) >= 3 && fields[0] == "[22/22]" && fields[1] == "ready" && fields[2] == "ok" {
+					t.Fatalf("claimed channel reached readiness without its token\n%s", output)
+				}
+			}
+			if gotRegistrations, gotDeliveries := h.provider.Counts(); gotRegistrations != registrations || gotDeliveries != deliveries {
+				t.Fatalf("missing token reached provider registration or delivery: counts=%d/%d before=%d/%d",
+					gotRegistrations, gotDeliveries, registrations, deliveries)
+			}
+		})
+	}
 }
 
 func testDormantIngressDoesNotWaiveIndependentOutboundCredential(t *testing.T) {

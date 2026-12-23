@@ -17,6 +17,8 @@ import (
 // selection and exact mock responder admission. Its zero value fails closed.
 type SourceBootEffectReachability struct {
 	resolved                  bool
+	useLiveToolDemand         bool
+	liveCredentialTools       []semanticview.CredentialToolUse
 	liveAgentIDs              []string
 	liveWorkflowActivitySites map[string][]string
 	unreachableOutboundTools  map[string]struct{}
@@ -65,9 +67,12 @@ func ResolveSourceBootEffectReachability(source semanticview.Source, configuredD
 
 	agents := semanticview.AgentDeclarations(source)
 
+	activitySites, activityTools := sourceLiveWorkflowActivitySites(source)
 	fact := SourceBootEffectReachability{
 		resolved:                  true,
-		liveWorkflowActivitySites: sourceLiveWorkflowActivitySites(source),
+		useLiveToolDemand:         posture == executionposture.Live,
+		liveCredentialTools:       activityTools,
+		liveWorkflowActivitySites: activitySites,
 	}
 	localIDCounts := map[string]int{}
 	for _, agent := range agents {
@@ -85,6 +90,7 @@ func ResolveSourceBootEffectReachability(source semanticview.Source, configuredD
 		}
 		if selection.Mode != executionmode.Mock {
 			liveAgentLabels[agent.Label(localIDCounts[agent.LocalID] > 1)] = struct{}{}
+			fact.liveCredentialTools = append(fact.liveCredentialTools, agentCredentialTools(source, agent)...)
 		}
 	}
 	fact.liveAgentIDs = sortedSetKeysLocal(liveAgentLabels)
@@ -132,21 +138,44 @@ func (r SourceBootEffectReachability) LiveWorkflowActivitySites(toolID string) [
 	return append([]string(nil), r.liveWorkflowActivitySites[strings.TrimSpace(toolID)]...)
 }
 
-func sourceLiveWorkflowActivitySites(source semanticview.Source) map[string][]string {
+func sourceLiveWorkflowActivitySites(source semanticview.Source) (map[string][]string, []semanticview.CredentialToolUse) {
 	sitesByTool := map[string][]string{}
 	seen := map[string]map[string]struct{}{}
+	var tools []semanticview.CredentialToolUse
 	for _, record := range source.ExecutableNodeRecords() {
 		node, err := record.Identity()
 		if err != nil {
 			continue
 		}
 		scopeLabel := "flow " + node.FlowPath()
-		appendWorkflowActivitySites(sitesByTool, seen, scopeLabel, runtimecontracts.ActivitySitesForNode(node, source.ExecutableNodeEventHandlers(node)))
+		sites := runtimecontracts.ActivitySitesForNode(node, source.ExecutableNodeEventHandlers(node))
+		appendWorkflowActivitySites(sitesByTool, seen, scopeLabel, sites)
+		for _, site := range sites {
+			toolID := strings.TrimSpace(site.Spec.Tool)
+			if entry, ok := source.ActivityToolEntry(node, toolID); ok {
+				tools = append(tools, semanticview.CredentialToolUse{FlowPath: node.FlowPath(), ToolID: toolID, Entry: entry})
+			}
+		}
 	}
 	for toolID := range sitesByTool {
 		sort.Strings(sitesByTool[toolID])
 	}
-	return sitesByTool
+	return sitesByTool, tools
+}
+
+func agentCredentialTools(source semanticview.Source, agent semanticview.AgentDeclaration) []semanticview.CredentialToolUse {
+	projection, ok := semanticview.ScopedAgentContractProjection(source, agent)
+	if !ok {
+		return nil
+	}
+	var tools []semanticview.CredentialToolUse
+	for _, toolID := range agent.Entry.ConfiguredTools() {
+		toolID = strings.TrimSpace(toolID)
+		if entry, ok := projection.ToolEntry(toolID); ok && entry.AgentExposable() {
+			tools = append(tools, semanticview.CredentialToolUse{FlowPath: projection.OwnerFlowID, ToolID: toolID, Entry: entry})
+		}
+	}
+	return tools
 }
 
 func appendWorkflowActivitySites(sitesByTool map[string][]string, seen map[string]map[string]struct{}, scopeLabel string, sites []runtimecontracts.ActivitySite) {

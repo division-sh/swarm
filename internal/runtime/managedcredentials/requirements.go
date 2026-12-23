@@ -40,6 +40,18 @@ func BuildRequirementIndex(source semanticview.Source) map[string][]Requirement 
 	for _, scope := range source.FlowScopes() {
 		appendToolRequirements(index, source, strings.TrimSpace(scope.ID), scope.Tools)
 	}
+	return normalizedRequirementIndex(index)
+}
+
+func BuildUsedToolRequirementIndex(source semanticview.Source, uses []semanticview.CredentialToolUse) map[string][]Requirement {
+	index := map[string][]Requirement{}
+	for _, use := range uses {
+		appendToolRequirement(index, source, use.FlowPath, use.ToolID, use.Entry)
+	}
+	return normalizedRequirementIndex(index)
+}
+
+func normalizedRequirementIndex(index map[string][]Requirement) map[string][]Requirement {
 	for key, refs := range index {
 		index[key] = normalizeRequirements(refs)
 	}
@@ -48,32 +60,29 @@ func BuildRequirementIndex(source semanticview.Source) map[string][]Requirement 
 
 func appendToolRequirements(index map[string][]Requirement, source semanticview.Source, flowID string, entries map[string]runtimecontracts.ToolSchemaEntry) {
 	for name, entry := range entries {
-		name = strings.TrimSpace(name)
-		managed, ok := entry.ManagedCredentialExecution()
-		if name == "" || !ok {
-			continue
-		}
-		key := managed.Key()
-		if key == "" {
-			continue
-		}
-		storeKey, mapped := semanticview.CredentialStoreKeyForFlow(source, flowID, key)
-		if mapped && storeKey == "" {
-			continue
-		}
-		if storeKey == "" {
-			continue
-		}
-		index[storeKey] = append(index[storeKey], Requirement{
-			Kind:                "tool",
-			Name:                name,
-			GrantType:           managed.GrantType(),
-			Scopes:              managed.Scopes(),
-			GrantModel:          managed.GrantModel(),
-			TokenRequest:        managed.TokenRequest(),
-			InstallationIDInput: managed.InstallationIDInput(),
-		})
+		appendToolRequirement(index, source, flowID, name, entry)
 	}
+}
+
+func appendToolRequirement(index map[string][]Requirement, source semanticview.Source, flowID, name string, entry runtimecontracts.ToolSchemaEntry) {
+	name = strings.TrimSpace(name)
+	managed, ok := entry.ManagedCredentialExecution()
+	if name == "" || !ok || managed.Key() == "" {
+		return
+	}
+	storeKey, _ := semanticview.CredentialStoreKeyForFlow(source, flowID, managed.Key())
+	if storeKey == "" {
+		return
+	}
+	index[storeKey] = append(index[storeKey], Requirement{
+		Kind:                "tool",
+		Name:                name,
+		GrantType:           managed.GrantType(),
+		Scopes:              managed.Scopes(),
+		GrantModel:          managed.GrantModel(),
+		TokenRequest:        managed.TokenRequest(),
+		InstallationIDInput: managed.InstallationIDInput(),
+	})
 }
 
 func ListRequirementDescriptors(ctx context.Context, store Store, source semanticview.Source) ([]RequirementDescriptor, error) {
@@ -104,17 +113,21 @@ func ListRequirementDescriptors(ctx context.Context, store Store, source semanti
 	sort.Strings(keys)
 	out := make([]RequirementDescriptor, 0, len(keys))
 	for _, key := range keys {
-		desc, present, err := describe(ctx, store, key)
+		desc, err := DescribeRequirement(ctx, store, key, index[key])
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, RequirementDescriptor{
-			Descriptor: desc,
-			Present:    present,
-			RequiredBy: append([]Requirement{}, index[key]...),
-		})
+		out = append(out, desc)
 	}
 	return out, nil
+}
+
+func DescribeRequirement(ctx context.Context, store Store, key string, requiredBy []Requirement) (RequirementDescriptor, error) {
+	desc, present, err := describe(ctx, store, key)
+	if err != nil {
+		return RequirementDescriptor{}, err
+	}
+	return RequirementDescriptor{Descriptor: desc, Present: present, RequiredBy: append([]Requirement{}, requiredBy...)}, nil
 }
 
 func EvaluateRequirement(desc RequirementDescriptor, req Requirement) RequirementEvaluation {
