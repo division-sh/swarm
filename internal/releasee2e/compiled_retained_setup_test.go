@@ -136,6 +136,34 @@ dead-worker:
 	return source
 }
 
+const joinedForkSigningSecret = "synthetic-joined-fork-signing"
+
+func writeJoinedStandingFork(t *testing.T, source string) {
+	t.Helper()
+	root := filepath.Join(source, "standing-fork")
+	writeReleaseFile(t, filepath.Join(root, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [inbound.simple.raw]\n")
+	writeReleaseFile(t, filepath.Join(root, "events.yaml"), "fork.answered:\n  key: text\n")
+	writeReleaseFile(t, filepath.Join(root, "nodes.yaml"), "answer-reader:\n  fork.answered: {}\n")
+	writeReleaseFile(t, filepath.Join(root, "simple/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [execute code]}\n")
+	writeReleaseFile(t, filepath.Join(root, "simple/trigger.yaml"), `transport: webhook
+payload_object_required: true
+secret: {required: true}
+signature: {type: hmac_sha256, header: X-Signature, prefix: 'sha256=', signed_payload: raw_body}
+delivery_id: {json_path: $.delivery_id, required: true}
+event_type: {literal: update, required: true}
+event_name: {literal: raw}
+`)
+	writeReleaseFile(t, filepath.Join(root, "agents.yaml"), `fork-worker:
+  role: standing_fork_probe
+  intent: prompts/fork-worker.md
+  model: standing-fork
+  emit_events: [fork.answered]
+  subscriptions: [inbound.simple.raw]
+`)
+	writeReleaseFile(t, filepath.Join(root, "prompts/fork-worker.md"), "Answer the waiting fixture message by calling emit_fork_answered once.\n")
+}
+
 const joinedMemoryPrompt = "Remember the synthetic marker supplied in the first event. Recall it on later turns. Call emit_memory_replied once per input.\n"
 
 // Ordinary TLS trust and CONNECT proxy configuration reach the existing double

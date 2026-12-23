@@ -3,9 +3,13 @@ package releasee2e
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,6 +31,9 @@ import (
 
 // The partial-feed cut is deliberately observable, not scheduler-controlled.
 // A missed cut fails this arm; it never retries the scenario or changes timing.
+// Restart during a running fan_out is not covered end to end: no public command
+// can hold a partly issued fan_out. TestFanOutProcessSIGKILLRecoveryBothStores
+// covers that restart in the native store harness.
 func TestCompiledProcessFullLifecycleRetainedStateBothStores(t *testing.T) {
 	if profile, full := goldenContinuousProofProfile(t); !full {
 		t.Skipf("joined retained-state comparison requires full profile, got %q", profile)
@@ -88,6 +95,7 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	held := make(chan []byte, 1)
+	forkHeld := make(chan struct{}, 1)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -114,6 +122,15 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 			return llmapi.Reply{StatusCode: 429, ErrorBody: `{"error":{"message":"synthetic rate limit before generation"}}`}, nil
 		case "dead":
 			return llmapi.Reply{StatusCode: 403, ErrorBody: `{"error":{"message":"synthetic model access refused"}}`}, nil
+		case "standing-fork":
+			reply := llmapi.Reply{ID: fmt.Sprint(request.Number), Model: body.Model, Text: "Fork message handled.", InputTokens: 4, OutputTokens: 4, TotalTokens: 8}
+			if ordinal == 1 {
+				forkHeld <- struct{}{}
+				<-release
+			} else {
+				reply.Tools = []llmapi.ToolCall{{ID: "waiting-fork-reply", Name: "emit_fork_answered", Arguments: []byte(`{"key":"waiting"}`)}}
+			}
+			return reply, nil
 		case "memory":
 			if ordinal == 2 {
 				held <- priorBody
@@ -134,14 +151,15 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	telegram := &telegramapi.Double{}
 	proxyEnv := joinedTelegramTransport(t, root, telegram)
 	source := writeJoinedRetainedSource(t, root)
+	writeJoinedStandingFork(t, source)
 	config := filepath.Join(root, ".swarm", "swarm.yaml")
 	writeReleaseFile(t, config, strings.Replace(goldenRuntimeConfig(store), "  backend: claude_cli\n",
-		fmt.Sprintf("  backend: openai_compatible\n  openai_compatible: {base_url: %q}\n  models:\n    memory: {openai_compatible: memory}\n    retry: {openai_compatible: retry}\n    dead: {openai_compatible: dead}\n    regular: {openai_compatible: unused-investigator}\n", model.URL+"/v1"), 1)+
+		fmt.Sprintf("  backend: openai_compatible\n  openai_compatible: {base_url: %q}\n  models:\n    memory: {openai_compatible: memory}\n    retry: {openai_compatible: retry}\n    dead: {openai_compatible: dead}\n    regular: {openai_compatible: unused-investigator}\n    standing-fork: {openai_compatible: standing-fork}\n", model.URL+"/v1"), 1)+
 		"connection:\n  api_token_file: api-token\nchannels:\n  hitl: {provider: telegram, account: '420079'}\n")
 	writeReleaseFile(t, filepath.Join(root, "api-token"), goldenAPIToken+"\n")
 	env := append(goldenProcessEnv(t, root, store.passwordEnv, 0), proxyEnv...)
 	env = append(env, "SWARM_CREDENTIALS_FILE="+filepath.Join(root, "credentials.json"))
-	for name, value := range map[string]string{"OPENAI_COMPATIBLE_API_KEY": "joined-model-key", "telegram.telegram_bot_token": "joined-bot-token", "telegram.webhook_signing_secret": "joined-signing-secret"} {
+	for name, value := range map[string]string{"OPENAI_COMPATIBLE_API_KEY": "joined-model-key", "telegram.telegram_bot_token": "joined-bot-token", "telegram.webhook_signing_secret": "joined-signing-secret", "simple.webhook_signing_secret": joinedForkSigningSecret} {
 		set := runReleaseCommand(t, goldenStartupTimeout, root, env, value+"\n", binary, "--config", config, "secrets", "set", name, "--stdin")
 		if set.err != nil {
 			t.Fatalf("synthetic credential setup: %v\n%s", set.err, set.output)
@@ -150,7 +168,7 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	s := &joinedRetainedScenario{t: t, ctx: ctx, binary: binary, telegram: telegram, model: model, unblock: unblock, entered: held, events: map[string]string{}}
 	s.spec = releaseProcessSpec{BinaryPath: binary, WorkingDir: root, ConfigPath: config, Source: source, Store: store.name,
 		TokenFile: "api-token", Token: goldenAPIToken, Env: env, DefaultExecutionSelection: true, ShutdownGrace: goldenShutdownGrace,
-		RedactValues: []string{"joined-model-key", "joined-bot-token", "joined-signing-secret"}}
+		RedactValues: []string{"joined-model-key", "joined-bot-token", "joined-signing-secret", joinedForkSigningSecret}}
 	verified := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, "verify", source, "--config", config, "--portable", "--json")
 	assertFullLifecycleVerifySuccess(t, verified)
 	s.start()
@@ -166,6 +184,10 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	}
 	s.start()
 	s.runID = waitForFullLifecycleStandingRun(t, s.process.rpc, "", "").RunID
+	var forkRun, waitingEvent, waitingDelivery string
+	if arm == "graceful" {
+		forkRun = s.forkStandingIngress()
+	}
 	owner := base64.RawURLEncoding.EncodeToString([]byte("control")) + "." + base64.RawURLEncoding.EncodeToString([]byte("owner"))
 	s.seedID = s.publish("control.seed", "memory", "seed")
 	s.waitReceiver(s.seedID, owner, "node", "delivered")
@@ -238,6 +260,15 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	case "uninterrupted":
 		unblock()
 	case "graceful":
+		blocker := s.publishForkMessage(forkRun, "blocker")
+		select {
+		case <-forkHeld:
+		case <-ctx.Done():
+			t.Fatal("fork worker never entered its blocking turn")
+		}
+		s.forkDelivery(forkRun, blocker, "in_progress")
+		waitingEvent = s.publishForkMessage(forkRun, "waiting")
+		waitingDelivery = s.forkDelivery(forkRun, waitingEvent, "pending").DeliveryID
 		stopped := make(chan error, 1)
 		go func() { stopped <- s.process.signalAndWait(syscall.SIGTERM, goldenShutdownGrace+5*time.Second) }()
 		if err := pollReleaseCondition(ctx, 10*time.Millisecond, func() (bool, error) {
@@ -258,6 +289,12 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		if err := <-stopped; err != nil {
 			t.Fatalf("accepted provider work failed graceful drain: %v\n%s", err, s.process.output.String())
 		}
+		mu.Lock()
+		forkCalls := counts["standing-fork"]
+		mu.Unlock()
+		if forkCalls != 1 {
+			t.Fatalf("the waiting message ran on the old serve: fork provider requests=%d", forkCalls)
+		}
 		s.start()
 	case "kill":
 		if err := s.process.killAndWait(5 * time.Second); err != nil {
@@ -266,15 +303,35 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		unblock()
 		s.start()
 	}
-	after, err := readNumericFeed(ctx, s.process.rpc, s.runID)
-	if err != nil || after.Key != feed.Key || after.Cursor != feed.Cursor || after.Owed != feed.Owed || after.BundleHash != feed.BundleHash || after.Status != feed.Status {
-		t.Fatalf("interruption changed parked feed: before=%+v after=%+v err=%v", feed, after, err)
+	assertParked := func() {
+		after, err := readNumericFeed(ctx, s.process.rpc, s.runID)
+		if err != nil || after.Key != feed.Key || after.Cursor != feed.Cursor || after.Owed != feed.Owed || after.BundleHash != feed.BundleHash || after.Status != feed.Status {
+			t.Fatalf("interruption changed parked feed: before=%+v after=%+v err=%v", feed, after, err)
+		}
+		if got := s.stableCheckpoint(retry, dead); !reflect.DeepEqual(before, got) {
+			t.Fatalf("retained identities/state changed while paused:\nbefore=%s\nafter=%s", before, got)
+		}
+		if stage, got := s.readRetainedJoin(joinEntity); stage != joinStage || !reflect.DeepEqual(joinBefore, got) {
+			t.Fatalf("half-full join changed while paused: before=%s after=%s stage=%s", joinedJSON(joinBefore), joinedJSON(got), stage)
+		}
 	}
-	if got := s.stableCheckpoint(retry, dead); !reflect.DeepEqual(before, got) {
-		t.Fatalf("retained identities/state changed while paused:\nbefore=%s\nafter=%s", before, got)
-	}
-	if stage, got := s.readRetainedJoin(joinEntity); stage != joinStage || !reflect.DeepEqual(joinBefore, got) {
-		t.Fatalf("half-full join changed while paused: before=%s after=%s stage=%s", joinedJSON(joinBefore), joinedJSON(got), stage)
+	assertParked()
+	if forkRun != "" {
+		s.requireStandingForkStatus(forkRun, "live")
+		s.waitDelivery(waitingEvent, "fork-worker", "delivered")
+		answerID := s.requireForkAnswer(forkRun, waitingEvent, waitingDelivery)
+		pauseFullLifecycleRun(t, s.process.rpc, forkRun)
+		if err := s.process.stopAndWait(goldenShutdownGrace); err != nil {
+			t.Fatalf("stop with paused fork: %v\n%s", err, s.process.output.String())
+		}
+		s.start()
+		s.requireStandingForkStatus(forkRun, "paused")
+		assertParked()
+		continueFullLifecycleRun(t, s.process.rpc, forkRun)
+		s.requireStandingForkStatus(forkRun, "live")
+		if got := s.requireForkAnswer(forkRun, waitingEvent, waitingDelivery); got != answerID {
+			t.Fatalf("paused restart or Continue replaced the fork answer: before=%s after=%s", answerID, got)
+		}
 	}
 	continueFullLifecycleRun(t, s.process.rpc, s.runID)
 	s.waitReceiver(s.publish("control.arrived", "b", "join-second-member"), owner, "node", "delivered")
@@ -371,11 +428,102 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	if counts["memory"] != want {
 		t.Errorf("provider requests=%d, want %d including only exact interrupted reissue", counts["memory"], want)
 	}
+	if forkRun != "" && counts["standing-fork"] != 2 {
+		t.Errorf("fork provider requests=%d, want only the blocker and the waiting message", counts["standing-fork"])
+	}
 	mu.Unlock()
 	if err := s.process.stopAndWait(goldenShutdownGrace); err != nil {
 		t.Fatalf("final process join: %v\n%s", err, s.process.output.String())
 	}
 	return result
+}
+
+func (s *joinedRetainedScenario) forkStandingIngress() string {
+	s.t.Helper()
+	bundle := goldenServedBundleHash(s.t, s.process.rpc, "live")
+	source := waitForFullLifecycleStandingRun(s.t, s.process.rpc, bundle, "", "standing-fork")
+	var result struct {
+		RunID  string `json:"fork_run_id"`
+		Source string `json:"source_run_id"`
+	}
+	if err := s.process.rpc.call(s.ctx, "run.fork", map[string]any{
+		"source_run_id": source.RunID, "bundle_hash": bundle, "idempotency_key": "joined-standing-fork",
+	}, &result); err != nil || result.RunID == "" || result.RunID == source.RunID || result.Source != source.RunID {
+		s.t.Fatalf("fork standing ingress: %+v err=%v\n%s", result, err, s.process.output.String())
+	}
+	s.requireStandingForkStatus(result.RunID, "live")
+	return result.RunID
+}
+
+func (s *joinedRetainedScenario) requireStandingForkStatus(runID, status string) {
+	s.t.Helper()
+	run := waitForFullLifecycleRunStatus(s.t, s.process.rpc, runID, status)
+	if run.RunID != runID || run.FlowPath != "standing-fork" {
+		s.t.Fatalf("run %s lost its exact standing flow: %+v", runID, run)
+	}
+}
+
+func (s *joinedRetainedScenario) publishForkMessage(runID, key string) string {
+	s.t.Helper()
+	body := fmt.Sprintf(`{"delivery_id":%q,"note":%q}`, key, key)
+	route := "/webhooks/" + filepath.Base(s.spec.Source) + ".standing-fork/simple"
+	req, err := http.NewRequestWithContext(s.ctx, http.MethodPost, s.process.apiBase+route, strings.NewReader(body))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte(joinedForkSigningSecret))
+	_, _ = mac.Write([]byte(body))
+	req.Header.Set("X-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusAccepted {
+		raw, readErr := io.ReadAll(io.LimitReader(response.Body, 512))
+		s.t.Fatalf("fork message %s: status=%d body=%q read=%v", key, response.StatusCode, raw, readErr)
+	}
+	var result struct {
+		RunID    string   `json:"run_id"`
+		FlowPath string   `json:"flow_path"`
+		IDs      []string `json:"event_ids"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil || result.RunID != runID || result.FlowPath != "standing-fork" || len(result.IDs) != 1 || result.IDs[0] == "" {
+		s.t.Fatalf("fork message %s: status=%d receipt=%+v err=%v", key, response.StatusCode, result, err)
+	}
+	return result.IDs[0]
+}
+
+func (s *joinedRetainedScenario) forkDelivery(runID, eventID, status string) goldenEventDelivery {
+	s.t.Helper()
+	var event goldenEvent
+	if err := s.process.rpc.call(s.ctx, "event.get", map[string]any{"event_id": eventID}, &event); err != nil ||
+		event.RunID != runID || event.EventID != eventID || len(event.Deliveries) != 1 || len(event.DeadLetters) != 0 {
+		s.t.Fatalf("fork message %s ownership: %+v, %v", eventID, event, err)
+	}
+	delivery := event.Deliveries[0]
+	if delivery.DeliveryID == "" || delivery.SubscriberType != "agent" || delivery.SubscriberID != "fork-worker" ||
+		delivery.Status != status || delivery.RetryCount != 0 || delivery.Terminal != (status == "delivered") {
+		s.t.Fatalf("fork message %s want %s: %+v", eventID, status, delivery)
+	}
+	return delivery
+}
+
+func (s *joinedRetainedScenario) requireForkAnswer(runID, eventID, deliveryID string) string {
+	s.t.Helper()
+	if got := s.forkDelivery(runID, eventID, "delivered"); got.DeliveryID != deliveryID {
+		s.t.Fatalf("fork message delivery was replaced: before=%s after=%s", deliveryID, got.DeliveryID)
+	}
+	events, err := listGoldenEvents(s.ctx, s.process.rpc, runID)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	answer := goldenSingleNamedEvent(s.t, events, "standing-fork/fork.answered")
+	if answer.EventID == "" || answer.RunID != runID || answer.SourceEventID != eventID || answer.Payload["key"] != "waiting" {
+		s.t.Fatalf("fork reply lost its exact waiting input: %+v", answer)
+	}
+	return answer.EventID
 }
 
 func (s *joinedRetainedScenario) start() {
