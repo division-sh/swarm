@@ -2798,6 +2798,33 @@ func TestRun_ReportsEmitFromLoweringErrorsAsPayloadCompletenessFailures(t *testi
 	}
 }
 
+func TestRun_LocatesMissingRequiredEmitFromField(t *testing.T) {
+	root, repo := t.TempDir(), repoRootForBootverifyTest(t)
+	writeBootverifyFixtureFile(t, filepath.Join(root, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+	writeBootverifyFixtureFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [input.ready]\noutputs: [output.ready]\n")
+	writeBootverifyFixtureFile(t, filepath.Join(root, "state.yaml"), "supplied: text\n")
+	writeBootverifyFixtureFile(t, filepath.Join(root, "events.yaml"), "input.ready:\n  supplied: text\noutput.ready:\n  missing_required: text\n")
+	writeBootverifyFixtureFile(t, filepath.Join(root, "nodes.yaml"), `dispatcher:
+  input.ready:
+    emit:
+      event: output.ready
+      from: state
+`)
+	bundle := loadFixtureBundleAt(t, repo, root, runtimecontracts.DefaultPlatformSpecFile(repo))
+	report := Run(context.Background(), semanticview.Wrap(bundle), Options{})
+	const message = "emit.from state cannot fill required emitted payload field missing_required"
+	const location = `nodes.yaml:5:13 ($["dispatcher"]["input.ready"]["emit"]["from"])`
+	for _, finding := range report.Errors() {
+		if finding.CheckID == "semantic_drift_payload_completeness" && strings.Contains(finding.Message, message) {
+			if finding.Location != location {
+				t.Fatalf("finding location = %q, want %q", finding.Location, location)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing required emit.from finding: %+v", report.Errors())
+}
+
 func TestRun_DoesNotWarnWhenEmitFieldsCoverRequiredPayloadAcrossExpressionKinds(t *testing.T) {
 	t.Parallel()
 

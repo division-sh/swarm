@@ -195,6 +195,33 @@ func runSlackManagedCredentialConnectorSurface(t *testing.T, backend slackManage
 		t.Fatalf("%s Slack HTTP requests after ok:false = %d, want 4", backend.name, got)
 	}
 
+	record, found, err := managedStore.Get(backend.ctx, "slack.slack_oauth")
+	if err != nil || !found {
+		t.Fatalf("load managed credential for the terminal 401 case: found=%t err=%v", found, err)
+	}
+	record.AccessToken = "fresh-token"
+	if err := managedStore.Put(backend.ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	beforeCalls, beforeRefreshes := fake.providerHTTPRequestCount(), fake.refreshCount()
+	publishTelegramMessageToSlack(t, backend, bus, gateway, webhookPath, "123456793", "always unauthorized")
+	refusedSource := loadSlackManagedConnectorInboundEventID(t, backend, "123456793")
+	refusedAttempt := waitForSlackManagedConnectorTerminalActivityAttempt(t, backend, refusedSource)
+	if refusedAttempt.Status != runtimepipeline.ActivityAttemptStatusFailed || refusedAttempt.Failure == nil || refusedAttempt.Failure.Detail.Code != "provider_unauthorized" {
+		t.Fatalf("second 401 must fail the activity attempt: status=%q failure=%+v", refusedAttempt.Status, refusedAttempt.Failure)
+	}
+	requireSlackManagedConnectorResultEventEventually(t, backend, refusedAttempt.ResultEventID, refusedAttempt.ResultEventType)
+	waitForInboundBusQuiescence(t, bus)
+	if got := countSlackManagedConnectorActivityAttemptsForSource(t, backend, refusedSource); got != 1 {
+		t.Fatalf("second 401 journal rows = %d, want 1", got)
+	}
+	if requests, refreshes := fake.providerHTTPRequestCount()-beforeCalls, fake.refreshCount()-beforeRefreshes; requests != 2 || refreshes != 1 || len(fake.RefusedAuth) != 2 {
+		t.Fatalf("second 401 target requests=%d refreshes=%d recorded headers=%d, want 2/1/2", requests, refreshes, len(fake.RefusedAuth))
+	}
+	if first, second := <-fake.RefusedAuth, <-fake.RefusedAuth; first != "Bearer fresh-token" || second != "Bearer after-401-token" {
+		t.Fatal("second 401 did not use the refreshed credential on the second request")
+	}
+
 	assertSlackManagedConnectorMissingCredential(t, backend, fake.Server.URL)
 	_ = pc
 	for _, secret := range []string{"expired-token", "fresh-token", "after-401-token", "refresh-secret", "client-secret"} {
