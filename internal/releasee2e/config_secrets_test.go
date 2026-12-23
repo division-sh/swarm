@@ -2,14 +2,151 @@ package releasee2e
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/division-sh/swarm/internal/channelonboarding"
+	"github.com/division-sh/swarm/internal/operatorchannel"
+	"github.com/division-sh/swarm/internal/runtime/startupownership"
+	"github.com/division-sh/swarm/internal/store/storetest"
+	"github.com/google/uuid"
 )
 
 func TestSingleDeploymentConfigReleaseSecretsReadback(t *testing.T) {
 	binary := buildReleaseBinary(t, t.TempDir())
+	t.Run("agentless_project", func(t *testing.T) {
+		root := goldenReleaseRoot(t)
+		project := filepath.Join(root, "project")
+		env := append(goldenProcessEnv(t, root, "", 0), "SWARM_CREDENTIALS_FILE="+filepath.Join(root, "credentials.json"))
+		writeReleaseFile(t, filepath.Join(project, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+		writeReleaseFile(t, filepath.Join(project, "schema.yaml"), "stages: []\ninputs: [inbound.github.raw.issues]\n")
+		copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "packs/providers/github"), filepath.Join(project, "github"))
+		const key = "github.webhook_signing_secret"
+		check := func() releaseCommandResult {
+			return runReleaseCommand(t, goldenStartupTimeout, project, env, "", binary, "secrets", "check", "--json")
+		}
+		result := check()
+		if exit, ok := result.err.(*exec.ExitError); !ok || exit.ExitCode() != 3 {
+			t.Fatalf("missing project credential: %v\n%s", result.err, result.output)
+		}
+		var report struct {
+			OK      bool
+			Missing []struct {
+				Key, Source string
+				Present     bool
+			}
+		}
+		if err := json.Unmarshal([]byte(result.output), &report); err != nil || report.OK || len(report.Missing) != 1 ||
+			report.Missing[0].Key != key || report.Missing[0].Present {
+			t.Fatalf("project credential census: %v\n%s", err, result.output)
+		}
+		const value = "synthetic-project-signing-secret"
+		set := runReleaseCommand(t, goldenStartupTimeout, project, env, value+"\n", binary, "secrets", "set", key, "--stdin")
+		if set.err != nil {
+			t.Fatalf("store test credential: %v\n%s", set.err, set.output)
+		}
+		result = check()
+		if err := json.Unmarshal([]byte(result.output), &report); err != nil || result.err != nil ||
+			!report.OK || len(report.Missing) != 0 || strings.Contains(result.output, value) {
+			t.Fatalf("project credential check: command=%v json=%v\n%s", result.err, err, result.output)
+		}
+		writeReleaseFile(t, filepath.Join(project, "agents.yaml"), "reviewer:\n  model: regular\n  intent: {inline: 'Review the incoming message.'}\n  subscriptions: [inbound.github.raw.issues]\n")
+		assertDeploymentSecretReadback(t, check(), "check", "ANTHROPIC_API_KEY", "anthropic", false)
+		if _, err := os.Stat(filepath.Join(project, ".swarm", "stores")); !os.IsNotExist(err) {
+			t.Fatalf("check created a store: %v", err)
+		}
+	})
+	t.Run("registered_account_not_checked", func(t *testing.T) {
+		root := goldenReleaseRoot(t)
+		project := filepath.Join(root, "project")
+		env := append(goldenProcessEnv(t, root, "", 0), "SWARM_CREDENTIALS_FILE="+filepath.Join(root, "credentials.json"))
+		writeReleaseFile(t, filepath.Join(project, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+		writeReleaseFile(t, filepath.Join(project, "schema.yaml"), "stages: []\ninputs: [inbound.telegram.raw]\n")
+		copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "packs/providers/telegram"), filepath.Join(project, "telegram"))
+		selected := storetest.StartSQLiteRuntimeStore(t)
+		writeReleaseFile(t, filepath.Join(project, ".swarm", "swarm.yaml"), fmt.Sprintf("store:\n  backend: sqlite\n  sqlite:\n    path: %q\n", selected.Path()))
+		check := func() releaseCommandResult {
+			return runReleaseCommand(t, goldenStartupTimeout, project, env, "", binary, "secrets", "check", "--json")
+		}
+		const declaredKey = "telegram.webhook_signing_secret"
+		if got := check(); got.err == nil || !strings.Contains(got.output, declaredKey) {
+			t.Fatalf("unregistered target must check the declared key: %v\n%s", got.err, got.output)
+		}
+		lease, err := selected.AcquireProcessCapability(t.Context(), startupownership.AcquireRequest{
+			OwnerID: "credential-check-fixture", BootID: uuid.NewString(), RuntimeInstanceID: uuid.NewString(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := lease.Release(t.Context()); err != nil {
+				t.Error(err)
+			}
+		}()
+		ctx, err := startupownership.WithProcessMutationAuthority(t.Context(), lease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		principal, err := selected.EnsureOperatorPrincipal(ctx, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const registeredKey = "test.registration.signer"
+		id := uuid.NewString()
+		operations := selected.DeploymentChannelOperations()
+		operation, err := operations.ReserveChannelOnboarding(ctx, channelonboarding.StartRequest{
+			DeploymentRegistration: true, ExpectedAccount: "420079", OperationID: id, RequestKeyHash: id, RequestHash: id, PrincipalID: principal.ID,
+			Verb: channelonboarding.VerbConnect, Provider: "telegram", Posture: channelonboarding.ActivationWebhookRegistration, Ceremony: channelonboarding.CeremonyAccountLink,
+			Interface: operatorchannel.InterfaceIdentity{InterfaceRef: operatorchannel.InterfaceHITLChannelV2, ChannelPackID: "provider.telegram.hitl_channel",
+				ChannelPackVersion: "0.1.0", ChannelManifestHash: "sha256:manifest", SemanticGeneration: "sha256:plan"},
+			CredentialReservations: []channelonboarding.CredentialReservation{{Role: "signing", StoreKey: registeredKey}}, RequestedAt: now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const notice = "not checked: telegram account at .; its credentials belong to the connection, and swarm serve checks them at start\n"
+		textCheck := func() releaseCommandResult {
+			return runReleaseCommand(t, goldenStartupTimeout, project, env, "", binary, "secrets", "check")
+		}
+		if got := textCheck(); got.err != nil || got.output != notice+"all checked secrets are present\n" {
+			t.Fatalf("registered account notice: %v\n%s", got.err, got.output)
+		}
+		var report struct {
+			OK         bool
+			Missing    []json.RawMessage
+			NotChecked []struct{ Provider, Folder string } `json:"not_checked"`
+		}
+		got := check()
+		if err := json.Unmarshal([]byte(got.output), &report); err != nil || got.err != nil || !report.OK ||
+			len(report.Missing) != 0 || len(report.NotChecked) != 1 || report.NotChecked[0].Provider != "telegram" ||
+			report.NotChecked[0].Folder != "." || strings.Contains(got.output, declaredKey) || strings.Contains(got.output, registeredKey) {
+			t.Fatalf("registered account JSON: command=%v json=%v\n%s", got.err, err, got.output)
+		}
+		writeReleaseFile(t, filepath.Join(project, "agents.yaml"), "reviewer:\n  model: regular\n  intent: {inline: 'Review the incoming message.'}\n  subscriptions: [inbound.telegram.raw]\n")
+		got = textCheck()
+		if exit, ok := got.err.(*exec.ExitError); !ok || exit.ExitCode() != 3 ||
+			!strings.Contains(got.output, "ANTHROPIC_API_KEY") || !strings.HasSuffix(got.output, notice) ||
+			strings.Contains(got.output, declaredKey) || strings.Contains(got.output, registeredKey) {
+			t.Fatalf("unchecked account hid a checked missing secret: %v\n%s", got.err, got.output)
+		}
+		after, err := operations.GetChannelOnboarding(ctx, id)
+		if err != nil || after.Revision != operation.Revision || after.Phase != operation.Phase {
+			t.Fatalf("check changed the registration: before=%d/%s after=%d/%s err=%v",
+				operation.Revision, operation.Phase, after.Revision, after.Phase, err)
+		}
+		badStore := filepath.Join(root, "bad.db")
+		writeReleaseFile(t, badStore, "not a SQLite database")
+		writeReleaseFile(t, filepath.Join(project, ".swarm", "swarm.yaml"), fmt.Sprintf("store:\n  backend: sqlite\n  sqlite:\n    path: %q\n", badStore))
+		if got := check(); got.err == nil || json.Valid([]byte(got.output)) || strings.Contains(got.output, "not checked") {
+			t.Fatalf("unreadable store became a successful or unchecked result: %v\n%s", got.err, got.output)
+		}
+	})
 	for _, profile := range []struct{ backend, key string }{
 		{"claude_cli", "CLAUDE_CODE_OAUTH_TOKEN"},
 		{"anthropic", "ANTHROPIC_API_KEY"},

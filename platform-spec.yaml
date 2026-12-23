@@ -29601,8 +29601,9 @@ cli_specification:
         check:
           command: swarm secrets check [--json]
           behavior: >
-            Consumes the same required-credential owner as verify/boot. Exits 0 when all required secrets are present and
-            non-zero when any required key is missing. JSON output is supported for CI.
+            Consumes the same required-credential owner as verify/boot. Reports deployment-registered account credentials
+            as not checked (in `not_checked` in JSON), exits 0 when all checked required secrets are present, and exits
+            non-zero when a checked key is missing or the account operations cannot be read. JSON output is supported for CI.
         rm:
           command: swarm secrets rm <key>
           behavior: >
