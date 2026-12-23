@@ -280,6 +280,21 @@ func SupportedContextFields() []string {
 	return []string{"expected", "completed", "missing", "results", "timed_out", "close_reason"}
 }
 
+func (a *Activation) AddProjected(member string, value any, project func(any) any) (AddDisposition, error) {
+	if a == nil || project == nil {
+		return a.Add(member, value)
+	}
+	saved, recorded := a.Outputs[member]
+	if !recorded {
+		return a.Add(member, project(value))
+	}
+	got, err := a.Add(member, value)
+	if err != nil || got != AddConflictingDuplicate {
+		return got, err
+	}
+	return compareProjectedOutput(saved.Value, value, project)
+}
+
 func (a *Activation) Add(member string, value any) (AddDisposition, error) {
 	if a == nil {
 		return "", fmt.Errorf("join activation is nil")
@@ -309,6 +324,18 @@ func (a *Activation) Add(member string, value any) (AddDisposition, error) {
 	}
 	a.Outputs[member] = MemberOutput{Hash: hash, Value: cloned}
 	return AddAccepted, nil
+}
+
+func compareProjectedOutput(saved, incoming any, project func(any) any) (AddDisposition, error) {
+	left, err := computemodule.CanonicalJSONHash(project(saved))
+	if err != nil {
+		return "", err
+	}
+	right, err := computemodule.CanonicalJSONHash(project(incoming))
+	if left == right && err == nil {
+		return AddExactDuplicate, nil
+	}
+	return AddConflictingDuplicate, err
 }
 
 func (a Activation) HasMember(member string) bool {

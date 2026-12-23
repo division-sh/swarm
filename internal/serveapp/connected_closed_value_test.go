@@ -9,13 +9,17 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
+	"github.com/division-sh/swarm/internal/runtime/engine"
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
+	"github.com/division-sh/swarm/internal/runtime/joinruntime"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/pythonmodule"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
@@ -27,6 +31,106 @@ func TestServedConnectedClosedValueDeliveryBothStores(t *testing.T) {
 		for _, site := range []string{"fan_out", "compute", "constructor", "http"} {
 			t.Run(backend+"/"+site, func(t *testing.T) { proveConnectedClosedValue(t, backend, site) })
 		}
+		t.Run(backend+"/retained_join", func(t *testing.T) { proveRetainedConnectedJoin(t, backend) })
+	}
+}
+
+func proveRetainedConnectedJoin(t *testing.T, backend string) {
+	old, next := t.TempDir(), t.TempDir()
+	const manifest = "version: 1.0.0\nplatform_version: '*'\n"
+	const input = "item.reported: {member: text, result: Detail}\n"
+	for _, root := range []string{old, next} {
+		detail := "Detail: {total: integer, note: text}\n"
+		if root == next {
+			writeWorkflowValidationFixtureFile(t, filepath.Join(root, "receiver/events.yaml"), input)
+			detail = "Detail: {total: integer}\n"
+		}
+		for name, body := range map[string]string{
+			"manifest.yaml": manifest, "receiver/manifest.yaml": manifest,
+			"schema.yaml": "inputs: [batch.started, item.reported]\noutputs: [batch.started, item.reported]\nconnect:\n  - {event: batch.started, from: ., to: receiver}\n  - {event: item.reported, from: ., to: receiver}\n",
+			"events.yaml": "batch.started:\n" + input, "types.yaml": "Detail: {total: integer, note: text}\n",
+			"receiver/schema.yaml": "stages: {ready: {}, collecting: {}, done: {final: true}}\ninputs: [batch.started, item.reported]\n",
+			"receiver/types.yaml":  detail, "receiver/state.yaml": "results: [Detail]\n",
+			"receiver/nodes.yaml": `starter:
+  batch.started: {advances_to: collecting}
+collector:
+  item.reported:
+    join:
+      stage: collecting
+      members: {count: 2, by: payload.member}
+      output: payload.result
+      deadline: {after: 1h, from: stage_entry}
+      on_complete:
+        advances_to: done
+        data_accumulation: {writes: [{target_field: results, value: join.results}]}
+      on_deadline: {advances_to: done}
+`,
+		} {
+			writeWorkflowValidationFixtureFile(t, filepath.Join(root, name), body)
+		}
+	}
+	var selected *selectedStoreOwner
+	prior := projectRuntimePersistenceForServe
+	projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence { selected = owner; return prior(owner) }
+	t.Cleanup(func() { projectRuntimePersistenceForServe = prior })
+	_, start := lifecycleRestartHarness(t, backend, old)
+	process, rt := start()
+	defer func() {
+		if code := process.stop(); code != 0 {
+			t.Errorf("serve exit=%d: %s", code, process.outputString())
+		}
+	}()
+	run := requireServedLiveLandingRunID(t, rt.Endpoint, rt.BundleHash, ".")
+	arrive := func(run, member, note string, total int) operatorread.OperatorEventFull {
+		return publishClosedProofEvent(t, rt, run, "item.reported", map[string]any{"member": member, "result": map[string]any{"total": float64(total), "note": note}})
+	}
+	read := func(run string, event operatorread.OperatorEventFull) (operatorread.OperatorEntityFull, joinruntime.Activation) {
+		var raw json.RawMessage
+		var entity operatorread.OperatorEntityFull
+		requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": run, "entity_id": event.Deliveries[0].Target.EntityID}, &raw)
+		if err := canonicaljson.DecodePreservingNumberLexemes(raw, &entity); err != nil {
+			t.Fatal(err)
+		}
+		carrier, err := engine.StateCarrierFromPersisted(entity.Fields, entity.Bookkeeping, entity.Accumulated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		joins, err := joinruntime.List(carrier.StateBuckets)
+		if err != nil || len(joins) != 1 {
+			t.Fatalf("join readback: %+v / %v", joins, err)
+		}
+		return entity, joins[0]
+	}
+	requireClosedProofDelivery(t, publishClosedProofEvent(t, rt, run, "batch.started", map[string]any{}))
+	first := arrive(run, "a", "old", 12)
+	requireClosedProofDelivery(t, first)
+	_, before := read(run, first)
+	fact, err := prepareServeSourceArtifact(servedRuntimeProofAuthorActivityContext(t, rt.Runtime, rt.BundleHash), selected.SourceArtifactWriter(), loadWorkflowValidationBundleAt(t, next))
+	if err != nil || fact.BundleHash() == rt.BundleHash {
+		t.Fatalf("changed source: %v", err)
+	}
+	fork := requireSelectedForkExecutionRPCResult(t, rt.Endpoint, map[string]any{"source_run_id": run, "bundle_hash": fact.BundleHash(), "idempotency_key": "retained-join"})
+	if fork.ForkRunStatus != "live" || fork.BundleHash != fact.BundleHash() {
+		t.Fatalf("changed fork: %+v", fork)
+	}
+	for _, note := range []string{"old", "removed field differs"} {
+		repeat := arrive(fork.ForkRunID, "a", note, 12)
+		requireClosedProofDelivery(t, repeat)
+		_, retained := read(fork.ForkRunID, repeat)
+		if !reflect.DeepEqual(retained.Outputs, before.Outputs) {
+			t.Fatalf("repeat rewrote the old member: %+v", retained.Outputs)
+		}
+	}
+	conflict := arrive(fork.ForkRunID, "a", "old", 13)
+	if len(conflict.Deliveries) != 1 || conflict.Deliveries[0].Failure == nil || conflict.Deliveries[0].Failure.Detail.Code != "join_member_conflicting_duplicate" {
+		t.Fatalf("changed described field: %+v", conflict.Deliveries)
+	}
+	last := arrive(fork.ForkRunID, "b", "new", 13)
+	requireClosedProofDelivery(t, last)
+	entity, retained := read(fork.ForkRunID, last)
+	want := []any{map[string]any{"total": json.Number("12")}, map[string]any{"total": json.Number("13")}}
+	if !reflect.DeepEqual(retained.Outputs["a"], before.Outputs["a"]) || retained.Completed() != 2 || !retained.OutcomeFired || !reflect.DeepEqual(entity.Fields["results"], want) {
+		t.Fatalf("completion did not project results without rewriting history: %+v; results=%#v", retained, entity.Fields["results"])
 	}
 }
 
@@ -164,18 +268,7 @@ func proveConnectedClosedValue(t *testing.T, backend, site string) {
 		}
 	}()
 	runID := requireServedLiveLandingRunID(t, rt.Endpoint, rt.BundleHash, ".")
-	send := func(name string, payload map[string]any) operatorread.OperatorEventFull {
-		t.Helper()
-		publication := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{"run_id": runID, "event_name": name, "payload": payload, "idempotency_key": uuid.NewString()})
-		waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, runID)
-		var event operatorread.OperatorEventFull
-		requireServedJSONRPCResult(t, rt.Endpoint, "event.get", map[string]any{"event_id": publication.EventID}, &event)
-		if event.EventID != publication.EventID || event.RunID != runID || event.EventName != name || !reflect.DeepEqual(event.Payload, payload) {
-			t.Fatalf("stored event changed: %s %s %#v", event.EventID, event.EventName, event.Payload)
-		}
-		return event
-	}
-	incoming := send("order.placed", payload)
+	incoming := publishClosedProofEvent(t, rt, runID, "order.placed", payload)
 	requireClosedProofDelivery(t, incoming)
 	if held != nil {
 		select {
@@ -228,40 +321,43 @@ func requireClosedProofDelivery(t *testing.T, event operatorread.OperatorEventFu
 	}
 }
 
+func publishClosedProofEvent(t *testing.T, rt servedControlProofRuntime, runID, name string, payload map[string]any) operatorread.OperatorEventFull {
+	t.Helper()
+	pub := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{"run_id": runID, "event_name": name, "payload": payload, "idempotency_key": uuid.NewString()})
+	waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, runID)
+	var event operatorread.OperatorEventFull
+	requireServedJSONRPCResult(t, rt.Endpoint, "event.get", map[string]any{"event_id": pub.EventID}, &event)
+	if event.EventID != pub.EventID || event.RunID != runID || event.EventName != name || !reflect.DeepEqual(event.Payload, payload) {
+		t.Fatalf("stored event changed: %s %s %#v", event.EventID, event.EventName, event.Payload)
+	}
+	return event
+}
+
 func proveClosedProofOutput(t *testing.T, rt servedControlProofRuntime, runID, site string, want map[string]any) {
 	t.Helper()
 	deadline := time.Now().Add(servedProofPollDeadline)
-	for {
-		var page operatorread.OperatorEventListResult
+	var page operatorread.OperatorEventListResult
+	for len(page.Events) == 0 && time.Now().Before(deadline) {
 		requireServedJSONRPCResult(t, rt.Endpoint, "event.list", map[string]any{"filter": map[string]any{"run_id": runID}, "limit": 50}, &page)
-		found := 0
-		for _, event := range page.Events {
-			if !strings.HasSuffix(event.EventName, "/order.forwarded") {
-				continue
-			}
-			if site == "constructor" {
-				raw := event.Payload["raw"].(map[string]any)
-				key, _ := raw["receiver_id"].(string)
-				if _, err := uuid.Parse(key); err != nil {
-					t.Fatalf("open output did not retain the minted key: %+v", event.Payload)
-				}
-				want = map[string]any{"detail": map[string]any{"order_id": "a", "detail": want["detail"]},
-					"raw": map[string]any{"order_id": "a", "detail": want["raw"], "receiver_id": key}}
-			}
-			if !reflect.DeepEqual(event.Payload, want) {
-				t.Fatalf("%s output=%#v, want %#v", site, event.Payload, want)
-			}
-			found++
-		}
-		if found > 1 {
-			t.Fatalf("%s published %d outputs, want one", site, found)
-		}
-		if found == 1 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s output did not publish: %+v", site, page)
-		}
+		page.Events = slices.DeleteFunc(page.Events, func(event operatorread.OperatorEventFull) bool {
+			return !strings.HasSuffix(event.EventName, "/order.forwarded")
+		})
 		time.Sleep(10 * time.Millisecond)
+	}
+	if len(page.Events) != 1 {
+		t.Fatalf("%s published %d outputs, want one", site, len(page.Events))
+	}
+	got := page.Events[0].Payload
+	if site == "constructor" {
+		raw, _ := got["raw"].(map[string]any)
+		key, _ := raw["receiver_id"].(string)
+		if _, err := uuid.Parse(key); err != nil {
+			t.Fatalf("open output did not retain the minted key: %+v", got)
+		}
+		want = map[string]any{"detail": map[string]any{"order_id": "a", "detail": want["detail"]},
+			"raw": map[string]any{"order_id": "a", "detail": want["raw"], "receiver_id": key}}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s output=%#v, want %#v", site, got, want)
 	}
 }

@@ -880,7 +880,7 @@ func (e *Executor) stepJoin(frame *executionFrame) (bool, error) {
 	if !ok {
 		return false, e.joinArrivalFailure(frame, failures.ClassUnexpectedArrival, "join_output_missing", spec, entry.Key(), member)
 	}
-	disposition, err := activation.Add(member, output)
+	disposition, err := activation.AddProjected(member, output, e.arrivalOutputProjection(ref))
 	if err != nil {
 		return false, err
 	}
@@ -890,7 +890,7 @@ func (e *Executor) stepJoin(frame *executionFrame) (bool, error) {
 	case joinruntime.AddConflictingDuplicate:
 		return false, e.joinArrivalFailure(frame, failures.ClassConflictingDuplicate, "join_member_conflicting_duplicate", spec, entry.Key(), member)
 	case joinruntime.AddExactDuplicate:
-		frame.state.Join, err = activation.Context()
+		frame.state.Join, err = e.arrivalJoinContext(activation)
 		if err != nil {
 			return false, err
 		}
@@ -901,7 +901,7 @@ func (e *Executor) stepJoin(frame *executionFrame) (bool, error) {
 	default:
 		return false, fmt.Errorf("unsupported join add disposition %q", disposition)
 	}
-	frame.state.Join, err = activation.Context()
+	frame.state.Join, err = e.arrivalJoinContext(activation)
 	if err != nil {
 		return false, err
 	}
@@ -989,7 +989,7 @@ func (e *Executor) storeJoinActivation(frame *executionFrame, activation joinrun
 	}
 	frame.result.StateMutation.SetStateBuckets(frame.state.State.StateCarrier.StateBuckets)
 	var err error
-	frame.state.Join, err = activation.Context()
+	frame.state.Join, err = e.arrivalJoinContext(activation)
 	return err
 }
 
@@ -998,7 +998,7 @@ func (e *Executor) selectJoinOutcome(frame *executionFrame, rule *runtimecontrac
 		return err
 	}
 	var err error
-	frame.state.Join, err = activation.Context()
+	frame.state.Join, err = e.arrivalJoinContext(activation)
 	if err != nil {
 		return err
 	}
