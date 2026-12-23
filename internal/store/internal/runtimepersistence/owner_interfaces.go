@@ -121,7 +121,10 @@ type apiIdempotencyMethods interface {
 	WithAPIIdempotency(ctx context.Context, req apiidempotency.Request, execute func(context.Context) (apiidempotency.Completion, error)) (apiidempotency.Completion, bool, error)
 }
 
-type budgetOwnerMethods = budgetspend.Store
+type budgetOwnerMethods interface {
+	budgetspend.Store
+	budgetspend.MonthlyReader
+}
 
 type channelOnboardingOwnerMethods = channelonboarding.Store
 

@@ -76,3 +76,22 @@ type SpendQuery struct {
 	Since    time.Time
 	LiveOnly bool
 }
+
+type MonthlyQuery struct {
+	RunID                  string
+	Start                  time.Time
+	System, Global, Entity int
+}
+
+type MonthlyScope struct {
+	Scope         Scope     `json:"scope"`
+	EntityID      string    `json:"entity_id,omitempty"`
+	MonthStartUTC time.Time `json:"month_start_utc"`
+	CapUSD        int       `json:"cap_usd"`
+	KnownSpendUSD float64   `json:"known_spend_usd"`
+	UnpricedCalls int       `json:"unpriced_calls"`
+}
+
+type MonthlyReader interface {
+	ReadMonthlySpend(context.Context, MonthlyQuery) ([]MonthlyScope, error)
+}

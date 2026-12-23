@@ -42,6 +42,8 @@ type completionDispatch struct {
 	continuation        json.RawMessage
 }
 
+type completionPriceConfigKey struct{}
+
 type completionProviderInvocation uint8
 
 const (
@@ -654,6 +656,7 @@ func prepareCompletionContext(ctx context.Context, controller *runtimeeffects.Co
 	if mode, found := runtimeeffects.ExecutionModeFromContext(ctx); !found || mode != runtimeeffects.ExecutionModeMock {
 		ctx = runtimeeffects.WithBudgetAdmissionScopes(ctx, completionBudgetScopes(cfg, entityID))
 	}
+	ctx = context.WithValue(ctx, completionPriceConfigKey{}, cfg)
 	authority, ok = runtimeeffects.CompletionAuthorityFromContext(ctx)
 	if !ok || !authority.Target.Valid() {
 		return ctx, "", runtimefailures.New(runtimefailures.ClassLifecycleConflict, "completion_usage_target_missing", "llm-completion-authority", "prepare_completion", nil)
@@ -741,6 +744,7 @@ func settleCompletionTurnWithProviderHead(ctx context.Context, dispatch *complet
 	turn = enrichTurnRecord(ctx, nil, turn, response)
 	turn = CanonicalizeTurnForPersistence(turn)
 	request := dispatch.handle.Attempt().Authority.CompletionRequest
+	cost := priceCompletionUsage(ctx, profile, dispatch.providerModel.ConcreteModel, &usage)
 	var usageErr error
 	usage, usageErr = bindCompletionUsageEvidence(request, usage)
 	if usageErr != nil {
@@ -790,7 +794,7 @@ func settleCompletionTurnWithProviderHead(ctx context.Context, dispatch *complet
 	settlement := runtimeeffects.CompletionSettlement{
 		Settlement:   runtimeeffects.Settlement{State: state, Failure: failure, Evidence: evidence},
 		Usage:        usage,
-		Spend:        completionSpendForContext(ctx, profile, turn, usage, dispatch.providerModel),
+		Spend:        completionSpendForContext(ctx, profile, turn, usage, dispatch.providerModel, cost),
 		ProviderHead: providerHead,
 		Now:          settledAt,
 	}
@@ -864,7 +868,7 @@ func bindCompletionUsageEvidence(request runtimeeffects.CompletionRequest, usage
 	return usage, nil
 }
 
-func completionSpendForContext(ctx context.Context, profile llmselection.Profile, turn AgentTurnRecord, usage runtimeeffects.CompletionUsage, providerModel llmselection.ResolvedModel) runtimeeffects.CompletionSpend {
+func completionSpendForContext(ctx context.Context, profile llmselection.Profile, turn AgentTurnRecord, usage runtimeeffects.CompletionUsage, providerModel llmselection.ResolvedModel, cost float64) runtimeeffects.CompletionSpend {
 	meta := usageMetadataForProvider(profile, providerModel)
 	actor, _ := runtimeactors.ActorFromContext(ctx)
 	flowInstance := strings.TrimSpace(turn.FlowInstance)
@@ -876,17 +880,6 @@ func completionSpendForContext(ctx context.Context, profile llmselection.Profile
 	}
 	if flowInstance == "" && turn.Identity.IsZero() {
 		flowInstance = "global"
-	}
-	input, output := int64(0), int64(0)
-	if usage.InputTokens != nil {
-		input = *usage.InputTokens
-	}
-	if usage.OutputTokens != nil {
-		output = *usage.OutputTokens
-	}
-	cost := estimateCompletionCostUSD(providerModel.ConcreteModel, input, output)
-	if usage.ProviderReportedCostUSD != nil {
-		cost = *usage.ProviderReportedCostUSD
 	}
 	return runtimeeffects.CompletionSpend{
 		EntityID:       strings.TrimSpace(turn.EntityID),
@@ -910,6 +903,12 @@ func completionUsage(input, output int, exactness runtimeeffects.CompletionUsage
 }
 
 func withCompletionRequest(ctx context.Context, profile llmselection.Profile, model llmselection.ResolvedModel) context.Context {
+	if authority, ok := runtimeeffects.CompletionAuthorityFromContext(ctx); ok && len(authority.BudgetScopes) != 0 {
+		cfg, _ := ctx.Value(completionPriceConfigKey{}).(*config.Config)
+		_, priced := cfg.Budget().ModelPriceFor(profile, model.ConcreteModel)
+		authority.CompletionUnpriced = !priced
+		ctx = runtimeeffects.WithAuthority(ctx, authority)
+	}
 	return runtimeeffects.WithCompletionRequest(ctx, runtimeeffects.CompletionRequest{
 		ModelAlias: model.ModelAlias, RequestedModel: model.ConcreteModel,
 		BackendProfile: profile.ID, Provider: profile.Provider, Transport: profile.Transport,
@@ -952,21 +951,21 @@ func mapString(values map[string]any, key string) string {
 	return strings.TrimSpace(value)
 }
 
-func estimateCompletionCostUSD(model string, input, output int64) float64 {
-	inRate, outRate := 3.0, 15.0
-	lower := strings.ToLower(strings.TrimSpace(model))
-	if strings.Contains(lower, "haiku") {
-		inRate, outRate = 0.8, 4.0
-	} else if strings.Contains(lower, "opus") {
-		inRate, outRate = 15.0, 75.0
+func priceCompletionUsage(ctx context.Context, profile llmselection.Profile, model string, usage *runtimeeffects.CompletionUsage) float64 {
+	if usage.ProviderReportedCostUSD != nil {
+		return *usage.ProviderReportedCostUSD
 	}
-	if input < 0 {
-		input = 0
+	if usage.InputTokens == nil || usage.OutputTokens == nil {
+		return 0
 	}
-	if output < 0 {
-		output = 0
+	cfg, _ := ctx.Value(completionPriceConfigKey{}).(*config.Config)
+	rate, priced := cfg.Budget().ModelPriceFor(profile, model)
+	if !priced {
+		usage.Evidence.CostProvenance = runtimeeffects.CompletionCostUnavailable
+		return 0
 	}
-	return float64(input)/1_000_000*inRate + float64(output)/1_000_000*outRate
+	usage.Evidence.CostProvenance = runtimeeffects.CompletionCostEstimated
+	return rate.USD(*usage.InputTokens, *usage.OutputTokens)
 }
 
 func completionTurnBase(ctx context.Context, session *Session, request, response []byte, parseOK bool, latency time.Duration, failure *runtimefailures.Envelope) AgentTurnRecord {
