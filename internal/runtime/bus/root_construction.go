@@ -34,7 +34,9 @@ func IsRootConstructorKeyConflict(err error) bool {
 // The creating root input prepares the whole keyless tree before recipient
 // classification. Publication commits that tree and its deliveries atomically.
 func (p deliveryPlanner) prepareRootConstruction(ctx context.Context, event events.Event) ([]pipeline.FlowInstanceActivationPlan, error) {
-	if publication, authenticated := authenticatedProviderPublicationForEvent(ctx, event); authenticated && publication.account != "" {
+	publication, authenticated := authenticatedProviderPublicationForEvent(ctx, event)
+	accountInput := authenticated && publication.account != ""
+	if accountInput && !isPrivateAccountConstructor(ctx, event, publication) {
 		return nil, nil // Account instances are constructed by authored input, not customer traffic.
 	}
 	sourceKind := event.RoutingSource().Kind()
@@ -59,6 +61,9 @@ func (p deliveryPlanner) prepareRootConstruction(ctx context.Context, event even
 	if !found {
 		return nil, fmt.Errorf("root construction requires its admitted schema")
 	}
+	if accountInput && schema.Instance.Path() != "operator_account" {
+		return nil, nil
+	}
 	fact, present := correlation.SourceArtifactFactFromContext(ctx)
 	if !present || p.connectPlanner.lifecycle.index == nil {
 		return nil, fmt.Errorf("root construction requires its admitted source and native index")
@@ -79,6 +84,9 @@ func (p deliveryPlanner) prepareRootConstruction(ctx context.Context, event even
 		return nil, err
 	}
 	if exists {
+		if accountInput {
+			return nil, nil // Select an existing root only through the native account binding.
+		}
 		if err := observed.ValidateSelection(lookup); err != nil {
 			return nil, err
 		}

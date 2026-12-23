@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,9 +15,13 @@ import (
 	contracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/provideroutput"
+	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/executionmode"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
+	"github.com/division-sh/swarm/internal/runtime/scenarioexecution"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/runtime/semanticviewtest"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/division-sh/swarm/tests/support/testutil/sourceartifactfixture"
 )
@@ -51,6 +56,8 @@ func TestAuthenticatedAccountSelectsOnlyItsConstructedHolder(t *testing.T) {
 					members[flow+"/"+provider+"/"+role+".yaml"] = body
 				}
 			}
+			members["dynamic/schema.yaml"] = []byte("stages:\n  active: {}\ninputs: [inbound." + provider + "." + eventName + ", inbound." + provider + ".raw]\n")
+			members["dynamic/nodes.yaml"] = []byte("observer:\n  inbound." + provider + ".raw: {}\n")
 			artifact, err := sourceartifact.AdmitMembers(members)
 			if err != nil {
 				t.Fatal(err)
@@ -62,6 +69,8 @@ func TestAuthenticatedAccountSelectsOnlyItsConstructedHolder(t *testing.T) {
 			}
 			source := semanticview.Wrap(bundle)
 			runID := eventtest.UUID("account-selection:" + provider)
+			providerSource := semanticviewtest.WithProviderIngress(source, map[string][]string{"dynamic": {"inbound." + provider + ".raw"}})
+			checkPrivateAccountOutputScope(t, providerSource, runID, provider, eventName, accounts[0])
 			root := flowidentity.Stored(source, ".", runID, runID, runID, "")
 			reader := constructionIndexTestReader{}
 			for index, flow := range flows {
@@ -167,5 +176,87 @@ func TestAuthenticatedAccountSelectsOnlyItsConstructedHolder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func checkPrivateAccountOutputScope(t *testing.T, source semanticview.Source, runID, provider, eventName, account string) {
+	t.Helper()
+	base := constructionIndexContext(t, source)
+	host, err := scenarioexecution.WithPrivateHostScope(base, eventtest.UUID("private-host"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, _ := semanticview.Bundle(source)
+	providers, err := packadmission.ProviderSourceForBundle(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flow := range []string{"keyed", "dynamic"} {
+		private, err := scenarioexecution.WithPrivateRunScope(host, runID, flow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope, err := providers.Scope(flow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := scope.TriggerCatalog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		classifiedSource := source
+		if flow == "dynamic" {
+			rawName := "inbound." + provider + ".raw"
+			entry, found := catalog.EntryByProvider(provider)
+			pin, pinned := source.FlowInputEventPin(flow, rawName)
+			if !found || !pinned {
+				t.Fatal("authored raw consumer is missing its provider input")
+			}
+			schema, err := contracts.CompileImportedEventSchema(flow, rawName, entry.Manifest.EventCatalogEntries()[rawName], contracts.CompiledEventSchemaSource{Layer: "provider_trigger_pack", File: entry.Source})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pin, err = pin.BindImportedEventSchema(schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			classifiedSource = providerOutputAuthorizedTestSource{Source: source, declaringFlow: flow, generation: catalog.Generation(), input: pin}
+		}
+		fact, _ := correlation.SourceArtifactFactFromContext(private)
+		now := time.Now().UTC()
+		original, seal, handled, err := catalog.IssuePrivateTestPublication(private, fact.BundleHash(), flow, eventtest.UUID("receipt"), "inbound."+provider+"."+eventName, account, map[string]any{"operator_account": account}, now)
+		if err != nil || !handled {
+			t.Fatalf("private provider issue: handled=%t %v", handled, err)
+		}
+		routing, err := events.NewExternalIngressRoutingSource(flow, events.RoutingSourceAuthorityProviderAdmissionPlan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, output := range original.Events {
+			body, err := json.Marshal(output.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := eventtest.ExistingRunRootIngressWithRoutingSourceAndMode(eventtest.UUID(string(output.Name)), output.Name, "", "", body, 0, runID, events.EventEnvelope{}, routing, now, executionmode.Mock)
+			publication := authenticatedProviderPublication{kind: provideroutput.Kind(output.Kind), admission: seal}
+			verify := func(ctx context.Context, evt events.Event, constructor, receipt bool) {
+				t.Helper()
+				if got := isPrivateAccountConstructor(ctx, evt, publication); got != constructor {
+					t.Fatalf("%s constructor eligibility=%t, want %t", output.Name, got, constructor)
+				}
+				if got := isPrivateUnconsumedAccountReceipt(ctx, classifiedSource, evt, publication); got != receipt {
+					t.Fatalf("%s receipt eligibility=%t, want %t", output.Name, got, receipt)
+				}
+			}
+			verify(private, event, publication.kind == provideroutput.KindNormalized, flow == "keyed" && publication.kind == provideroutput.KindRaw)
+			verify(base, event, false, false)
+			live := eventtest.ExistingRunRootIngressWithRoutingSourceAndMode(event.ID(), output.Name, "", "", body, 0, runID, events.EventEnvelope{}, routing, now, executionmode.Live)
+			verify(private, live, false, false)
+			wrongRun, err := scenarioexecution.WithPrivateRunScope(host, eventtest.UUID("different-run"), flow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verify(wrongRun, event, false, false)
+		}
 	}
 }
