@@ -59,6 +59,7 @@ type DeploymentRunCreationCommitOwner interface {
 
 type DeploymentRunCreationCommand struct {
 	RunCreation   durabledata.RunCreationCommand
+	RunPrice      runlifecycle.RunPriceDecision `json:"-"`
 	PublicationID string
 	LiveRun       *runlifecycle.LiveRun
 	Idempotency   apiidempotency.Request
@@ -189,6 +190,7 @@ type FlowInstanceActivationCommitOwner interface {
 type PublicationCommand struct {
 	prospective         runtimepipeline.PreparedWorkflowPublicationState
 	Commit              CommitPublishRequest
+	RunPrice            runlifecycle.RunPriceDecision `json:"-"`
 	Activations         []runtimepipeline.FlowInstanceActivationPlan
 	DynamicFlowCreation *runtimepipeline.DynamicFlowRuntimeCreationOccurrenceRequest
 	AuthorScope         runtimeauthoractivity.Scope

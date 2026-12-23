@@ -239,6 +239,7 @@ type BootProgressEvent struct {
 type Runtime struct {
 	bootCredentialSources       []runtimecredentials.SourceFact
 	providerSource              packadmission.ProviderSource
+	sourcePrices                *runtimerunlifecycle.SourcePriceFact
 	standingCredentialMu        sync.Mutex
 	standingCredentialAdmission *standingCredentialAdmission
 	generationMu                sync.Mutex
@@ -1336,6 +1337,10 @@ func newRuntime(ctx context.Context, deps RuntimeDeps) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	rt.sourcePrices, err = CompileSourcePrices(cfg, source, rooted.Admission(), boot.ExecutionPosture)
+	if err != nil {
+		return nil, err
+	}
 	providers, err := packadmission.ProviderSourceForBundle(bundle)
 	if err != nil {
 		return nil, err
@@ -1346,7 +1351,7 @@ func newRuntime(ctx context.Context, deps RuntimeDeps) (*Runtime, error) {
 			return nil
 		}
 		return []runtimebus.EventInterceptor{rt.Pipeline}
-	}, payloadAdmitter, constructionOwner, constructionOwner, providers, opts.TestLifecycleProbe, rt.mutationContext)
+	}, payloadAdmitter, constructionOwner, constructionOwner, providers, opts.TestLifecycleProbe, rt.mutationContext, rt.sourcePrices)
 	if err != nil {
 		return nil, fmt.Errorf("build event bus: %w", err)
 	}
