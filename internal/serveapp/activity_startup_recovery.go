@@ -2,6 +2,7 @@ package serveapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,47 +11,74 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
+	storeselected "github.com/division-sh/swarm/internal/store/selected"
 )
 
-// This startup caller owns only sequencing and exact source routing. Native
-// recovery owns disposition; the original pipeline owns result publication.
-func recoverServeDisplacedHTTPActivities(ctx context.Context, capability startupownership.ProcessCapability, contexts []serveRuntimeBundleContext) error {
+func buildRecoveredSelectedAPICapabilities(ctx context.Context, stores *storeselected.Owner, req selectedAPICapabilityRequest, contexts []serveRuntimeBundleContext) (selectedAPICapabilities, func(*runtime.Runtime) error, string, error) {
+	publish, err := recoverServeDisplacedHTTPActivities(ctx, req.ProcessCapability, contexts)
+	if err != nil {
+		return selectedAPICapabilities{}, nil, "activity_startup_recovery", err
+	}
+	caps, err := buildSelectedAPICapabilities(stores, req)
+	return caps, publish, "runtime_context", err
+}
+
+// Native recovery settles the journal at the early startup cut. The returned
+// publication is held until each exact runtime has admitted its delivery owner.
+func recoverServeDisplacedHTTPActivities(ctx context.Context, capability startupownership.ProcessCapability, contexts []serveRuntimeBundleContext) (func(*runtime.Runtime) error, error) {
 	if ctx == nil {
-		return fmt.Errorf("activity startup recovery requires its process context")
+		return nil, fmt.Errorf("activity startup recovery requires its process context")
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	targets, err := serveActivityRecoveryTargets(contexts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, candidate := range contexts {
 		if err := candidate.runtime.PrepareAuthorActivityCatalog(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	summary, err := startupownership.ReconcileDisplacedHTTPActivities(ctx, capability)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Validate the complete returned routing set before publishing any result.
 	for _, recovered := range summary.Results {
 		if targets[recovered.BundleHash] == nil {
-			return fmt.Errorf("recovered activity %s has no exact admitted source context", recovered.RequestEventID)
+			return nil, fmt.Errorf("recovered activity %s in run %s has no exact admitted source context", recovered.ActivityID, recovered.RunID)
 		}
 	}
-	for _, recovered := range summary.Results {
-		rt := targets[recovered.BundleHash]
-		publicationCtx := worklifetime.WithProcess(ctx, rt.Options.ProcessWorkOwner)
-		publicationCtx = correlation.WithRuntimeInstanceID(publicationCtx, rt.Options.RuntimeInstanceID)
-		publicationCtx = correlation.WithSourceArtifactFact(publicationCtx, rt.Options.SourceArtifactFact)
-		publicationCtx = authoractivity.WithScope(publicationCtx, authoractivity.BundleScope(rt.Options.RuntimeInstanceID, recovered.BundleHash))
-		if err := rt.Pipeline.PublishRecoveredHTTPActivity(publicationCtx, recovered); err != nil {
-			return fmt.Errorf("publish recovered activity %s: %w", recovered.RequestEventID, err)
+	return func(rt *runtime.Runtime) error {
+		for _, recovered := range summary.Results {
+			if targets[recovered.BundleHash] != rt {
+				continue
+			}
+			publicationCtx := worklifetime.WithProcess(ctx, rt.Options.ProcessWorkOwner)
+			publicationCtx = correlation.WithRuntimeInstanceID(publicationCtx, rt.Options.RuntimeInstanceID)
+			publicationCtx = correlation.WithSourceArtifactFact(publicationCtx, rt.Options.SourceArtifactFact)
+			publicationCtx = authoractivity.WithScope(publicationCtx, authoractivity.BundleScope(rt.Options.RuntimeInstanceID, recovered.BundleHash))
+			if err := rt.Pipeline.PublishRecoveredHTTPActivity(publicationCtx, recovered); err != nil {
+				return &activityStartupPublicationError{cause: fmt.Errorf("publish recovered activity %s in run %s: %w", recovered.ActivityID, recovered.RunID, err)}
+			}
 		}
+		return nil
+	}, nil
+}
+
+type activityStartupPublicationError struct{ cause error }
+
+func (e *activityStartupPublicationError) Error() string { return e.cause.Error() }
+func (e *activityStartupPublicationError) Unwrap() error { return e.cause }
+
+func serveRuntimeReleaseFailureStage(err error) string {
+	var publicationErr *activityStartupPublicationError
+	if errors.As(err, &publicationErr) {
+		return "activity_startup_recovery"
 	}
-	return nil
+	return "channel_onboarding"
 }
 
 func serveActivityRecoveryTargets(contexts []serveRuntimeBundleContext) (map[string]*runtime.Runtime, error) {

@@ -1640,7 +1640,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		NoticePresentation:    noticePresentation,
 		SelectedFork:          supervisor.selected,
 	}
-	apiStoreCaps, failureStage, err := buildRecoveredSelectedAPICapabilities(ctx, stores, apiCapabilityRequest, runtimeContexts)
+	apiStoreCaps, publishRecoveredActivities, failureStage, err := buildRecoveredSelectedAPICapabilities(ctx, stores, apiCapabilityRequest, runtimeContexts)
 	if err != nil {
 		presenter.fail(5, failureStage, err)
 		return 1
@@ -1949,9 +1949,9 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 			if err := runtimeContextManager.StageRecoveredRuntimeContexts(preflightContexts...); err != nil {
 				return err
 			}
-			releaseRuntimeContexts, err = prepareResetServeRuntimeContexts(runtimeCtx, runtimeContexts, runtimeContextManager)
+			releaseRuntimeContexts, err = prepareServeRuntimeContextSet(runtimeCtx, runtimeContexts, runtimeContextManager, true, publishRecoveredActivities)
 		} else {
-			releaseRuntimeContexts, err = prepareServeRuntimeContexts(runtimeCtx, runtimeContexts, runtimeContextManager)
+			releaseRuntimeContexts, err = prepareServeRuntimeContextSet(runtimeCtx, runtimeContexts, runtimeContextManager, false, publishRecoveredActivities)
 		}
 		if err != nil {
 			return err
@@ -1985,7 +1985,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 	// Accepted runtime work outlives a stop request, but never ownership loss.
 	stopBootCancellation()
 	if err := releaseRuntimeContexts(); err != nil {
-		presenter.fail(22, "channel_onboarding", err)
+		presenter.fail(22, serveRuntimeReleaseFailureStage(err), err)
 		return 1
 	}
 	// A selected handoff needs a genuinely admitted ordinary target, not the
@@ -2497,17 +2497,17 @@ func runServeSourceArtifactStartupRecovery(
 }
 
 func prepareServeRuntimeContexts(ctx context.Context, contexts []serveRuntimeBundleContext, manager *runtime.RuntimeContextManager) (_ func() error, prepareErr error) {
-	return prepareServeRuntimeContextSet(ctx, contexts, manager, false)
+	return prepareServeRuntimeContextSet(ctx, contexts, manager, false, nil)
 }
 
 func prepareResetServeRuntimeContexts(ctx context.Context, contexts []serveRuntimeBundleContext, manager *runtime.RuntimeContextManager) (func() error, error) {
-	if manager == nil {
-		return nil, errors.New("reset startup requires runtime context manager")
-	}
-	return prepareServeRuntimeContextSet(ctx, contexts, manager, true)
+	return prepareServeRuntimeContextSet(ctx, contexts, manager, true, nil)
 }
 
-func prepareServeRuntimeContextSet(ctx context.Context, contexts []serveRuntimeBundleContext, manager *runtime.RuntimeContextManager, reset bool) (_ func() error, prepareErr error) {
+func prepareServeRuntimeContextSet(ctx context.Context, contexts []serveRuntimeBundleContext, manager *runtime.RuntimeContextManager, reset bool, publishRecoveredActivities func(*runtime.Runtime) error) (_ func() error, prepareErr error) {
+	if reset && manager == nil {
+		return nil, errors.New("reset startup requires runtime context manager")
+	}
 	// Own every candidate from entry, including ones that never prepare or
 	// register. Only this boundary can fence siblings before any parent join.
 	prepared := make([]*runtime.Runtime, 0, len(contexts))
@@ -2589,7 +2589,12 @@ func prepareServeRuntimeContextSet(ctx context.Context, contexts []serveRuntimeB
 					return err
 				}
 				if completeStanding != nil {
-					return completeStanding()
+					if err := completeStanding(); err != nil {
+						return err
+					}
+				}
+				if publishRecoveredActivities != nil {
+					return publishRecoveredActivities(contextDef.runtime)
 				}
 				return nil
 			}); err != nil {
@@ -3035,12 +3040,4 @@ func validateServeMultiContextToolGatewayAdmission(cfg *config.Config, loadedBun
 
 func validateServeGatewayURLEnvForNonDev() error {
 	return cliapp.ValidateGeneratedBoundaryEnv()
-}
-
-func buildRecoveredSelectedAPICapabilities(ctx context.Context, stores *storeselected.Owner, req selectedAPICapabilityRequest, contexts []serveRuntimeBundleContext) (selectedAPICapabilities, string, error) {
-	if err := recoverServeDisplacedHTTPActivities(ctx, req.ProcessCapability, contexts); err != nil {
-		return selectedAPICapabilities{}, "activity_startup_recovery", err
-	}
-	caps, err := buildSelectedAPICapabilities(stores, req)
-	return caps, "runtime_context", err
 }
