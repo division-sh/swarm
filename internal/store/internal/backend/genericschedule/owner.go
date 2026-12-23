@@ -730,7 +730,7 @@ func cancelTx(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt
 	if activation.Status != runtimegenericschedule.StatusActive && activation.Status != runtimegenericschedule.StatusParked {
 		return runtimegenericschedule.CancelResult{Outcome: runtimegenericschedule.CancelTerminal, Activation: activation}, nil
 	}
-	activation, err = cancelLoadedTx(ctx, tx, dialectFor(postgres), activation, command.Cause, command.CancelledAt)
+	activation, err = cancelLoadedTx(ctx, tx, dialectFor(postgres), activation, command.Cause, liveCancellationTime(command.CancelledAt, activation.CurrentEventAdmittedAt))
 	if err != nil {
 		return runtimegenericschedule.CancelResult{}, err
 	}
@@ -838,7 +838,7 @@ func cancelAdmissionTx(ctx context.Context, tx *sql.Tx, attempt *mutationprotoco
 	if activation.Status != runtimegenericschedule.StatusActive && activation.Status != runtimegenericschedule.StatusParked {
 		return runtimegenericschedule.CancelResult{Outcome: runtimegenericschedule.CancelTerminal, Activation: activation}, nil
 	}
-	activation, err = cancelLoadedTx(ctx, tx, dialectFor(postgres), activation, cause, cancelledAt)
+	activation, err = cancelLoadedTx(ctx, tx, dialectFor(postgres), activation, cause, liveCancellationTime(cancelledAt, activation.CurrentEventAdmittedAt))
 	if err != nil {
 		return runtimegenericschedule.CancelResult{}, err
 	}
@@ -856,6 +856,13 @@ func (o *PostgresOwner) CancelAdmissionTx(ctx context.Context, attempt *mutation
 
 func (o *SQLiteOwner) CancelAdmissionTx(ctx context.Context, attempt *mutationprotocol.Attempt, command runtimegenericschedule.AdmissionCommand, cause string, cancelledAt time.Time) (runtimegenericschedule.CancelResult, error) {
 	return cancelAdmissionAttempt(ctx, attempt, false, command, cause, cancelledAt, o.execution)
+}
+
+func liveCancellationTime(requested, admitted time.Time) time.Time {
+	if requested.Before(admitted) {
+		return admitted
+	}
+	return requested
 }
 
 func CancelRunsTx(ctx context.Context, attempt *mutationprotocol.Attempt, postgres bool, runIDs []string, cause string, cancelledAt time.Time) ([]runtimetimercancellation.Ref, error) {
