@@ -71,12 +71,7 @@ func NewSlack(t testing.TB) *Slack {
 		auth := r.Header.Get("Authorization")
 		text := fmt.Sprint(body["text"])
 		if text == "always unauthorized" {
-			select {
-			case fake.RefusedAuth <- auth:
-			default:
-			}
-			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "token_expired"})
+			fake.refuseAndRecordAuth(w, auth)
 			return
 		}
 		if auth == "Bearer fresh-token" && text == "needs 401 refresh" {
@@ -105,4 +100,13 @@ func NewSlack(t testing.TB) *Slack {
 	})
 	fake.Server = httptest.NewServer(mux)
 	return fake
+}
+
+func (s *Slack) refuseAndRecordAuth(w http.ResponseWriter, auth string) {
+	select {
+	case s.RefusedAuth <- auth:
+	default:
+	}
+	w.WriteHeader(http.StatusUnauthorized)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "token_expired"})
 }
