@@ -54,17 +54,21 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
 			part := map[string]any{"total": float64(12)}
 			record := map[string]any{"order_id": "same-order", "detail": part}
 			t.Run("standalone", func(t *testing.T) {
-				rt := startServedLiveFlowProofRuntimeFromSource(t, backend, filepath.Join(root, "receiver"))
+				var deliveries servedRunDeliveryReader
+				captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { deliveries = p.deps.DeliveryStore.SummarizeRun })
+				rt := startWorkspaceLiveGatewayProofRuntime(t, backend, filepath.Join(root, "receiver"), "", nil, "127.0.0.1:0")
 				result := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{
 					"event_name": "order.placed", "bundle_hash": rt.BundleHash,
 					"payload": record, "idempotency_key": "receiver-standalone",
 				})
-				waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, result.RunID)
+				waitServedRunDeliveryQuiescence(t, deliveries, result.RunID)
 				var entity operatorread.OperatorEntityFull
 				requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": result.RunID, "entity_id": result.RunID}, &entity)
 				requireReceiverRecordFields(t, entity, record, part, part)
 			})
-			rt := startServedLiveFlowProofRuntimeFromSource(t, backend, root)
+			var deliveries servedRunDeliveryReader
+			captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { deliveries = p.deps.DeliveryStore.SummarizeRun })
+			rt := startWorkspaceLiveGatewayProofRuntime(t, backend, root, "", nil, "127.0.0.1:0")
 			var runID string
 			for i, extra := range []string{"original", "changed"} {
 				params := map[string]any{
@@ -81,7 +85,7 @@ func TestServedConnectedReceiverTypedRecordsBothStores(t *testing.T) {
 					t.Fatal("duplicate did not reuse the run")
 				}
 				runID = result.RunID
-				waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, runID)
+				waitServedRunDeliveryQuiescence(t, deliveries, runID)
 				var stored operatorread.OperatorEventFull
 				requireServedJSONRPCResult(t, rt.Endpoint, "event.get", map[string]any{"event_id": result.EventID}, &stored)
 				detail, _ := stored.Payload["detail"].(map[string]any)
