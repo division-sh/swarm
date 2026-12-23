@@ -49,6 +49,20 @@ func PrepareActorToolAdmission(ctx context.Context, source semanticview.Source, 
 	return definitions, actorToolCapabilities(names, nil, authorize, admitNative), nil
 }
 
+// Startup has no inbound entity. Validate the full local catalog before
+// projecting the definitions and capabilities the provider can see at startup.
+func PrepareActorStartupToolAdmission(ctx context.Context, source semanticview.Source, actor models.AgentConfig, discovered map[string]runtimemcp.DiscoveredTool, native NativeToolAdmissionOptions) ([]llm.ToolDefinition, toolcapabilities.Set, error) {
+	definitions, capabilities, err := PrepareActorToolAdmission(ctx, source, actor, discovered, native)
+	if err != nil {
+		return nil, toolcapabilities.Set{}, err
+	}
+	roleScopedNames := roleScopedEntityToolNames(source, actor)
+	for name := range roleScopedNames {
+		delete(capabilities.ByName, name)
+	}
+	return withoutRoleScopedEntityDefinitions(definitions, roleScopedNames), capabilities, nil
+}
+
 func admittedActorToolDefinitions(source semanticview.Source, actor models.AgentConfig, discovered map[string]runtimemcp.DiscoveredTool, emits *EmitRegistry, authorize func(string) toolAuthorizationDecision, native func(string) bool, warn func(string, string, string, ...any)) ([]llm.ToolDefinition, error) {
 	entries, err := executionToolsForActor(source, actor, discovered)
 	if err != nil {

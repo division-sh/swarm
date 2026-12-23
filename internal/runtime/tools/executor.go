@@ -339,8 +339,15 @@ func (e *Executor) AcquireToolDefinitionsForActorInContext(ctx context.Context, 
 
 func (e *Executor) filterToolDefinitionsForActorInContext(ctx context.Context, actor models.AgentConfig, defs []llm.ToolDefinition) []llm.ToolDefinition {
 	roleScopedNames := e.RoleScopedEntityToolNamesForActor(actor)
-	if len(roleScopedNames) == 0 || e.roleScopedEntityToolsEligibleForCurrentTurn(ctx, actor) {
-		return e.filterNativeDefinitionsForWorkspaceExecution(ctx, actor, defs)
+	if len(roleScopedNames) != 0 && !e.roleScopedEntityToolsEligibleForCurrentTurn(ctx, actor) {
+		defs = withoutRoleScopedEntityDefinitions(defs, roleScopedNames)
+	}
+	return e.filterNativeDefinitionsForWorkspaceExecution(ctx, actor, defs)
+}
+
+func withoutRoleScopedEntityDefinitions(defs []llm.ToolDefinition, roleScopedNames map[string]struct{}) []llm.ToolDefinition {
+	if len(roleScopedNames) == 0 {
+		return defs
 	}
 	filtered := make([]llm.ToolDefinition, 0, len(defs))
 	for _, def := range defs {
@@ -349,7 +356,7 @@ func (e *Executor) filterToolDefinitionsForActorInContext(ctx context.Context, a
 		}
 		filtered = append(filtered, def)
 	}
-	return e.filterNativeDefinitionsForWorkspaceExecution(ctx, actor, filtered)
+	return filtered
 }
 
 func (e *Executor) ToolCapabilitiesForActor(actor models.AgentConfig, names []string, requestAllowed map[string]struct{}) toolcapabilities.Set {

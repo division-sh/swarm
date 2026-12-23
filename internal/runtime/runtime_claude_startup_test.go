@@ -687,7 +687,11 @@ func TestValidateClaudeMCPToolsForManagedAgents_StartupPromptMatchesCanonicalNor
 		}
 		configHash, _ := providerCheckHash(cfg)
 		targetKey, _ := providerCheckHash(target)
-		group, _ := providerCheckHash([]string{profile.Provider, credential.Key, credential.Value})
+		group, _ := providerStartupCredentialSeal(profile, credential)
+		model, err := llmselection.ResolveModel(profile, llmselection.ModelResolution{Model: target.Actor.Model, Models: cfg.LLM.Models})
+		if err != nil {
+			t.Fatal(err)
+		}
 		response := &llm.Response{CLIInventory: llm.CLIInventoryValid, MCPServers: map[string]string{"runtime-tools": "connected"}}
 		for _, tool := range planned {
 			if !tool.Capability.Visible || !tool.Capability.Callable {
@@ -705,7 +709,9 @@ func TestValidateClaudeMCPToolsForManagedAgents_StartupPromptMatchesCanonicalNor
 		}
 		input := providerCheckTestInput{checks: &ManagedProviderBootChecks{
 			config: configHash, source: artifact.BundleHash(), starts: map[string]json.RawMessage{key: raw},
-			keys: map[string]llmselection.Profile{group: profile}, targets: map[string]struct{}{targetKey: {}},
+			credentialSeals: map[string]llmselection.Profile{group: profile},
+			answers:         map[providerStartupAnswerKey]struct{}{{group, model.ConcreteModel}: {}},
+			targets:         map[string]struct{}{targetKey: {}},
 		}, credentials: resolver}
 		beforeStarts, beforeCalls := len(probe.calls), len(exec.executed)
 		if err := validateClaudeMCPToolsForManagedAgents(ctx, cfg, source, binding, probe, turns, exec, manager, input); err != nil {
@@ -841,9 +847,11 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 	if len(wantRuns) != 0 {
 		t.Fatalf("unexamined live runs = %#v", wantRuns)
 	}
-	t.Run("one_answer_per_credential_and_stale_inputs", func(t *testing.T) {
+	t.Run("one_answer_per_model_and_credential_and_stale_inputs", func(t *testing.T) {
 		var calls atomic.Int32
 		var refused atomic.Bool
+		var modelRefusal atomic.Int32
+		var distinctCalls atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			calls.Add(1)
 			if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer check-credential" {
@@ -855,11 +863,31 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":{"message":"rejected check-credential"}}`))
 				return
 			}
+			var body struct{ Model string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			switch body.Model {
+			case "check-model":
+			case "distinct-model":
+				distinctCalls.Add(1)
+				if status := modelRefusal.Load(); status != 0 {
+					w.WriteHeader(int(status))
+					_, _ = w.Write([]byte(`{"error":{"message":"model not served for this credential"}}`))
+					return
+				}
+			default:
+				t.Errorf("unexpected startup model %q", body.Model)
+			}
 			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
 		}))
 		defer server.Close()
 		cfg := &config.Config{LLM: config.LLMConfig{Backend: llmselection.BackendOpenAICompatible,
-			Models:           llmselection.ModelAliases{llmselection.ModelAliasRegular: {llmselection.BackendOpenAICompatible: "check-model"}},
+			Models: llmselection.ModelAliases{
+				llmselection.ModelAliasRegular:  {llmselection.BackendOpenAICompatible: "check-model"},
+				llmselection.ModelAliasCheap:    {llmselection.BackendOpenAICompatible: "check-model"},
+				llmselection.ModelAliasFrontier: {llmselection.BackendOpenAICompatible: "distinct-model"},
+			},
 			OpenAICompatible: config.OpenAICompatibleConfig{BaseURL: server.URL + "/v1"},
 		}}
 		profile, err := cfg.LLMBackendProfile()
@@ -879,9 +907,12 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 		}
 		source := semanticview.Wrap(&runtimecontracts.WorkflowContractBundle{SourceArtifact: artifact})
 		var targets []ManagedProviderCheckTarget
-		for _, candidate := range candidates {
+		for i, candidate := range candidates {
 			actor := candidate.config
 			actor.LLMBackend, actor.Model = profile.ID, llmselection.ModelAliasRegular
+			if i != 0 {
+				actor.Model = llmselection.ModelAliasCheap
+			}
 			resolved, err := llm.ResolveAgentExecution(executionposture.Live, profile, cfg.LLM.Models, actor)
 			if err != nil {
 				t.Fatal(err)
@@ -894,7 +925,7 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 		options := WorkflowContractValidationOptions{LLMProfile: profile, ProviderCredentials: credentials}
 		checks, err := ObserveManagedProviderBootChecks(context.Background(), cfg, source, options, targets, nil, nil, nil, "")
 		if err != nil || calls.Load() != 1 {
-			t.Fatalf("two actors sharing one provider/credential made %d calls: %v", calls.Load(), err)
+			t.Fatalf("two aliases for one concrete model made %d calls: %v", calls.Load(), err)
 		}
 		resolver := llm.NewProviderCredentialResolver(credentials)
 		if err := checks.ValidateConfiguration(context.Background(), cfg, resolver); err != nil {
@@ -923,12 +954,15 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 		if err := checks.validateTargets(context.Background(), cfg, resolver, required); err != nil {
 			t.Fatal(err)
 		}
-		for _, missing := range []string{"target", "answer"} {
+		for _, missing := range []string{"target", "credential seal", "answer"} {
 			copy := *checks
-			if missing == "target" {
+			switch missing {
+			case "target":
 				copy.targets = nil
-			} else {
-				copy.keys = nil
+			case "credential seal":
+				copy.credentialSeals = nil
+			case "answer":
+				copy.answers = nil
 			}
 			if err := copy.validateTargets(context.Background(), cfg, resolver, required); err == nil {
 				t.Fatalf("missing %s coverage accepted an unchecked API target", missing)
@@ -953,6 +987,40 @@ func TestManagedProviderPreflightKeepsSamePlanLiveRunsDistinct(t *testing.T) {
 		failure, ok := runtimefailures.As(err)
 		if !ok || failure.Failure.Class != runtimefailures.ClassAuthenticationNeeded || strings.Contains(err.Error(), "check-credential") || calls.Load() != 2 {
 			t.Fatalf("startup provider refusal lost its class, leaked its credential or repeated: calls=%d", calls.Load())
+		}
+		refused.Store(false)
+		second := targets[1]
+		second.Actor.Model = llmselection.ModelAliasFrontier
+		resolved, err := llm.ResolveAgentExecution(executionposture.Live, profile, cfg.LLM.Models, second.Actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second.Actor = resolved.Actor
+		distinct := append(slices.Clone(targets), second)
+		checks, err = ObserveManagedProviderBootChecks(t.Context(), cfg, source, options, distinct, nil, nil, nil, "")
+		if err != nil || len(checks.answers) != 2 || calls.Load() != 4 || distinctCalls.Load() != 1 {
+			t.Fatalf("distinct model census calls=%d distinct=%d err=%v", calls.Load(), distinctCalls.Load(), err)
+		}
+		required = append(required, managedProviderPreflightAgent{config: second.Actor, plan: second.Plan})
+		if err := checks.validateTargets(t.Context(), cfg, resolver, required); err != nil {
+			t.Fatal(err)
+		}
+		for key := range checks.answers {
+			if key.concreteModel == "distinct-model" {
+				delete(checks.answers, key)
+			}
+		}
+		if err := checks.validateTargets(t.Context(), cfg, resolver, required); err == nil || calls.Load() != 4 {
+			t.Fatalf("missing concrete receipt reused the other model's answer: %v", err)
+		}
+		for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+			modelRefusal.Store(int32(status))
+			before := calls.Load()
+			_, err := ObserveManagedProviderBootChecks(t.Context(), cfg, source, options, distinct, nil, nil, nil, "")
+			failure, ok := runtimefailures.As(err)
+			if !ok || failure.Failure.Detail.Attributes["status"] != status || calls.Load() != before+2 {
+				t.Fatalf("startup did not refuse the distinct model's HTTP %d without retry: %v", status, err)
+			}
 		}
 	})
 
