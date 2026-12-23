@@ -3167,10 +3167,11 @@ func runnablePipelinePresence(ctx context.Context,
 }
 
 func pipelineCandidateParked(ctx context.Context, runID string, parked func(context.Context, string) (bool, error)) (bool, error) {
-	if mutationlog.StartupHeld(ctx, runID) {
-		return true, nil
+	isParked, err := parked(ctx, runID)
+	if err != nil {
+		return isParked, err
 	}
-	return parked(ctx, runID)
+	return isParked || mutationlog.StartupHeld(ctx, runID), nil
 }
 
 func observeRunnablePipelineCandidate(out *runtimepipelineobligation.GlobalWorkPresence, query runtimepipelineobligation.ClaimQuery, candidate pipelineCandidate) bool {
