@@ -54,6 +54,9 @@ type FlowRunReconciliation struct {
 	LandingRun
 	Created           bool
 	CommittedMutation MutationDisposition
+	// RetainedForkHandoff identifies the landing for standing startup only.
+	// It does not admit execution, even when the landing is live.
+	RetainedForkHandoff bool
 }
 
 type FlowRunOwner interface {

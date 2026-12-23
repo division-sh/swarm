@@ -129,7 +129,7 @@ func (am *AgentManager) finalizeAbsentCommittedAgentReadiness(ctx context.Contex
 	case runtimeLifecycleShuttingDown, runtimeLifecycleResetting:
 		return errRuntimeShuttingDown
 	}
-	return nil
+	return am.attachContinuedForkAgent(ctx, identity)
 }
 
 func (am *AgentManager) committedRouteFinalizeError(ctx context.Context, identity runtimeagentidentity.Identity, cause error) error {

@@ -203,6 +203,10 @@ func (s *processLifecycleSupervisor) finishContinuedRun(lease *worklifetime.Leas
 		err = errors.New("continued run has no loaded recovery owner")
 		return
 	}
+	stage = "attach_live_fork"
+	if err = use.Runtime().ReconcileContinuedForkAttachment(use.WorkContext(), runID); err != nil {
+		return
+	}
 	stage = "recover_work"
 	recovery := use.Runtime().RunControl.RecoverContinuedRun(use.WorkContext(), runID)
 	err = recovery.Err
