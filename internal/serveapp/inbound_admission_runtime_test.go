@@ -46,6 +46,72 @@ func TestInboundAdmissionSupportedSurfacePolicyMatrixSQLiteAndPostgres(t *testin
 	}
 }
 
+func TestInboundShopifyProviderBodyEventPathVerifiesThroughCLI(t *testing.T) {
+	verifyShopifyMappingThroughCLI(t, []string{"order_received"}, `
+normalized_events:
+  - event: order_received
+    fields:
+      order_id: {from: event.id, schema: {type: integer}}
+`)
+}
+
+func TestInboundShopifyDisjointValueRulesVerifyThroughCLI(t *testing.T) {
+	for _, tc := range []struct {
+		name, paid, other string
+	}{
+		{"equals_equals", "equals: {status: paid}", "equals: {status: pending}"},
+		{"equals_one_of", "equals: {status: paid}", "one_of: {status: [pending, cancelled]}"},
+		{"one_of_one_of", "one_of: {status: [paid, refunded]}", "one_of: {status: [pending, cancelled]}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verifyShopifyMappingThroughCLI(t, []string{"order_paid", "order_pending"}, fmt.Sprintf(`
+normalized_events:
+  - event: order_paid
+    fields: {order_id: {from: id, schema: {type: integer}}}
+    when: {%s}
+  - event: order_pending
+    fields: {order_id: {from: id, schema: {type: integer}}}
+    when: {%s}
+`, tc.paid, tc.other))
+		})
+	}
+}
+
+func verifyShopifyMappingThroughCLI(t *testing.T, events []string, mapping string) {
+	t.Helper()
+	isolateCLIAPIConfigEnv(t)
+	root := filepath.Join(t.TempDir(), "shopify-mapping")
+	writeWorkflowValidationFixtureFile(t, filepath.Join(root, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+	var inputs, nodes strings.Builder
+	inputs.WriteString("stages: []\ninputs:\n  - inbound.shopify.raw\n")
+	nodes.WriteString("receiver:\n")
+	for _, event := range events {
+		fmt.Fprintf(&inputs, "  - inbound.shopify.%s\n", event)
+		fmt.Fprintf(&nodes, "  inbound.shopify.%s: {}\n", event)
+	}
+	writeWorkflowValidationFixtureFile(t, filepath.Join(root, "schema.yaml"), inputs.String())
+	writeWorkflowValidationFixtureFile(t, filepath.Join(root, "nodes.yaml"), nodes.String())
+	if _, err := packartifact.ImportEmbeddedPack(root, "shopify", packfixture.EmbeddedBase(t)); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(root, "shopify", "manifest.yaml")
+	body, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowValidationFixtureFile(t, manifest, strings.Replace(string(body), "emit_events: [raw]", "emit_events: [raw, "+strings.Join(events, ", ")+"]", 1))
+	trigger := filepath.Join(root, "shopify", "trigger.yaml")
+	body, err = os.ReadFile(trigger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowValidationFixtureFile(t, trigger, string(body)+mapping)
+	var stdout, stderr bytes.Buffer
+	if code := executeCLIFrom(t.Context(), repoRootForTest(), []string{"verify", root, "--portable"}, &stdout, &stderr, nil); code != 0 {
+		t.Fatalf("Shopify provider-body mapping verify exit=%d: %s%s", code, &stdout, &stderr)
+	}
+}
+
 func TestPrivateScenarioProviderPublicationResolvesTemplatedRawName(t *testing.T) {
 	ctx, err := scenarioexecution.WithPrivateHostScope(t.Context(), "ab983bda-f736-434a-9766-ab923b69d8f8")
 	if err != nil {
@@ -299,6 +365,39 @@ func runInboundAdmissionSupportedSurfacePolicyMatrix(t *testing.T, backend strin
 			t.Fatal("typed form projection did not preserve the raw body's redaction")
 		}
 	})
+	t.Run("shopify_literal_and_disjoint_values", func(t *testing.T) {
+		for i, tc := range []struct{ status, typed string }{
+			{"paid", "inbound.shopify.order_paid"},
+			{"pending", "inbound.shopify.order_pending"},
+			{"unknown", ""},
+		} {
+			id := 41 + i
+			body := []byte(fmt.Sprintf(`{"id":999,"status":"opposite","event":{"id":%d,"status":%q}}`, id, tc.status))
+			headers := signedInboundAdmissionProviderHeaders(t, "shopify", "shopify-secret", baseURL+"/webhooks/"+alias+"/shopify", body,
+				map[string]string{"X-Shopify-Webhook-Id": "shopify-typed-" + strconv.Itoa(id), "X-Shopify-Topic": "orders/create"})
+			status, response := sendInboundAdmissionSupportedRequest(t, baseURL, alias, "shopify", body, headers)
+			if status != http.StatusAccepted {
+				t.Fatalf("Shopify %s status=%d response=%s, want 202", tc.status, status, response)
+			}
+			accepted := decodeInboundAdmissionPublicationResponse(t, response)
+			want := []string{"inbound.shopify.raw"}
+			if tc.typed != "" {
+				want = append(want, tc.typed)
+			}
+			if !slices.Equal(accepted.EventNames, want) || len(accepted.EventIDs) != len(want) {
+				t.Fatalf("Shopify %s published %v, want %v", tc.status, accepted.EventNames, want)
+			}
+			if tc.typed != "" {
+				var typed struct {
+					Payload map[string]any `json:"payload"`
+				}
+				requireServedJSONRPCResult(t, baseURL+"/v1/rpc", "event.get", map[string]any{"event_id": accepted.EventIDs[1]}, &typed)
+				if got := typed.Payload["order_id"]; got != float64(id) {
+					t.Fatalf("Shopify %s order_id=%v, want event.id=%d", tc.status, got, id)
+				}
+			}
+		}
+	})
 	bundleHash := servedEventPublishFixtureBundleHash(t, sourceRoot)
 	t.Run("missing_required_field", func(t *testing.T) {
 		const canary = "synthetic-webhook-value-must-not-be-logged"
@@ -541,6 +640,8 @@ func runInboundAdmissionSupportedSurfacePolicyMatrix(t *testing.T, backend strin
 				}
 			} else if test.provider == "twilio" {
 				want++
+			} else if test.provider == "shopify" {
+				want += 3
 			}
 			if err != nil || count != want {
 				t.Fatalf("%s persisted count=%d err=%v, want %d", eventName, count, err, want)

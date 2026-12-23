@@ -154,6 +154,8 @@ inputs:
   - inbound.twilio.raw
   - inbound.twilio.message
   - inbound.shopify.raw
+  - inbound.shopify.order_paid
+  - inbound.shopify.order_pending
   - inbound.typeform.raw
   - inbound.acme_public.raw
   - inbound.partner_auth.raw
@@ -167,17 +169,7 @@ inputs:
 	for _, provider := range []string{"telegram", "intercom", "stripe", "twilio", "shopify", "typeform"} {
 		copyTree(t, filepath.Join(RepoRoot(t), "packs", "providers", provider), filepath.Join(root, "matrix", provider))
 	}
-	for _, file := range []string{"manifest.yaml", "trigger.yaml"} {
-		name := "matrix/twilio/" + file
-		body, err := os.ReadFile(filepath.Join(root, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		switch file {
-		case "manifest.yaml":
-			body = []byte(strings.Replace(string(body), "emit_events: [raw]", "emit_events: [raw, message]", 1))
-		case "trigger.yaml":
-			body = append(body, `
+	extendInboundAdmissionMapping(t, root, "twilio", "message", `
 redact_keys: [Masked]
 normalized_events:
   - event: message
@@ -188,10 +180,16 @@ normalized_events:
       masked: {from: Masked, schema: {type: string}, optional: true}
     when:
       equals: {Mode: typed}
-`...)
-		}
-		writeClosedVariantFile(t, root, name, string(body))
-	}
+`)
+	extendInboundAdmissionMapping(t, root, "shopify", "order_paid, order_pending", `
+normalized_events:
+  - event: order_paid
+    fields: {order_id: {from: event.id, schema: {type: integer}}}
+    when: {equals: {event.status: paid}}
+  - event: order_pending
+    fields: {order_id: {from: event.id, schema: {type: integer}}}
+    when: {one_of: {event.status: [pending, cancelled]}}
+`)
 	for _, provider := range []struct{ name, policy, capabilities string }{
 		{"acme_public", "delivery_id: {json_path: $.id, required: true}\n", ""},
 		{"partner_auth", "secret: {required: true}\nsignature: {type: hmac_sha256, header: X-Partner-Signature, signed_payload: raw_body}\ndelivery_id: {header: X-Partner-Delivery, required: true}\n", ", verify_secret: webhook_signing_secret"},
@@ -207,8 +205,25 @@ normalized_events:
 	return root
 }
 
+func extendInboundAdmissionMapping(t testing.TB, root, provider, outputs, mapping string) {
+	t.Helper()
+	for _, file := range []string{"manifest.yaml", "trigger.yaml"} {
+		name := "matrix/" + provider + "/" + file
+		body, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file == "manifest.yaml" {
+			body = []byte(strings.Replace(string(body), "emit_events: [raw]", "emit_events: [raw, "+outputs+"]", 1))
+		} else {
+			body = append(body, mapping...)
+		}
+		writeClosedVariantFile(t, root, name, string(body))
+	}
+}
+
 func inboundAdmissionNodes() string {
-	events := []string{"inbound.telegram.raw", "inbound.telegram.text_message", "inbound.intercom.raw", "inbound.stripe.raw", "inbound.twilio.raw", "inbound.twilio.message", "inbound.shopify.raw", "inbound.typeform.raw", "inbound.acme_public.raw", "inbound.partner_auth.raw", "inbound.partner_open.raw", "inbound.partner_ack.raw"}
+	events := []string{"inbound.telegram.raw", "inbound.telegram.text_message", "inbound.intercom.raw", "inbound.stripe.raw", "inbound.twilio.raw", "inbound.twilio.message", "inbound.shopify.raw", "inbound.shopify.order_paid", "inbound.shopify.order_pending", "inbound.typeform.raw", "inbound.acme_public.raw", "inbound.partner_auth.raw", "inbound.partner_open.raw", "inbound.partner_ack.raw"}
 	var out strings.Builder
 	out.WriteString("matrix-sink:\n")
 	for _, event := range events {

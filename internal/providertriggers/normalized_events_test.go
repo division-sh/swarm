@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
+	runtimepaths "github.com/division-sh/swarm/internal/runtime/core/paths"
 	runtimeprovideroutput "github.com/division-sh/swarm/internal/runtime/core/provideroutput"
 	"github.com/division-sh/swarm/internal/runtime/eventschema"
 	"github.com/division-sh/swarm/internal/runtime/triggergeneration"
@@ -253,7 +254,7 @@ func TestAdmittedSemanticDigestRetainsRedactedConsumedValues(t *testing.T) {
 }
 
 func TestNormalizedEventManifestRejectsHostileProjectionSyntax(t *testing.T) {
-	for _, path := range []string{"$.message.text", "message..text", "payload.message.text", "entity.id", "message[0].text", "message.text == 'x'"} {
+	for _, path := range []string{"$.message.text", "message..text", "message[0].text", "message.text == 'x'"} {
 		t.Run(path, func(t *testing.T) {
 			manifest := normalizedEventTestManifest()
 			field := manifest.NormalizedEvents[0].Fields["text"]
@@ -261,6 +262,35 @@ func TestNormalizedEventManifestRejectsHostileProjectionSyntax(t *testing.T) {
 			manifest.NormalizedEvents[0].Fields["text"] = field
 			if err := manifest.Validate(); err == nil {
 				t.Fatalf("Validate accepted hostile path %q", path)
+			}
+		})
+	}
+}
+
+func TestNormalizedEventReadsLiteralBodyRoots(t *testing.T) {
+	for _, root := range []string{"event", "payload", "entity", "_entity"} {
+		t.Run(root, func(t *testing.T) {
+			path := root + ".text"
+			if _, err := runtimepaths.ParseStrictRelative(path); err == nil {
+				t.Fatalf("ordinary relative paths began accepting %s as a root", root)
+			}
+			manifest := normalizedEventTestManifest()
+			output := &manifest.NormalizedEvents[0]
+			field := output.Fields["text"]
+			field.From = path
+			output.Fields["text"] = field
+			output.When = NormalizedEventWhen{
+				Exists: []string{root + ".status"},
+				Absent: []string{root + ".deleted"},
+				Equals: map[string]string{root + ".status": "open"},
+				OneOf:  map[string][]string{root + ".kind": {"message"}},
+			}
+			delivery, err := manifest.Accept(Request{Payload: map[string]any{
+				"message": map[string]any{"message_id": json.Number("7"), "chat": map[string]any{"id": json.Number("42")}, "text": "wrong body field"},
+				root:      map[string]any{"text": "literal body field", "status": "open", "kind": "message"},
+			}})
+			if err != nil || len(delivery.Events) != 2 || delivery.Events[1].Payload["text"] != "literal body field" {
+				t.Fatalf("literal path %s did not resolve on the provider body: %+v, %v", path, delivery, err)
 			}
 		})
 	}
@@ -544,15 +574,29 @@ func TestNormalizedEventFiniteSemanticsAreDeeplyImmutable(t *testing.T) {
 	}
 }
 
-func TestNormalizedEventOneOfDoesNotProveBranchExclusivity(t *testing.T) {
-	manifest := normalizedEventTestManifest()
-	manifest.NormalizedEvents[0].When.OneOf = map[string][]string{"message.chat.type": {"private"}}
-	copy := manifest.NormalizedEvents[0]
-	copy.Event = "message_copy"
-	copy.When.OneOf = map[string][]string{"message.chat.type": {"group"}}
-	manifest.NormalizedEvents = append(manifest.NormalizedEvents, copy)
-	if err := manifest.Validate(); err == nil || !strings.Contains(err.Error(), "can match the same payload") {
-		t.Fatalf("Validate error = %v, want exists/absent exclusivity requirement", err)
+func TestNormalizedEventRequiresExactValueDisjointness(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		values     []string
+		exclusive  bool
+	}{
+		{"disjoint", "message.chat.type", []string{"group"}, true},
+		{"overlap", "message.chat.type", []string{"private", "group"}, false},
+		{"different_paths", "message.sender.type", []string{"group"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := normalizedEventTestManifest()
+			manifest.NormalizedEvents[0].When.OneOf = map[string][]string{"message.chat.type": {"private"}}
+			candidate := manifest.NormalizedEvents[0]
+			candidate.Event = "message_copy"
+			candidate.When.OneOf = map[string][]string{tc.path: tc.values}
+			manifest.NormalizedEvents = append(manifest.NormalizedEvents, candidate)
+			if err := manifest.Validate(); tc.exclusive && err != nil {
+				t.Fatalf("disjoint exact values were refused: %v", err)
+			} else if !tc.exclusive && (err == nil || !strings.Contains(err.Error(), "can match the same payload")) {
+				t.Fatalf("unproved separation error = %v, want overlap refusal", err)
+			}
+		})
 	}
 }
 

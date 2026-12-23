@@ -88,6 +88,24 @@ func Parse(text string) Path {
 // already selected value. Unlike Parse, it rejects empty segments and runtime
 // expression roots instead of silently normalizing them.
 func ParseStrictRelative(text string) (Path, error) {
+	path, err := ParseStrictBodyRelative(text)
+	if err != nil {
+		return Path{}, err
+	}
+	first := path.Segments[0]
+	if root := parseRoot(first); root != RootUnknown {
+		return Path{}, fmt.Errorf("relative dotted path %q must not use runtime namespace %q", path.Raw, first)
+	}
+	switch first {
+	case "entity", "_entity":
+		return Path{}, fmt.Errorf("relative dotted path %q uses a retired root; use state.<declared field> or instance.id, instance.stage, instance.path in expressions", path.Raw)
+	}
+	return path, nil
+}
+
+// ParseStrictBodyRelative parses the same lexical path without interpreting
+// any segment as a runtime expression root.
+func ParseStrictBodyRelative(text string) (Path, error) {
 	raw := strings.TrimSpace(text)
 	if raw == "" {
 		return Path{}, fmt.Errorf("relative dotted path is required")
@@ -106,13 +124,6 @@ func ParseStrictRelative(text string) (Path, error) {
 			return Path{}, fmt.Errorf("relative dotted path %q contains unsupported segment %q", raw, part)
 		}
 		segments = append(segments, part)
-	}
-	if root := parseRoot(segments[0]); root != RootUnknown {
-		return Path{}, fmt.Errorf("relative dotted path %q must not use runtime namespace %q", raw, segments[0])
-	}
-	switch segments[0] {
-	case "entity", "_entity":
-		return Path{}, fmt.Errorf("relative dotted path %q uses a retired root; use state.<declared field> or instance.id, instance.stage, instance.path in expressions", raw)
 	}
 	return Path{Root: RootUnknown, Segments: segments, Raw: raw}, nil
 }
