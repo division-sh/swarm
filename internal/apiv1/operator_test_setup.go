@@ -115,10 +115,7 @@ func executeTestSetupEntities(ctx context.Context, req Request, opts TestSetupHa
 		}
 		result, setupErr := setup.SetupScenarioEntities(ctx, request)
 		if !result.Acknowledged || result.RunID != request.RunID {
-			if details, ok := scenarioSetupPriceRefusal(setupErr); ok {
-				return apiidempotency.Completion{}, NewApplicationError(WorkflowRunModelPriceMissingCode, false, details)
-			}
-			return apiidempotency.Completion{}, errors.Join(setupErr, fmt.Errorf("test.setup_entities commit was not acknowledged for the selected run"))
+			return apiidempotency.Completion{}, unacknowledgedScenarioSetupError(setupErr)
 		}
 		if setupErr != nil {
 			postCommitErr = setupErr
@@ -146,18 +143,15 @@ func executeTestSetupEntities(ctx context.Context, req Request, opts TestSetupHa
 	return result, postCommitErr
 }
 
-func scenarioSetupPriceRefusal(err error) (map[string]any, bool) {
-	if _, ok := runlifecycle.SourcePriceRefusalDetail(err); !ok {
-		return nil, false
-	}
-	if !failures.OnlyBranches(err, func(branch error) bool {
+func unacknowledgedScenarioSetupError(err error) error {
+	if _, ok := runlifecycle.SourcePriceRefusalDetail(err); ok && failures.OnlyBranches(err, func(branch error) bool {
 		failure, ok := branch.(*failures.Error)
 		return ok && failure.Failure.Detail.Code == "run_model_price_missing"
 	}) {
-		return nil, false
+		failure, _ := failures.As(err)
+		return NewApplicationError(WorkflowRunModelPriceMissingCode, false, failure.Failure.Detail.Attributes)
 	}
-	failure, _ := failures.As(err)
-	return failure.Failure.Detail.Attributes, true
+	return errors.Join(err, fmt.Errorf("test.setup_entities commit was not acknowledged for the selected run"))
 }
 
 func testSetupEntitiesRequestFromParams(params map[string]any, now time.Time) (runtimepipeline.ScenarioSetupRequest, bundleIdentityParam, error) {
