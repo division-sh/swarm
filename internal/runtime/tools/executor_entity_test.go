@@ -450,9 +450,9 @@ func TestRoleScopedEntityTools_CurrentEntityEligibilityFiltersTurnSurface(t *tes
 	ctx, exec, _ := newEntityToolTestHarnessWithBundleAndLegacyAccess(t, actor, bundle, false)
 	source := semanticview.Wrap(bundle)
 	native := runtimetools.NativeToolAdmissionOptions{ProviderContract: llm.ClaudeCLIProviderContract()}
-	local, localCaps, err := runtimetools.PrepareActorToolAdmission(ctx, source, actor, nil, native)
-	if _, ok := localCaps.Capability("read_state"); err != nil || !ok || roleScopedToolDefinitionMap(local)["read_state"].Name != "read_state" {
-		t.Fatalf("local checks lost the entity reader: %v", err)
+	local, localCaps, admissionErr := runtimetools.PrepareActorToolAdmission(ctx, source, actor, nil, native)
+	if _, ok := localCaps.Capability("read_state"); admissionErr != nil || !ok || roleScopedToolDefinitionMap(local)["read_state"].Name != "read_state" {
+		t.Fatalf("local checks lost the entity reader: %v", admissionErr)
 	}
 	start, startCaps, admissionErr := runtimetools.PrepareActorStartupToolAdmission(ctx, source, actor, nil, native)
 	if admissionErr != nil || !reflect.DeepEqual(roleScopedToolDefinitionMap(start), roleScopedToolDefinitionMap(exec.ToolDefinitionsForActorInContext(ctx, actor))) {
