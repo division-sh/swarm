@@ -10,6 +10,7 @@ import (
 	runtimeagentidentity "github.com/division-sh/swarm/internal/runtime/core/agentidentity"
 	runtimeflowidentity "github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"sort"
@@ -107,7 +108,7 @@ func FilterDynamicFlowRuntimeReadiness(ctx context.Context, projection runtimepi
 				}
 				ownershipCache[runID] = ownership
 			}
-			if !ownership {
+			if !ownership || mutationlog.StartupHeld(ctx, runID) {
 				continue
 			}
 			filtered = append(filtered, item)

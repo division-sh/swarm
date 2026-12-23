@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/diaglog"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	runtimemanager "github.com/division-sh/swarm/internal/runtime/manager"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimestanding "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	runtimetimerobligation "github.com/division-sh/swarm/internal/runtime/timerobligation"
 )
@@ -358,6 +360,9 @@ func inspectStartupRecoverySnapshot(ctx context.Context, request StartupRecovery
 	if err != nil {
 		return snapshot, fmt.Errorf("inspect timer obligations: %w", err)
 	}
+	obligations.Runs = slices.DeleteFunc(slices.Clone(obligations.Runs), func(run runtimetimerobligation.RunObligations) bool {
+		return mutationlog.StartupHeld(ctx, run.RunID)
+	})
 	snapshot.TimerObligations = obligations
 	snapshot.StartupBlockingTimers += obligations.GlobalTotals().RecoverableCount
 	for _, run := range obligations.Runs {
@@ -434,6 +439,9 @@ func partitionDeliveryRecoveryInventory(
 	blocking := runtimedelivery.RecoveryInventory{}
 	standing := 0
 	for _, run := range inventory.Runs {
+		if mutationlog.StartupHeld(ctx, run.RunID) {
+			continue
+		}
 		scope, err := flows.LoadRunLiveScope(ctx, run.RunID)
 		if err != nil {
 			return runtimedelivery.RecoveryInventory{}, 0, fmt.Errorf("classify flow delivery obligations for run %s: %w", run.RunID, err)

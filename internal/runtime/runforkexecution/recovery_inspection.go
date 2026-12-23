@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
@@ -43,6 +44,9 @@ func InspectSelectedForkRecoveries(ctx context.Context, reader SelectedForkRecov
 		fact, err := admitSelectedRecoverySource(ctx, reader, entry)
 		if err != nil {
 			return nil, err
+		}
+		if mutationlog.StartupHeld(ctx, entry.Binding.ForkRunID) {
+			continue
 		}
 		evidence, err := reader.InspectSelectedForkRecovery(ctx, entry)
 		if err != nil {

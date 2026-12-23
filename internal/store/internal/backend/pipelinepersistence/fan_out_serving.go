@@ -11,6 +11,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
 	"github.com/division-sh/swarm/internal/runtime/manager"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/internal/backend/agentpersistence"
@@ -242,7 +243,7 @@ func observeFanOutCandidateTx(ctx context.Context, tx *sql.Tx, postgres bool, no
 		if ownership == 0 {
 			return startupownership.FanOutCandidate{}, false, errors.New("fan-out candidate has no exact grant ownership observation")
 		}
-		if ownership == manager.RunExecutionOwned {
+		if ownership == manager.RunExecutionOwned && !mutationlog.StartupHeld(ctx, candidate.Key.RunID) {
 			return candidate, true, nil
 		}
 		// A foreign or unacknowledged first header cannot hide later owned work.

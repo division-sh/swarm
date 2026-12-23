@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 )
 
 // RunExecutionOwnership is an observation, not permission retained across an
@@ -42,6 +44,9 @@ func inspectRunExecutionOwnership(ctx context.Context, persistence AgentLifecycl
 	}
 	if result != RunExecutionOwned && result != RunExecutionForeign && result != RunExecutionOtherNormalSource {
 		return 0, errors.New("run execution ownership returned an invalid disposition")
+	}
+	if mutationlog.StartupHeld(ctx, runID) {
+		return RunExecutionForeign, nil
 	}
 	return result, nil
 }

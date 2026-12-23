@@ -22,6 +22,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/fanoutbarrier"
 	"github.com/division-sh/swarm/internal/runtime/gateruntime"
 	"github.com/division-sh/swarm/internal/runtime/joinruntime"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/sourceartifact"
@@ -69,7 +70,7 @@ func AdmitPinnedSources(ctx context.Context, reader UpgradeReader, candidate sem
 		if !available.Available() {
 			return nil, fmt.Errorf("bundle upgrade source unavailable: %s", available.DetailString())
 		}
-		if available.Status == string(runlifecycle.StatePaused) {
+		if available.Status == string(runlifecycle.StatePaused) || mutationlog.StartupHeld(ctx, available.RunID) {
 			continue
 		}
 		current := plan.Sources[available.BundleHash]

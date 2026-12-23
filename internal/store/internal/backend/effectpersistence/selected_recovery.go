@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	"github.com/google/uuid"
 )
@@ -86,4 +88,57 @@ func selectedRecoveryCandidates(ctx context.Context, tx *sql.Tx, postgres bool, 
 		return nil, err
 	}
 	return candidates, nil
+}
+
+func (s *EffectPostgresOwner) QuiesceSelectedForkEffectsTx(ctx context.Context, mutation *mutationprotocol.Attempt, executionID string, req runtimeeffects.RecoveryRequest) (runtimeeffects.RecoverySummary, error) {
+	return quiesceSelectedForkEffects(ctx, mutation, true, executionID, req)
+}
+
+func (s *EffectSQLiteOwner) QuiesceSelectedForkEffectsTx(ctx context.Context, mutation *mutationprotocol.Attempt, executionID string, req runtimeeffects.RecoveryRequest) (runtimeeffects.RecoverySummary, error) {
+	return quiesceSelectedForkEffects(ctx, mutation, false, executionID, req)
+}
+
+// Settle physical attempts only. Ordinary completion recovery can project
+// replies, release origin work for retry, and append author activity.
+func quiesceSelectedForkEffects(ctx context.Context, mutation *mutationprotocol.Attempt, postgres bool, executionID string, req runtimeeffects.RecoveryRequest) (summary runtimeeffects.RecoverySummary, err error) {
+	err = mutation.WithSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		candidates, err := selectedRecoveryCandidates(ctx, tx, postgres, executionID, req)
+		if err != nil {
+			return err
+		}
+		for _, candidate := range candidates {
+			uncertain, err := quiesceSelectedEffectAttempt(ctx, tx, postgres, candidate, req)
+			if err != nil {
+				return err
+			}
+			if uncertain {
+				summary.OutcomeUncertain++
+			} else {
+				summary.PrelaunchTerminal++
+			}
+		}
+		return nil
+	})
+	return summary, err
+}
+
+func quiesceSelectedEffectAttempt(ctx context.Context, tx *sql.Tx, postgres bool, candidate externalEffectRecoveryCandidate, req runtimeeffects.RecoveryRequest) (bool, error) {
+	if candidate.AuthorityKind != string(runtimeeffects.AuthoritySelectedContractFork) {
+		return false, errors.New("control-only effect recovery crossed the selected execution")
+	}
+	uncertain := recoveryPostlaunch(candidate.State)
+	state, class, code := runtimeeffects.StateTerminalFailure, failures.ClassLifecycleConflict, "effect_recovery_prelaunch_abandoned"
+	if uncertain {
+		state, class, code = runtimeeffects.StateOutcomeUncertain, failures.ClassOutcomeUncertain, "effect_recovery_outcome_unconfirmed"
+	}
+	failure, err := externalEffectRecoveryFailure(class, code, req.Now())
+	if err != nil {
+		return false, err
+	}
+	changed, projected, err := recoverGenericExternalEffectCandidateTx(ctx, tx, candidate, string(state), failure, req.Now(), postgres)
+	if err != nil || !changed || projected {
+		return false, errors.Join(err, fmt.Errorf("control-only recovery failed to settle the exact effect attempt"))
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM runtime_effect_budget_reservations WHERE attempt_id=$1`, candidate.AttemptID)
+	return uncertain, err
 }

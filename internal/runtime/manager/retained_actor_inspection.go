@@ -8,6 +8,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/agenttopology"
 	models "github.com/division-sh/swarm/internal/runtime/core/actors"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
 
@@ -53,7 +54,6 @@ func InspectRetainedActors(ctx context.Context, reader RetainedActorInspectionRe
 		if err := ctx.Err(); err != nil {
 			return inspection, err
 		}
-		inspection.Observed++
 		identity, err := actor.Config.ConcreteIdentity()
 		if err != nil {
 			return inspection, err
@@ -61,6 +61,10 @@ func InspectRetainedActors(ctx context.Context, reader RetainedActorInspectionRe
 		if err := actor.Topology.Validate(); err != nil {
 			return inspection, err
 		}
+		if mutationlog.StartupHeld(ctx, identity.RunID) {
+			continue
+		}
+		inspection.Observed++
 		owned, err := reader.ObserveOrdinaryRunSource(ctx, fact, identity.RunID)
 		if err != nil {
 			return inspection, err

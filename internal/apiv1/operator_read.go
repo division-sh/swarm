@@ -18,6 +18,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 )
 
 type Pinger interface {
@@ -266,6 +267,9 @@ func OperatorRunReadHandlers(opts RunReadHandlerOptions) map[string]MethodHandle
 }
 
 func readRunRuntimeReadiness(ctx context.Context, opts RunReadHandlerOptions, header operatorread.RunHeader) (*RunRuntimeReadiness, error) {
+	if opts.StartupHeld != nil && opts.StartupHeld(header.RunID) && (header.Status == "running" || header.Status == "live" || header.Status == "paused") {
+		return &RunRuntimeReadiness{Reason: mutationlog.StartupHoldReason}, nil
+	}
 	if opts.RuntimeReadiness == nil || (header.Status != "running" && header.Status != "live") {
 		return nil, nil
 	}

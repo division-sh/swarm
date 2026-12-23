@@ -9,6 +9,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/authoractivity"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	"github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
@@ -91,12 +92,23 @@ func (o SelectedContractExecutionOwner) RecoverSelectedForkContexts(ctx context.
 	continuations := make([]runfork.SelectedForkRecoveryResult, 0)
 	var diagnostics error
 	for _, entry := range entries {
+		held := mutationlog.StartupHeld(ctx, entry.Binding.ForkRunID)
+		if held {
+			ordinary, err := o.ordinaryHandoff(ctx, entry.Binding.ForkRunID, entry.Binding)
+			if err != nil {
+				return results, errors.Join(diagnostics, err)
+			}
+			if ordinary {
+				continue // The ordinary pause already committed before upgrade.
+			}
+		}
 		fact, err := admitSelectedRecoverySource(ctx, ports.fork, entry)
 		if err != nil {
 			return results, errors.Join(diagnostics, err)
 		}
 		runCtx := authoractivity.WithScope(correlation.WithSourceArtifactFact(ctx, fact), authoractivity.BundleScope(process.RuntimeInstanceID, entry.BundleHash))
-		result, err := ports.fork.RecoverSelectedFork(runCtx, runcontrol.SelectedForkRecoveryRequest{Entry: entry, Process: process.LeaseStamp(), Effects: req})
+		request := runcontrol.SelectedForkRecoveryRequest{Entry: entry, Process: process.LeaseStamp(), Effects: req, ControlOnly: held}
+		result, err := ports.fork.RecoverSelectedFork(runCtx, request)
 		if result.RunID != entry.Binding.ForkRunID {
 			return results, errors.Join(diagnostics, err, fmt.Errorf("recover selected fork %s: missing or mismatched acknowledged result", entry.Binding.ForkRunID))
 		}
@@ -111,7 +123,7 @@ func (o SelectedContractExecutionOwner) RecoverSelectedForkContexts(ctx context.
 			if err != nil {
 				return results, errors.Join(diagnostics, err)
 			}
-			result, err = o.settleRecoveredSelectedCancellations(runCtx, runcontrol.SelectedForkRecoveryRequest{Entry: entry, Process: process.LeaseStamp(), Effects: req}, result, environment, nil)
+			result, err = o.settleRecoveredSelectedCancellations(runCtx, request, result, environment, nil)
 			if err != nil {
 				return append(results, result), errors.Join(diagnostics, err)
 			}
@@ -121,6 +133,9 @@ func (o SelectedContractExecutionOwner) RecoverSelectedForkContexts(ctx context.
 			}
 		}
 		results = append(results, result)
+		if held && (action != selectedRecoveryControlOnly || err != nil) {
+			return results, errors.Join(diagnostics, err, fmt.Errorf("held selected run %s lacks clean control-only recovery", entry.Binding.ForkRunID))
+		}
 		if action == selectedRecoveryRejectCurrent {
 			return results, errors.Join(diagnostics, err, fmt.Errorf("selected startup encountered unregistered current-process execution"))
 		}
@@ -145,6 +160,7 @@ func (o SelectedContractExecutionOwner) RecoverSelectedForkContexts(ctx context.
 		contexts.mu.Unlock()
 		return results, errors.Join(diagnostics, errors.New("selected recovery owner retired during startup"))
 	}
+	contexts.startupHolds = mutationlog.StartupHeldRuns(ctx)
 	contexts.recovered = true
 	contexts.mu.Unlock()
 	request := SelectedContractExecutionRequest{

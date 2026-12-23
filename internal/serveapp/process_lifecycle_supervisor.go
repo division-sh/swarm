@@ -13,6 +13,7 @@ import (
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/destructivereset"
 	runtimemanager "github.com/division-sh/swarm/internal/runtime/manager"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimerunforkexecution "github.com/division-sh/swarm/internal/runtime/runforkexecution"
 	runtimestartupownership "github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/sourceartifact"
@@ -56,6 +57,7 @@ type processLifecycleSupervisor struct {
 	selectedResetPredecessor    *storeselected.RunFork
 	selectedProcess             *worklifetime.Process
 	continuedRuns               map[string]continuedRunLoad
+	startupHeldRuns             mutationlog.StartupRunHolds
 	selectedRecoveryEnvironment runtimerunforkexecution.SelectedForkRecoveryEnvironment
 	resetContainerRuntime       interface {
 		destructivereset.ManagedContainerRuntime

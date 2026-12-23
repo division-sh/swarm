@@ -9,6 +9,7 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runstate"
@@ -155,6 +156,9 @@ func (a *Adapter) uncalledStartupClaimsTx(ctx context.Context, tx *sql.Tx, proce
 		actor := record.Route.AgentIdentity
 		if record.Status != deliverylifecycle.StatusInProgress || record.SubscriberClass != deliverylifecycle.SubscriberAgent || actor.RunID != record.RunID || actor.Name.AgentID != record.SubscriberID {
 			return nil, fmt.Errorf("uncalled startup candidate differs from its exact claimed actor")
+		}
+		if mutationlog.StartupHeld(ctx, record.RunID) {
+			continue
 		}
 		claim, err := deliverylifecycle.AdmitPersistedClaim(candidate.id, record.RunID, events.EncodeDeliveryRouteIdentity(record.RouteIdentity), record.claimToken, record.ClaimVersion, record.SubscriberClass, record.SubscriberID)
 		if err != nil {
