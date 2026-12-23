@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 
 	"github.com/division-sh/swarm/internal/cli/argcount"
@@ -11,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/packartifact"
 	"github.com/division-sh/swarm/internal/packmodel"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
+	runtimeidentity "github.com/division-sh/swarm/internal/runtime/core/identity"
 	"github.com/spf13/cobra"
 )
 
@@ -36,6 +38,11 @@ type packInventoryReadback struct {
 	BaseDirectories []string                     `json:"base_directories,omitempty" yaml:"base_directories,omitempty"`
 	EffectiveDigest string                       `json:"effective_digest" yaml:"effective_digest"`
 	Packs           []packInventoryEntryReadback `json:"packs" yaml:"packs"`
+}
+
+type packCommandInventory struct {
+	installed *packartifact.EffectivePackInventory
+	project   packadmission.ProviderScope
 }
 
 type packImportReadback struct {
@@ -71,7 +78,7 @@ func newPacksListCommand(_ context.Context, repo string, root rootCommandOptions
 			if err != nil {
 				return returnCLIValidationError(cmd.ErrOrStderr(), err)
 			}
-			readback := packInventoryReadbackFromInventory(inventory)
+			readback := inventory.readback()
 			return renderCLIOutput(cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.output, readback, func(out io.Writer) {
 				writePackInventory(out, readback)
 			}, func() ([]string, error) {
@@ -104,12 +111,11 @@ func newPacksShowCommand(_ context.Context, repo string, root rootCommandOptions
 				return returnCLIValidationError(cmd.ErrOrStderr(), err)
 			}
 			id := args[0]
-			entry, ok := inventory.Lookup(id)
+			provider, pack, ok := inventory.lookup(id)
 			if ok {
-				pack := packInventoryEntryReadbackFromEntry(entry)
-				show := packShowReadback{Pack: pack, ManifestYAML: string(entry.ManifestBody()), Bodies: map[string]string{}}
+				show := packShowReadback{Pack: pack, ManifestYAML: string(provider.ManifestBody()), Bodies: map[string]string{}}
 				for _, role := range []packmodel.BodyRole{packmodel.BodyTrigger, packmodel.BodyConnector, packmodel.BodyChannel} {
-					if body, present := entry.Provider().Body(role); present {
+					if body, present := provider.Body(role); present {
 						show.Bodies[role.FileName()] = string(body.Bytes())
 					}
 				}
@@ -198,34 +204,82 @@ func rootConfigPath(root rootCommandOptions) string {
 	return ""
 }
 
-func loadEffectivePackInventory(opts packCommandOptions) (*packartifact.EffectivePackInventory, error) {
+func loadEffectivePackInventory(opts packCommandOptions) (packCommandInventory, error) {
+	var out packCommandInventory
 	cfgResult, err := LoadRuntimeConfigWithOptions(RuntimeConfigLoadOptions{RepoRoot: opts.repoRoot, ExplicitPath: rootConfigPath(opts.root)})
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	paths, err := resolvePackInventoryPaths(opts, cfgResult)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	base, err := LoadConfiguredPlatformPackBase(opts.repoRoot, cfgResult)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	sourceRoot, err := NormalizeSourceRoot(paths.SourceRoot)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	specPath, err := EmbeddedPlatformSpecPath()
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	bundle, err := runtimecontracts.LoadWorkflowContractBundleWithOptions(opts.repoRoot, sourceRoot, specPath, runtimecontracts.WorkflowContractLoadOptions{
 		PlatformPackBase: base, AdmitPackInventory: packadmission.AdmitInventory,
 	})
 	if err != nil {
-		return nil, err
+		return out, err
 	}
-	return bundle.PackInventory, nil
+	source, err := packadmission.ProviderSourceForBundle(bundle)
+	if err != nil {
+		return out, err
+	}
+	out.installed = bundle.PackInventory
+	out.project, err = source.Scope(".")
+	return out, err
+}
+
+func (i packCommandInventory) lookup(id string) (packartifact.AdmittedProvider, packInventoryEntryReadback, bool) {
+	if definition, ok := i.project.Provider(id); ok {
+		provider := definition.Provider()
+		return provider, projectPackReadback(provider), true
+	}
+	if entry, ok := i.installed.Lookup(id); ok {
+		return entry.Provider(), packInventoryEntryReadbackFromEntry(entry), true
+	}
+	return packartifact.AdmittedProvider{}, packInventoryEntryReadback{}, false
+}
+
+func (i packCommandInventory) readback() packInventoryReadback {
+	out := packInventoryReadbackFromInventory(i.installed)
+	providers := i.project.Providers()
+	if len(providers) == 0 {
+		return out
+	}
+	selected := make(map[string]packInventoryEntryReadback, len(out.Packs)+len(providers))
+	for _, entry := range out.Packs {
+		selected[entry.ID] = entry
+	}
+	for _, definition := range providers {
+		entry := projectPackReadback(definition.Provider())
+		selected[entry.ID] = entry
+	}
+	out.Packs = out.Packs[:0]
+	for _, entry := range selected {
+		out.Packs = append(out.Packs, entry)
+	}
+	sort.Slice(out.Packs, func(a, b int) bool { return out.Packs[a].ID < out.Packs[b].ID })
+	return out
+}
+
+func projectPackReadback(provider packartifact.AdmittedProvider) packInventoryEntryReadback {
+	return packInventoryEntryReadbackFromProvider(provider, packInventoryEntryReadback{
+		ID: provider.Key(), Version: provider.Metadata().Version,
+		ManifestHash: runtimeidentity.ManifestHashFromBytes(provider.ManifestBody()).String(),
+		Source:       "project", Directory: provider.Directory(),
+	})
 }
 
 func resolvePackInventoryPaths(opts packCommandOptions, cfgResult RuntimeConfigLoadResult) (CLISourcePaths, error) {
@@ -250,12 +304,15 @@ func packInventoryReadbackFromInventory(inventory *packartifact.EffectivePackInv
 }
 
 func packInventoryEntryReadbackFromEntry(entry packartifact.Entry) packInventoryEntryReadback {
-	out := packInventoryEntryReadback{
+	return packInventoryEntryReadbackFromProvider(entry.Provider(), packInventoryEntryReadback{
 		ID: entry.ID(), Version: entry.Version(), ManifestHash: entry.ManifestHash(),
 		Source: entry.Source(), Directory: entry.Directory(),
-	}
+	})
+}
+
+func packInventoryEntryReadbackFromProvider(provider packartifact.AdmittedProvider, out packInventoryEntryReadback) packInventoryEntryReadback {
 	for _, role := range []packmodel.BodyRole{packmodel.BodyTrigger, packmodel.BodyConnector, packmodel.BodyChannel} {
-		if _, present := entry.Provider().Body(role); present {
+		if _, present := provider.Body(role); present {
 			out.Bodies = append(out.Bodies, role.FileName())
 		}
 	}
@@ -265,7 +322,7 @@ func packInventoryEntryReadbackFromEntry(entry packartifact.Entry) packInventory
 func writePackInventory(out io.Writer, inventory packInventoryReadback) {
 	fmt.Fprintf(out, "pack inventory: base=%s base_digest=%s effective_digest=%s\n", inventory.BaseMode, inventory.BaseDigest, inventory.EffectiveDigest)
 	if inventory.BaseMode == packartifact.SelectionDevelopmentOverride {
-		fmt.Fprintf(out, "development override active: %d packs from %s (replacing the embedded inventory)\n", len(inventory.Packs), strings.Join(inventory.BaseDirectories, ", "))
+		fmt.Fprintf(out, "development override active: %d packs from %s (replacing the embedded inventory)\n", len(inventory.BaseDirectories), strings.Join(inventory.BaseDirectories, ", "))
 	}
 	for _, pack := range inventory.Packs {
 		writePackEntry(out, pack)

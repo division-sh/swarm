@@ -179,7 +179,9 @@ func prepareStandingRootTreeAccounts(t *testing.T, binary, root, contracts strin
 	config := filepath.Join(root, "swarm.yaml")
 	packConfig := "platform:\n  packs:\n    platform_dirs:\n"
 	credentialEnv := goldenProcessEnv(t, root, "", 0)
-	inventoryResult := runReleaseCommand(t, goldenStartupTimeout, root, credentialEnv, "", binary, "packs", "list", contracts, "--json")
+	installed := filepath.Join(root, "installed-inventory-source")
+	copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "examples/routing/root-ingress"), installed)
+	inventoryResult := runReleaseCommand(t, goldenStartupTimeout, root, credentialEnv, "", binary, "packs", "list", installed, "--json")
 	var inventory struct {
 		BaseMode string                                   `json:"base_mode"`
 		Packs    []struct{ ID, Source, Directory string } `json:"packs"`

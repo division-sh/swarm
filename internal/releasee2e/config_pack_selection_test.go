@@ -154,4 +154,67 @@ func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
 			}
 		})
 	}
+	t.Run("project", func(t *testing.T) {
+		env := goldenProcessEnv(t, base, "", 1)
+		telegram := filepath.Join(source, "telegram")
+		copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "packs/providers/telegram"), telegram)
+		manifestPath := filepath.Join(telegram, "manifest.yaml")
+		manifest, err := os.ReadFile(manifestPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeReleaseFile(t, manifestPath, strings.Replace(string(manifest), "version: 0.1.0", "version: 0.1.9", 1))
+		writeReleaseFile(t, filepath.Join(source, "acme-crm", "manifest.yaml"), `version: 1.0.0
+platform_version: '*'
+capabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [execute code]}
+`)
+		writeReleaseFile(t, filepath.Join(source, "acme-crm", "trigger.yaml"), `transport: webhook
+payload_object_required: true
+secret: {required: true}
+signature: {type: hmac_sha256, header: X-Signature, prefix: 'sha256=', signed_payload: raw_body}
+delivery_id: {json_path: $.delivery_id, required: true}
+event_type: {literal: update, required: true}
+event_name: {literal: raw}
+`)
+		got := runReleaseCommand(t, goldenStartupTimeout, source, env, "", binary, "packs", "list", "--json")
+		var actual inventory
+		if err := json.Unmarshal([]byte(got.output), &actual); err != nil || got.err != nil ||
+			actual.BaseDigest != embedded.BaseDigest || actual.EffectiveDigest != embedded.EffectiveDigest || len(actual.Packs) != len(embedded.Packs)+1 {
+			t.Fatalf("project inventory: command=%v json=%v\n%s", got.err, err, got.output)
+		}
+		byID := make(map[string]entry)
+		for _, pack := range actual.Packs {
+			byID[pack.ID] = pack
+		}
+		for _, want := range []struct{ id, version string }{{"acme-crm", "1.0.0"}, {"telegram", "0.1.9"}} {
+			pack := byID[want.id]
+			shown := runReleaseCommand(t, goldenStartupTimeout, base, env, "", binary, "packs", "show", want.id, source, "--json")
+			var view struct {
+				Pack         entry
+				ManifestYAML string `json:"manifest_yaml"`
+				Bodies       map[string]string
+			}
+			manifest, err := os.ReadFile(filepath.Join(source, want.id, "manifest.yaml"))
+			if jsonErr := json.Unmarshal([]byte(shown.output), &view); err != nil || jsonErr != nil || shown.err != nil ||
+				pack.Source != "project" || pack.Version != want.version || !reflect.DeepEqual(view.Pack, pack) || view.ManifestYAML != string(manifest) {
+				t.Fatalf("project %s list=%+v show=%v json=%v file=%v\n%s", want.id, pack, shown.err, jsonErr, err, shown.output)
+			}
+			for _, name := range pack.Bodies {
+				body, err := os.ReadFile(filepath.Join(source, want.id, name))
+				if err != nil || view.Bodies[name] != string(body) {
+					t.Fatalf("project %s changed body %s: %v", want.id, name, err)
+				}
+			}
+		}
+		for _, pack := range embedded.Packs {
+			if pack.ID != "telegram" && !reflect.DeepEqual(byID[pack.ID], pack) {
+				t.Fatalf("installed fallback for %s changed: %+v", pack.ID, byID[pack.ID])
+			}
+		}
+		writeReleaseFile(t, manifestPath, "not a pack manifest\n")
+		invalid := runReleaseCommand(t, goldenStartupTimeout, source, env, "", binary, "packs", "show", "telegram", "--json")
+		if invalid.err == nil || !strings.Contains(invalid.output, "telegram/manifest.yaml") {
+			t.Fatalf("invalid project pack fell back: %v\n%s", invalid.err, invalid.output)
+		}
+	})
 }
