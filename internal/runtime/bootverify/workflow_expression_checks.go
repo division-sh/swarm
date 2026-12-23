@@ -288,17 +288,32 @@ func (c *checkerContext) executableReaderExpressions() []Finding {
 					})
 					continue
 				}
-				if err := workflowexpr.ValidateValueExpressionWithOptions(expr.Expression, executableReaderExpressionOptions(expr, payloadType, entityType)); err != nil {
+				if err, remediation := validateExecutableReaderValue(expr, payloadType, entityType); err != nil {
 					err = c.authoredExpressionError(record, eventType, expr, err)
 					c.executableReaderExprFindings = append(c.executableReaderExprFindings, Finding{
 						CheckID: "executable_reader_expression_validation", Severity: SeverityHardInvalidity,
 						Message: fmt.Sprintf("node %s handler %s %s %q is invalid: %v", nodeID, eventType, expr.Kind, expr.Expression, err), Location: nodeID,
+						Remediation: remediation,
 					})
 				}
 			}
 		}
 	}
 	return c.executableReaderExprFindings
+}
+
+func validateExecutableReaderValue(expr expressionReference, payloadType, entityType *runtimecontracts.ResolvedCatalogType) (error, string) {
+	if payloadType != nil && (expr.Kind == "join.members.by" || expr.Kind == "join.output") {
+		if field, ok := payloadType.Field(joinPathField(expr.Expression, "payload")); ok && field.IsOptional {
+			return fmt.Errorf("optional field %s is read without a presence decision", expr.Expression),
+				"Use a required payload field: make the field required in its declaration, or first have a node emit an event in which the field is required and always present."
+		}
+	}
+	if expr.Kind == "join.output" {
+		// The join compiler already admits the literal path and type; this is not CEL.
+		return nil, ""
+	}
+	return workflowexpr.ValidateValueExpressionWithOptions(expr.Expression, executableReaderExpressionOptions(expr, payloadType, entityType)), ""
 }
 
 func executableReaderHasSpecializedExpressionCheck(expr expressionReference) bool {

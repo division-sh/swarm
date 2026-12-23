@@ -8,4 +8,4 @@ candidate.analyzed:
 candidate.completed:
   batch_id: text
   candidate_id: text
-  summary: text?
+  summary: text

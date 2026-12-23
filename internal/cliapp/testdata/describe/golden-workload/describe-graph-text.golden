@@ -109,6 +109,7 @@ stage graph:
       - pending -> active (handler.advances_to c2NvdXQ.c2NvdXQtaW50YWtl on scout.requested)
       - pending -> complete (handler.advances_to c2NvdXQ.c2NvdXQtY29tcGxldGlvbg on scout.completed)
 diagnostics:
+  - [INFO] cross_surface_named_type_use @ global: authored object shape reuse candidate: identical shape {batch_id:text, candidate_id:text, summary:text} appears in event candidate/candidate.analyzed payload; event candidate/candidate.completed payload; consider extracting or reusing a named type if these represent the same concept
   - [INFO] entity_reader_coverage @ candidate/schema.yaml: flow candidate entity_type state declares field candidate_id with no detected internal reader coverage
   - [INFO] entity_reader_coverage @ schema.yaml: flow root entity_type state declares field batch_id with no detected internal reader coverage
   - [INFO] entity_reader_coverage @ scout/schema.yaml: flow scout entity_type state declares field candidate_ids with no detected internal reader coverage
