@@ -142,14 +142,19 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 	} else {
 		finalErr = execute(ctx)
 	}
-	if out.Activation.Activated && !out.liveReconciliationAttempted {
-		if !req.liveSelectionHeld {
-			releaseSelection := req.LiveContexts.BeginLiveRunSelection()
-			defer releaseSelection()
-		}
-		finalErr = errors.Join(finalErr, reconcileCommittedLiveFork(context.WithoutCancel(ctx), req.LiveContexts, out.Materialization.ForkRunID))
-	}
+	finalErr = reconcileLiveForkIfNeeded(ctx, req, out, finalErr)
 	return out, finalErr
+}
+
+func reconcileLiveForkIfNeeded(ctx context.Context, req SelectedContractExecutionRequest, out SelectedContractExecutionResult, cause error) error {
+	if !out.Activation.Activated || out.liveReconciliationAttempted {
+		return cause
+	}
+	if !req.liveSelectionHeld {
+		releaseSelection := req.LiveContexts.BeginLiveRunSelection()
+		defer releaseSelection()
+	}
+	return errors.Join(cause, reconcileCommittedLiveFork(context.WithoutCancel(ctx), req.LiveContexts, out.Materialization.ForkRunID))
 }
 
 func acquireSelectedLivePredecessor(ctx context.Context, contexts *runtimepkg.RuntimeContextManager, live runlifecycle.LiveRun, current *PreparedSelectedFork) (*runtimepkg.RuntimeContextUse, error) {

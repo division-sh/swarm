@@ -125,7 +125,7 @@ func selectedContractWorkflowTimerLineage(ctx context.Context, tx *sql.Tx, runID
 		if !found || activation.RunID != runID {
 			return nil, fmt.Errorf("selected timer publication has no exact child activation")
 		}
-		if include != nil && !include(ref.event, activation.ForkedFromRunID, activation.ForkedFromPointKind, activation.ForkedFromPointRevision, activation.ForkedFromEventID) {
+		if !includesSelectedWorkflowTimer(activation, ref.event, include) {
 			continue
 		}
 		var record eventrecord.Record
@@ -145,7 +145,7 @@ func selectedContractWorkflowTimerLineage(ctx context.Context, tx *sql.Tx, runID
 			return nil, err
 		}
 		event := admitted.Event()
-		if event.RunID() != runID || event.AdmissionClass() != events.EventAdmissionRuntimeControl {
+		if !isSelectedWorkflowTimerPublication(event, runID) {
 			return nil, fmt.Errorf("selected timer publication has foreign event ownership")
 		}
 		if _, err := activation.ValidatePublishedOccurrence(event); err != nil {
@@ -154,4 +154,12 @@ func selectedContractWorkflowTimerLineage(ctx context.Context, tx *sql.Tx, runID
 		ids = append(ids, event.ID())
 	}
 	return ids, nil
+}
+
+func includesSelectedWorkflowTimer(a pipeline.WorkflowTimerActivation, eventID string, include selectedOccurrenceMembership) bool {
+	return include == nil || include(eventID, a.ForkedFromRunID, a.ForkedFromPointKind, a.ForkedFromPointRevision, a.ForkedFromEventID)
+}
+
+func isSelectedWorkflowTimerPublication(event events.Event, runID string) bool {
+	return event.RunID() == runID && event.AdmissionClass() == events.EventAdmissionRuntimeControl
 }

@@ -724,6 +724,10 @@ func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment(tran
 	if attachment.liveHandoff == nil {
 		return c.awaitTerminalSettlement(runCtx, continuationFailures)
 	}
+	return c.transferSettledLiveAttachment(runCtx, continuations, continuationFailures, &retiredContinuations, transferred)
+}
+
+func (c selectedContractForkLocalRuntimeContainer) transferSettledLiveAttachment(runCtx context.Context, continuations *runtimedeliverycontinuation.Coordinator, continuationFailures <-chan error, retiredContinuations, transferred *bool) error {
 	if err := c.awaitInitialDeploymentFeeds(runCtx); err != nil {
 		return err
 	}
@@ -735,11 +739,11 @@ func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment(tran
 		return err
 	default:
 	}
-	retiredContinuations = true
+	*retiredContinuations = true
 	if err := continuations.Retire(context.WithoutCancel(runCtx)); err != nil {
 		return err
 	}
-	if err := agentRuntime.stopExecutionWork(); err != nil {
+	if err := c.attachment.runtime.stopExecutionWork(); err != nil {
 		return err
 	}
 	if err := c.recoverSelectedPipeline(runCtx); err != nil {

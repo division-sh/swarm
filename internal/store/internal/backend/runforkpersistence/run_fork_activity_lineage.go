@@ -32,6 +32,40 @@ func (p *selectedActivityOwedProof) ownsDelivery(a runtimedelivery.ExecutionAuth
 			p.predecessor != "" && a.ExecutionID() == p.predecessor && a.Generation()+1 == s.Generation)
 }
 
+func (p *selectedActivityOwedProof) admitsRequest(id string, event events.Event) bool {
+	return p == nil || p.events[id] || p.events[event.ParentEventID()] || p.decisionParents[event.ParentEventID()]
+}
+
+func (p *selectedActivityOwedProof) admitsParentDelivery(snapshot runtimedelivery.Snapshot) bool {
+	return snapshot.Status == runtimedelivery.StatusDelivered && (p == nil || p.ownsDelivery(snapshot.Authority))
+}
+
+func (p *selectedActivityOwedProof) admitsFreshExecution(id string, executions []pipeline.ActivityParentExecution) bool {
+	return p == nil || p.events[id] || len(executions) != 0
+}
+
+func (p *selectedActivityOwedProof) locksPostgresRows(postgres bool) bool {
+	return postgres && (p == nil || !p.readOnly)
+}
+
+func (p *selectedActivityOwedProof) record(id string, validated bool) {
+	if p != nil && validated {
+		p.events[id] = true
+	}
+}
+
+func (p *selectedActivityOwedProof) admitsDiagnostic(id string, event events.Event, diagnostic bool, requests map[string]pipeline.ActivityRequestLineage) bool {
+	if p == nil || !diagnostic || p.events[id] {
+		return true
+	}
+	_, known := requests[event.ParentEventID()]
+	return known
+}
+
+func (p *selectedActivityOwedProof) admitsResult(request pipeline.ActivityRequestLineage, event events.Event) bool {
+	return request.OwnsResultType(event.Type()) && (p == nil || request.OwnsResultIdentity(event))
+}
+
 // The activity owner validates facts; this adapter supplies one transactional
 // snapshot and returns exact fresh request IDs, never a platform-name exemption.
 func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres bool, runID string, allowedSourceIDs []string, source semanticview.Source, owed *selectedActivityOwedProof) ([]string, error) {
@@ -107,7 +141,7 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 		if event.Type() != "platform.activity_requested" {
 			continue
 		}
-		if owed != nil && !owed.events[id] && !owed.events[event.ParentEventID()] && !owed.decisionParents[event.ParentEventID()] {
+		if !owed.admitsRequest(id, event) {
 			continue
 		}
 		var lineage pipeline.ActivityRequestLineage
@@ -136,7 +170,7 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 			}
 			executions := make([]pipeline.ActivityParentExecution, 0, len(snapshots))
 			for _, snapshot := range snapshots {
-				if snapshot.Status != runtimedelivery.StatusDelivered || (owed != nil && !owed.ownsDelivery(snapshot.Authority)) {
+				if !owed.admitsParentDelivery(snapshot) {
 					continue
 				}
 				selection, readErr := snapshot.FinalSelection.Fact()
@@ -151,10 +185,10 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 			if routingSource.Kind() == events.RoutingSourceRoot {
 				flowID = "."
 			}
-			if owed != nil && !owed.events[id] && len(executions) == 0 {
+			if !owed.admitsFreshExecution(id, executions) {
 				continue
 			}
-			activations, readErr := loadRunForkEntityActivations(ctx, tx, postgres && (owed == nil || !owed.readOnly), runID, route.EntityID, route.FlowInstance, flowID)
+			activations, readErr := loadRunForkEntityActivations(ctx, tx, owed.locksPostgresRows(postgres), runID, route.EntityID, route.FlowInstance, flowID)
 			if readErr != nil {
 				return reject(id, readErr)
 			}
@@ -165,17 +199,13 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 			return reject(id, err)
 		}
 		requests[id] = lineage
-		if owed != nil {
-			owed.events[id] = true
-		}
+		owed.record(id, true)
 	}
 	for _, id := range ids {
 		event := eventsByID[id]
 		subject, diagnostic, err := pipeline.ActivityDiagnosticSubject(event)
-		if owed != nil && diagnostic && !owed.events[id] {
-			if _, known := requests[event.ParentEventID()]; !known {
-				continue
-			}
+		if !owed.admitsDiagnostic(id, event, diagnostic, requests) {
+			continue
 		}
 		if err != nil {
 			return reject(id, err)
@@ -188,9 +218,7 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 			if err := request.ValidateDiagnostic(event); err != nil {
 				return reject(id, err)
 			}
-			if owed != nil {
-				owed.events[id] = true
-			}
+			owed.record(id, true)
 		}
 		if roots[id] {
 			// These are exact selected physical inputs, not newly emitted
@@ -211,7 +239,7 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 		}
 		resultType, validResult := false, false
 		for _, request := range requests {
-			if !request.OwnsResultType(event.Type()) || (owed != nil && !request.OwnsResultIdentity(event)) {
+			if !owed.admitsResult(request, event) {
 				continue
 			}
 			resultType = true
@@ -223,9 +251,7 @@ func selectedContractActivityLineage(ctx context.Context, tx *sql.Tx, postgres b
 		if resultType && !validResult {
 			return reject(id, fmt.Errorf("activity result is not owned by an admitted request"))
 		}
-		if owed != nil && validResult {
-			owed.events[id] = true
-		}
+		owed.record(id, validResult)
 	}
 	return freshIDs, nil
 }
