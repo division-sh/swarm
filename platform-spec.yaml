@@ -13497,9 +13497,12 @@ tool_model:
           backstop. No match publishes the raw event only.
         extraction: >
           A matched branch must extract every required field, apply its declared conversion when present, and admit the
-          result against its exact schema. Missing optional fields are omitted. Missing required fields, schema mismatch,
-          or conversion failure rejects the provider delivery with pack id/version/manifest_hash, normalized event, field,
-          and path provenance; no marker or output survives.
+          result against its exact schema. Missing optional fields are omitted. A missing required field prevents the branch
+          from matching; if no branch matches, only the raw event is published. For a newly accepted webhook whose explicit
+          `when` conditions match, the log names the provider, suppressed event and missing required field without any
+          value. With no authored conditions there is no warning. Schema mismatch or conversion failure rejects the
+          provider delivery with pack id/version/manifest_hash, normalized event, field, and path provenance; no marker or
+          output survives.
         conversion: >
           The closed conversion union contains exactly `number_to_text`, `text_enum_map`, and `pattern`.
           `number_to_text` converts a lossless JSON

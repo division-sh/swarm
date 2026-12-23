@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,6 +16,9 @@ import (
 
 func TestNormalizedEventManifestPublishesRawAndTypedFlatEvent(t *testing.T) {
 	manifest := normalizedEventTestManifest()
+	manifest.NormalizedEvents[0].Fields["number"] = NormalizedEventFieldProjection{
+		From: "message.number", Schema: runtimecontracts.MustToolInputSchema(runtimecontracts.ToolSchemaKind("number")),
+	}
 	if err := manifest.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
 	}
@@ -26,6 +30,7 @@ func TestNormalizedEventManifestPublishesRawAndTypedFlatEvent(t *testing.T) {
 				"message_id": json.Number("7"),
 				"chat":       map[string]any{"id": json.Number("9007199254740993")},
 				"text":       "hello",
+				"number":     json.Number("1e3"),
 			},
 		},
 	})
@@ -50,6 +55,9 @@ func TestNormalizedEventManifestPublishesRawAndTypedFlatEvent(t *testing.T) {
 	}
 	if got := normalized.Payload["text"]; got != "hello" {
 		t.Fatalf("text = %#v", got)
+	}
+	if got := normalized.Payload["number"]; got != json.Number("1e3") {
+		t.Fatalf("number = %#v, want the original JSON numeric lexeme", got)
 	}
 }
 
@@ -136,6 +144,30 @@ func TestNormalizedEventManifestUnmatchedPayloadPublishesRawOnly(t *testing.T) {
 	}
 	if len(delivery.Events) != 1 || delivery.Events[0].Kind != OutputKindRaw {
 		t.Fatalf("events = %#v, want raw only", delivery.Events)
+	}
+	if got := delivery.RequiredFieldOmissions(); len(got) != 0 {
+		t.Fatalf("omitted when produced warnings: %+v", got)
+	}
+	for _, mode := range []string{"match", "mismatch"} {
+		t.Run(mode, func(t *testing.T) {
+			manifest.NormalizedEvents[0].When.Equals = map[string]string{"mode": "match"}
+			delivery, err := manifest.Accept(Request{Payload: map[string]any{
+				"mode": mode, "message": map[string]any{"chat": map[string]any{"id": json.Number("42")}, "text": nil},
+			}})
+			if err != nil || len(delivery.Events) != 1 || delivery.Events[0].Kind != OutputKindRaw {
+				t.Fatalf("omission changed acceptance or raw-only output: %+v, %v", delivery, err)
+			}
+			var want []RequiredFieldOmission
+			if mode == "match" {
+				want = []RequiredFieldOmission{
+					{Event: "inbound.telegram.text_message", Field: "message_id"},
+					{Event: "inbound.telegram.text_message", Field: "text"},
+				}
+			}
+			if got := delivery.RequiredFieldOmissions(); !slices.Equal(got, want) {
+				t.Fatalf("omissions = %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 
@@ -499,12 +531,14 @@ func TestNormalizedEventFiniteSemanticsAreDeeplyImmutable(t *testing.T) {
 		field.Values["private"] = "mutated"
 		outputs[index].Fields["scope"] = field
 		outputs[index].When.OneOf["message.chat.type"][0] = "mutated"
+		outputs[index].authoredWhen.OneOf["message.chat.type"][0] = "mutated"
 	}
 	for _, output := range plan.Outputs() {
 		if output.Event != "inbound.telegram.text_message" {
 			continue
 		}
-		if output.Fields["scope"].Values["private"] != "direct" || output.When.OneOf["message.chat.type"][0] != "private" {
+		if output.Fields["scope"].Values["private"] != "direct" || output.When.OneOf["message.chat.type"][0] != "private" ||
+			output.authoredWhen.OneOf["message.chat.type"][0] != "private" {
 			t.Fatalf("plan output shared finite semantic state: %#v", output)
 		}
 	}
