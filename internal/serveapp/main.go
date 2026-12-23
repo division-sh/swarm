@@ -3041,3 +3041,12 @@ func validateServeMultiContextToolGatewayAdmission(cfg *config.Config, loadedBun
 func validateServeGatewayURLEnvForNonDev() error {
 	return cliapp.ValidateGeneratedBoundaryEnv()
 }
+
+func buildRecoveredSelectedAPICapabilities(ctx context.Context, stores *storeselected.Owner, req selectedAPICapabilityRequest, contexts []serveRuntimeBundleContext) (selectedAPICapabilities, func(*runtime.Runtime) error, string, error) {
+	publish, err := recoverServeDisplacedHTTPActivities(ctx, req.ProcessCapability, contexts)
+	if err != nil {
+		return selectedAPICapabilities{}, nil, "activity_startup_recovery", err
+	}
+	caps, err := buildSelectedAPICapabilities(stores, req)
+	return caps, publish, "runtime_context", err
+}
