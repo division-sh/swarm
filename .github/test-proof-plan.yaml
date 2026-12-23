@@ -1033,7 +1033,7 @@ units:
       - github.com/division-sh/swarm/internal/serveapp
     run: '^TestServed[A-C].*$'
     required_children:
-      TestServedConnectedReceiverTypedRecordsBothStores: [default_sqlite, explicit_postgres]
+      TestServedConnectedReceiverTypedRecordsBothStores: [default_sqlite, default_sqlite/standalone, explicit_postgres, explicit_postgres/standalone]
       TestServedCanceledTurnRecoveryBothStores: [default_sqlite, explicit_postgres]
       TestServedCompiledTransitionSeedSettlementFenceBothStores: [default_sqlite, explicit_postgres]
       TestServedConstructedDecisionCardDeferralBothStores: [default_sqlite, explicit_postgres]
