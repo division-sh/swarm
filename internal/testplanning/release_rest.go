@@ -14,6 +14,12 @@ const (
 	releaseProofPackage  = "github.com/division-sh/swarm/internal/releasee2e"
 )
 
+func isReleaseActivityUpgradeExclusion(packages []string, run, skip, count, budget string) bool {
+	return len(packages) == 1 && packages[0] == releaseProofPackage && count == "count-1" && budget == "full" &&
+		run == `^(Test($|[^CDGS].*|CatalogTypeAdmissionPublicRestartBothStores|CatalogTypeAdmissionTemplateRoutingBothStores|CatalogTypeNamespacePublicAdmissionBothStores|CatalogTypeDetachmentPublicRestartBothStores|DeclaredClockFiniteAndPublicReadbackBothStores|DeclaredClockNestedBinaryDeliveryBothStores|DescribePackPublicReadOnlyJourney|DurableDataOperationAggregatePublicRestartBothStores|GoldenI.*|Channel.*|Claude.*|Command.*|CompiledProcessLifecycle.*|CompiledWorkspace.*)|Example.*|Fuzz.*)$` &&
+		skip == `^Test((Ordinary|Approved)HTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores)$`
+}
+
 func composeReleaseRest(profile, venue string, extras []string) bool {
 	return profile == ProfileCore && venue == VenueCI && slices.Contains(extras, releaseRestUnit)
 }
