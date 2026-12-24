@@ -652,6 +652,17 @@ func validateLifecycleExpectation(req runtimemanager.AgentLifecycleTransition, p
 		if previous.ProcessBinding.Equal(req.ProcessBinding) {
 			return lifecycleConflict(req, previous, true)
 		}
+		if readinessRetirementAcrossProcesses(req) {
+			old := previous.Topology.Authority.Readiness
+			next := req.Topology.Authority.Readiness
+			if old == nil || next == nil || previous.Topology.Validate() != nil ||
+				old.RunID != next.RunID || old.InstancePath != next.InstancePath ||
+				previous.Identity.Normalize() != req.Identity.Normalize() || previous.ConfigRevision != req.ConfigRevision ||
+				previous.ProcessBinding.SameProcessLease(req.ProcessBinding) ||
+				(previous.Phase != runtimemanager.AgentLifecycleRegistered && previous.Phase != runtimemanager.AgentLifecycleRunning) {
+				return lifecycleConflict(req, previous, true)
+			}
+		}
 	case "source_set_rebind", "source_set_retire":
 		if !previous.ProcessBinding.SameProcessLease(req.ProcessBinding) {
 			return lifecycleConflict(req, previous, true)
