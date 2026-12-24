@@ -39,7 +39,8 @@ func TestA9KeyedStandingGenerationDoesNotConstructBothStores(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					ctx := correlation.WithRootAdmission(t.Context(), root.Admission())
+					fact := mustStoreTestSourceArtifactFact(root.Admission().BundleHash())
+					ctx := correlation.WithRootAdmission(correlation.WithSourceArtifactFact(t.Context(), fact), root.Admission())
 					opts.SourcePrices = runlifecyclefixture.UncappedSourcePrices(t, ctx, "parent/service")
 				})
 				source := semanticview.Wrap(f.bundle)
