@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -73,6 +74,41 @@ func TestCompiledProcessFullLifecycleRetainedStateBothStores(t *testing.T) {
 			})
 		})
 	}
+}
+
+func startReplayModel(t *testing.T, failCustomer string) *llmapi.Server {
+	t.Helper()
+	var failed atomic.Bool
+	return llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "restart-model-key", func(request llmapi.Request) (llmapi.Reply, error) {
+		reply := llmapi.Reply{ID: fmt.Sprint(request.Number), Model: "fixture", Text: "Answered.", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}
+		var body struct {
+			Messages []struct{ Role, Content string }
+		}
+		if err := json.Unmarshal(request.Body, &body); err != nil {
+			return reply, err
+		}
+		for _, message := range body.Messages {
+			if message.Role == "tool" {
+				return reply, nil
+			}
+		}
+		for _, message := range body.Messages {
+			if message.Role != "user" {
+				continue
+			}
+			var data map[string]string
+			if err := json.Unmarshal([]byte(message.Content), &data); err != nil || data["account_id"] == "" {
+				return reply, fmt.Errorf("customer input missing: %q: %v", message.Content, err)
+			}
+			if data["account_id"] == failCustomer && failed.CompareAndSwap(false, true) {
+				return llmapi.Reply{StatusCode: http.StatusInternalServerError, ErrorBody: `{"error":{"message":"fixture refused first request"}}`}, nil
+			}
+			args, err := json.Marshal(data)
+			reply.Tools = []llmapi.ToolCall{{ID: "answer-" + reply.ID, Name: "emit_account_answered", Arguments: args}}
+			return reply, err
+		}
+		return reply, fmt.Errorf("missing customer message")
+	})
 }
 
 type joinedRetainedScenario struct {
