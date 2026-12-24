@@ -14,7 +14,6 @@ import (
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
-	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/internal/store/storetest"
@@ -84,9 +83,6 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 		t.Fatalf("fork never reached the execution owner: exit=%d, %q", exit, stderr)
 	}
 	witness := "test selected fork write refused"
-	if backend == servedparity.BackendExplicitPostgres && !claimRefused {
-		witness = "could not serialize access due to concurrent update"
-	}
 	if failed.err == nil || !strings.Contains(failed.err.Error(), witness) {
 		t.Fatalf("fork did not reach the native fault %q: %v", witness, failed.err)
 	}
@@ -95,9 +91,6 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 		t.Fatalf("failed fork answered without its durable end: %+v, found=%v err=%v, reply=%q (exit %d)", record, found, err, stderr, exit)
 	}
 	reason, _ := record.Failure.PreactivationReason()
-	if backend == servedparity.BackendExplicitPostgres && !claimRefused && !strings.Contains(reason, "another write got in first") {
-		t.Fatalf("durable explanation lost the write clash: %q", reason)
-	}
 	if strings.Contains(reason, "earlier work was still stopping") {
 		t.Fatalf("retirement obscured the confirmed fault: %q", reason)
 	}
@@ -163,8 +156,7 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 	priorDelivery := checkMessage(seed.RunID, input.EventID)
 	live := seed.RunID
 	var fresh forkFailureAttempt
-	var continuedEvent string
-	var originalTask registeredChannelCard
+	var completed storetest.SelectedExecutionStorage
 	if successor {
 		out, got, code := runServedCLICommand(t, h.endpoint, []string{"run", "fork", seed.RunID, "--at-event", frontier.EventID, "--idempotency-key", "fresh-fork", "--json"})
 		select {
@@ -175,7 +167,8 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 		op := fresh.operation
 		if fresh.beforeReplyErr != nil || op.Request.OperationID != fresh.id || op.Request.IdempotencyKey != "fresh-fork" ||
 			op.Request.SourceRunID != seed.RunID || op.Request.ForkEventID != frontier.EventID || op.ForkRunID == "" ||
-			op.ForkRunID == seed.RunID || op.ForkRunID == record.ForkRunID || readExecutor(op.ForkRunID) != fresh.beforeReply {
+			op.ForkRunID == seed.RunID || op.ForkRunID == record.ForkRunID || fresh.beforeReply.ExecutionID == "" ||
+			(fresh.beforeReply.State != "running" && fresh.beforeReply.State != "closed") {
 			t.Fatalf("fresh fork lacks exact pre-reply operation/executor: op=%+v executor=%+v err=%v reply=%q", op, fresh.beforeReply, fresh.beforeReplyErr, got)
 		}
 		requireServedRunStatus(t, h.rpcEndpoint(), seed.RunID, "paused")
@@ -189,30 +182,24 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 				t.Fatalf("fresh activation disagrees with durable outcome: exit=%d, stdout=%q, stderr=%q, op=%+v", code, out, got, op)
 			}
 			live = op.ForkRunID
-		case runfork.ForkOperationFailed:
-			var publication *failures.RunForkPublicationConflict
-			var sqlState interface{ SQLState() string }
-			if backend != servedparity.BackendExplicitPostgres || code != 3 || out != "" || op.Failure == nil || op.Result != nil ||
-				fresh.beforeReply.RunStatus != "cancelled" || !errors.As(fresh.err, &publication) ||
-				!strings.Contains(publication.Error(), "lock author activity order:") || !errors.As(publication, &sqlState) || sqlState.SQLState() != "40001" {
-				t.Fatalf("fresh fork is not a certain publication-clash end: exit=%d op=%+v native=%v reply=%q", code, op, fresh.err, got)
-			}
-			reason, _ := op.Failure.PreactivationReason()
-			if !strings.Contains(reason, "another write got in first") || !strings.HasPrefix(got, certainForkEndText(reason, seed.RunID)) {
-				t.Fatalf("fresh fork did not report its stored end: %q, reason=%q", got, reason)
-			}
-			if _, msg, exit := runServedCLICommand(t, h.endpoint, []string{"control", "continue", seed.RunID}); exit != 0 {
-				t.Fatalf("original did not continue after fresh fork ended: exit=%d, %q", exit, msg)
-			}
-			originalTask = readRegisteredChannelCard(t, h, handled)
-			continued := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
-				"event_name": "observer.requested", "run_id": live, "source_event_id": seed.EventID,
-				"payload": map[string]any{"seed": true}, "idempotency_key": "fork-failure-after-continue",
-			})
-			continuedEvent = continued.EventID
-			checkMessage(live, continuedEvent)
 		default:
 			t.Fatalf("fresh fork did not settle: state=%s exit=%d native=%v reply=%q", op.Status, code, fresh.err, got)
+		}
+		// ACK can precede takeover. Verify the same executor closes, then
+		// preserve that exact result through both restarts.
+		for deadline := time.Now().Add(servedProofPollDeadline); ; {
+			state, err := storetest.ReadSelectedExecutionStorage(t.Context(), native.store, live)
+			if err != nil || state.RunStatus != "live" || state.ExecutionID != fresh.beforeReply.ExecutionID {
+				t.Fatalf("fresh fork lost its executor: %+v err=%v", state, err)
+			}
+			if state.State == "closed" {
+				completed = readExecutor(live)
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("fresh fork did not finish takeover: %+v", state)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 	for restart := range 2 {
@@ -231,23 +218,15 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 		requireServedRunStatus(t, h.rpcEndpoint(), record.ForkRunID, "cancelled")
 		if successor {
 			op, found, err := native.keys.LoadForkOperationByID(t.Context(), fresh.id)
-			if err != nil || !found || !reflect.DeepEqual(op, fresh.operation) || readExecutor(op.ForkRunID) != fresh.beforeReply {
+			if err != nil || !found || !reflect.DeepEqual(op, fresh.operation) || readExecutor(op.ForkRunID) != completed {
 				t.Fatalf("restart %d changed the fresh fork outcome: op=%+v err=%v", restart+1, op, err)
 			}
-			if continuedEvent != "" {
-				checkMessage(seed.RunID, continuedEvent)
-			} else {
-				requireServedRunStatus(t, h.rpcEndpoint(), seed.RunID, "paused")
-			}
+			requireServedRunStatus(t, h.rpcEndpoint(), seed.RunID, "paused")
 		}
 		if got := checkMessage(seed.RunID, input.EventID); !slices.Equal(got, priorDelivery) {
 			t.Fatalf("restart %d changed the original delivery: %+v, want %+v", restart+1, got, priorDelivery)
 		}
-		if continuedEvent != "" {
-			if got := readRegisteredChannelCard(t, h, handled); got.Status != "pending" || !reflect.DeepEqual(got, originalTask) {
-				t.Fatalf("restart %d changed the exact original human task", restart+1)
-			}
-		} else if got := waitChannelPublicCard(t, h, seed.RunID, decisioncard.AnchorKindHumanTask, "chat/observers"); got != handled {
+		if got := waitChannelPublicCard(t, h, seed.RunID, decisioncard.AnchorKindHumanTask, "chat/observers"); got != handled {
 			t.Fatalf("restart %d changed the original human task", restart+1)
 		}
 		persisted, found, err := native.keys.LoadForkOperationByID(t.Context(), failed.id)

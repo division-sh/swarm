@@ -3,6 +3,9 @@ package apiv1
 import (
 	"context"
 	"runtime"
+
+	"github.com/division-sh/swarm/internal/runtime/diaglog"
+	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
 )
 
 const diagnosticNodeLimit = 256
@@ -30,17 +33,30 @@ type diagnosticFrame struct {
 }
 
 func renderInternalFailureDiagnostics(err error) internalFailureDiagnostics {
+	var pcs [diagnosticFrameLimit + 1]uintptr
+	n := runtime.Callers(2, pcs[:])
+	return renderInternalFailureDiagnosticsAt(err, pcs[:n])
+}
+
+func LogSelectedForkFailureDiagnostic(capture runforkexecution.SelectedForkFailureDiagnostic) {
+	fields := []any{"run_id", capture.RunID, "execution_id", capture.ExecutionID}
+	if capture.EventID != "" {
+		fields = append(fields, "event_id", capture.EventID, "event_type", capture.EventType)
+	}
+	fields = append(fields, "error_diagnostics", renderInternalFailureDiagnosticsAt(capture.Cause, capture.ReportingPCs()))
+	diaglog.ProcessLog(diaglog.LevelError, "run_fork", capture.Summary(), fields...)
+}
+
+func renderInternalFailureDiagnosticsAt(err error, pcs []uintptr) internalFailureDiagnostics {
 	var detail internalFailureDiagnostics
 	work := 0
 	// This bounds the representation, not bytes or time inside error methods.
 	detail.walk(err, -1, 0, &work)
-	var pcs [diagnosticFrameLimit + 1]uintptr
-	n := runtime.Callers(2, pcs[:])
-	if n > diagnosticFrameLimit {
+	if len(pcs) > diagnosticFrameLimit {
 		detail.StackIncomplete = true
-		n = diagnosticFrameLimit
+		pcs = pcs[:diagnosticFrameLimit]
 	}
-	frames := runtime.CallersFrames(pcs[:n])
+	frames := runtime.CallersFrames(pcs)
 	for {
 		frame, more := frames.Next()
 		detail.Stack = append(detail.Stack, diagnosticFrame{frame.Function, frame.File, frame.Line})

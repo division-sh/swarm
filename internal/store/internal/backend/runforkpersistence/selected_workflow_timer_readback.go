@@ -66,7 +66,7 @@ func requireSelectedSuccessorWorkflowTimers(ctx context.Context, attempt *mutati
 			if err == nil {
 				_, err = requireContinuingRunForkReplyContexts(ctx, tx, port.replies, plan, snapshot.RunID, bornAt, admission)
 			}
-		case operation.Status == runfork.ForkOperationActivated && snapshot.State == runlifecycle.StateRunning:
+		case operation.Status == runfork.ForkOperationActivated && (snapshot.State == runlifecycle.StateRunning || snapshot.State == runlifecycle.StateLive):
 			admission, err = requireContinuingRunForkTimerHistory(ctx, attempt, plan, snapshot.RunID,
 				req.InheritedSchedules, port.timers, port.arrivalSchedules, bornAt, admission)
 			if err == nil {

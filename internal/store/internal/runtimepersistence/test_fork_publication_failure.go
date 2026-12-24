@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// WithForkPublicationFailureForTest limits the fault to replay publication or
-// the first executor claim. It never gives the caller the competing writer.
+// WithForkPublicationFailureForTest refuses publication of the activation
+// result or the first executor claim. Replay events are now post-activation.
 func WithForkPublicationFailureForTest(ctx context.Context, selected any, claimRefused bool, invoke func()) (finalErr error) {
 	if _, err := eventFixtureDialectForTest(selected); err != nil {
 		return err
@@ -31,7 +31,7 @@ func WithForkPublicationFailureForTest(ctx context.Context, selected any, claimR
 				}
 			}
 		}
-		cut := `BEFORE INSERT ON events WHEN NEW.event_class='selected_fork_replay'`
+		cut := `BEFORE UPDATE OF state ON run_fork_operations WHEN OLD.state='materialized' AND NEW.state='activated'`
 		if claimRefused {
 			cut = `BEFORE UPDATE OF state ON run_fork_selected_contract_runtime_executions WHEN OLD.state='prepared' AND NEW.state='running'`
 		}
@@ -53,58 +53,19 @@ func WithForkPublicationFailureForTest(ctx context.Context, selected any, claimR
 
 func withPostgresForkWriteFault(ctx context.Context, owner *PostgresStore, claimRefused bool, invoke func()) (finalErr error) {
 	backend := owner.backend
-	table, action, when := "events", "INSERT", "NEW.event_class='selected_fork_replay'"
-	body := "PERFORM pg_advisory_xact_lock(31410051); RETURN NEW;"
+	table, action, when := "run_fork_operations", "UPDATE OF state", "OLD.state='materialized' AND NEW.state='activated'"
 	if claimRefused {
 		table, action, when = "run_fork_selected_contract_runtime_executions", "UPDATE OF state", "OLD.state='prepared' AND NEW.state='running'"
-		body = "RAISE EXCEPTION 'test selected fork write refused';"
 	}
 	if _, err := backend.ExecContext(ctx, fmt.Sprintf(`CREATE FUNCTION test_selected_replay() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN %s END $$; CREATE TRIGGER test_selected_replay BEFORE %s ON %s FOR EACH ROW
-		WHEN (%s) EXECUTE FUNCTION test_selected_replay()`, body, action, table, when)); err != nil {
+		BEGIN RAISE EXCEPTION 'test selected fork write refused'; END $$; CREATE TRIGGER test_selected_replay BEFORE %s ON %s FOR EACH ROW
+		WHEN (%s) EXECUTE FUNCTION test_selected_replay()`, action, table, when)); err != nil {
 		return err
 	}
 	defer func() {
 		_, err := backend.ExecContext(context.WithoutCancel(ctx), `DROP TRIGGER test_selected_replay ON `+table+`; DROP FUNCTION test_selected_replay()`)
 		finalErr = errors.Join(finalErr, err)
 	}()
-	if claimRefused {
-		invoke()
-		return nil
-	}
-	holder, err := backend.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer holder.Rollback()
-	if _, err := holder.ExecContext(ctx, `SELECT pg_advisory_xact_lock(31410051)`); err != nil {
-		return err
-	}
-	done := make(chan struct{})
-	go func() { defer close(done); invoke() }()
-	defer func() { _ = holder.Rollback(); <-done }()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		var blocked bool
-		err := backend.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory'
-			AND objid=31410051 AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))`).Scan(&blocked)
-		if err != nil {
-			return err
-		}
-		if blocked {
-			break
-		}
-		select {
-		case <-done:
-			return errors.New("fork returned before the selected publication reached the clash")
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
-	}
-	if _, err := holder.ExecContext(ctx, `UPDATE author_activity_order SET last_sequence=last_sequence WHERE singleton_id=1`); err != nil {
-		return err
-	}
-	return holder.Commit()
+	invoke()
+	return nil
 }

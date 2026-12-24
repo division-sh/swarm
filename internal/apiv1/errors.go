@@ -6,10 +6,10 @@ import (
 )
 
 type ApplicationError struct {
-	Code             string
-	Retryable        bool
-	Details          any
-	decisionTakeover bool
+	Code      string
+	Retryable bool
+	Details   any
+	message   string
 }
 
 func NewApplicationError(code string, retryable bool, details any) *ApplicationError {

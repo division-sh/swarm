@@ -251,6 +251,58 @@ func TestProcessSelectedForkSurvivesLoadedRuntimeReplacement(t *testing.T) {
 	}
 }
 
+func TestSelectedForkParkSealsFreshWorkWithoutCancellingTheAcceptedRun(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	process := NewProcess()
+	id := SelectedForkIdentity{ExecutionID: uuid.NewString(), RunID: uuid.NewString(), Generation: 1}
+	ctx = correlation.WithRunID(ctx, id.RunID)
+	selected, err := process.NewSelectedFork(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := selected.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, drained, err := selected.ParkRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	select {
+	case <-drained:
+		t.Fatal("park lost its in-flight work")
+	default:
+	}
+	if work.Context().Err() != nil {
+		t.Fatalf("park cancelled work: %v", context.Cause(work.Context()))
+	}
+	if _, err := selected.Begin(ctx); !errors.Is(err, ErrAdmissionFenced) || err != ErrSelectedRunParked {
+		t.Fatalf("park admitted fresh work: %v", err)
+	}
+	descendant, err := selected.BeginAcceptedDescendant(work.Context())
+	if err != nil {
+		t.Fatalf("park refused completion descendant: %v", err)
+	}
+	if err := errors.Join(descendant.Done(), work.Done()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-drained:
+	case <-ctx.Done():
+		t.Fatal("admitted work did not drain")
+	}
+	release()
+	resumed, err := selected.Begin(ctx)
+	if err != nil {
+		t.Fatalf("release did not resume admission: %v", err)
+	}
+	if err := errors.Join(resumed.Done(), selected.RetireAndWait(ctx)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProcessSelectedForkRetirementJoinsAcceptedWork(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

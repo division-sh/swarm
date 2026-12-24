@@ -3,10 +3,11 @@ package runforkexecution
 import (
 	"bytes"
 	"context"
-	"github.com/division-sh/swarm/internal/sourceartifact"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/runtime/core/eventreceiver"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
+	"github.com/division-sh/swarm/internal/runtime/core/pinrouting"
 	"github.com/division-sh/swarm/internal/runtime/core/timeridentity"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
@@ -25,17 +27,64 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionmode"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
+	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
+	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/testutil"
 	"github.com/division-sh/swarm/tests/support/testutil/flowactivationfixture"
 	"github.com/google/uuid"
 )
+
+const timerFanOutCommitCut = "retained_timer_fan_out_committed"
+
+type recoveryWithoutExplicitInputs struct {
+	SelectedContractReplayPersistence
+}
+
+func (recoveryWithoutExplicitInputs) RequireSelectedForkInputPublished(context.Context, effects.Authority, runfork.RunForkSelectedContractSourceEvent, events.PayloadSchemaBinding, ...pinrouting.ConnectRoutePlan) (bool, error) {
+	return false, errors.New("fixture unexpectedly recovered explicit input")
+}
+
+type crashAfterFanOutChunk struct {
+	startupownership.FanOutExecutor
+	checkpoint func(string, string)
+}
+
+func (p crashAfterFanOutChunk) ServeFanOutCandidate(ctx context.Context, owner pipeline.FanOutObligationOwner, key fanoutobligation.IntentKey) (pipeline.FanOutTurnResult, error) {
+	return p.FanOutExecutor.ServeFanOutCandidate(ctx, crashFanOutCommit{owner, p.checkpoint}, key)
+}
+
+type crashFanOutCommit struct {
+	pipeline.FanOutObligationOwner
+	checkpoint func(string, string)
+}
+
+type holdFanOutCrashTransfer struct {
+	deliverylifecycle.Store
+	enumerated atomic.Bool
+}
+
+func (p *holdFanOutCrashTransfer) ScanDeliveryContinuations(ctx context.Context, authority deliverylifecycle.ExecutionAuthority, cursor deliverylifecycle.ContinuationCursor, limit int) (deliverylifecycle.ContinuationPage, error) {
+	if p.enumerated.Swap(true) {
+		<-ctx.Done()
+		return deliverylifecycle.ContinuationPage{}, ctx.Err()
+	}
+	return p.Store.ScanDeliveryContinuations(ctx, authority, cursor, limit)
+}
+
+func (p crashFanOutCommit) CommitFanOutChunk(ctx context.Context, command pipeline.FanOutChunkCommand) (pipeline.CommittedFanOutChunk, error) {
+	result, err := p.FanOutObligationOwner.CommitFanOutChunk(ctx, command)
+	if err == nil && len(result.Publications) == 1 {
+		p.checkpoint(command.Claim.Key.RunID, result.Publications[0].CommittedDurablePublicationEventID())
+	}
+	return result, err
+}
 
 type issue642TimerCrashPersistence struct {
 	pipeline.WorkflowPersistenceOwner
@@ -67,14 +116,29 @@ func issue642TimerCrashFixture(t *testing.T, repo string) string {
 	if err := os.CopyFS(root, os.DirFS(filepath.Join(repo, "tests/tier5-flow-lifecycle/test-timer-fire"))); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{
+	files := map[string]string{
 		"nodes.yaml": `test-node:
   timer.check:
     advances_to: checked
 `,
 		"schema.yaml": "stages:\n  waiting:\n    timers:\n      - {after: 1s, emit: timer.check}\n  checked: {final: true}\ninputs: [timer.scheduled, timer.check]\noutputs: [timer.check]\n",
 		"events.yaml": "timer.scheduled:\ntimer.check:\n",
-	} {
+	}
+	if os.Getenv("SWARM_SELECTED_CRASH_CUT") == timerFanOutCommitCut {
+		files["schema.yaml"] = "stages:\n  waiting:\n    timers:\n      - {after: 1s, emit: timer.check}\n  checked: {}\ninputs: [timer.scheduled, timer.check, timer.member]\noutputs: [timer.check, timer.member]\n"
+		files["events.yaml"] += "timer.member:\n  value: text\n"
+		files["state.yaml"] = "values: [\"one\"]\ncopied: text\n"
+		files["nodes.yaml"] += `    fan_out:
+      items_from: state.values
+      as: entry
+      identity: entry
+      emit: {event: timer.member, fields: {value: entry}}
+  timer.member:
+    data_accumulation:
+      writes: [{target_field: copied, value: payload.value}]
+`
+	}
+	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +215,7 @@ func seedIssue642TimerCrashSource(t *testing.T, ctx context.Context, selected an
 
 func TestIssue642TimerForkCrashRestartBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"retained_timer_after_activation", "retained_timer_occurrence_committed"} {
+		for _, cut := range []string{"retained_timer_after_activation", "retained_timer_occurrence_committed", timerFanOutCommitCut} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				var selected startupownership.Store
 				var construct func() SelectedContractExecutionOwner
@@ -171,15 +235,27 @@ func TestIssue642TimerForkCrashRestartBothStores(t *testing.T) {
 					LoadForkOperation(context.Context, string, string, string) (runfork.ForkOperationRecord, bool, error)
 				})
 				original, found, err := operations.LoadForkOperation(t.Context(), "retained-crash", "fixed-cut", "retained-crash-transport")
-				preACK := cut == "retained_timer_occurrence_committed"
-				wantStatus := runfork.ForkOperationActivated
-				if preACK {
-					wantStatus = runfork.ForkOperationMaterialized
-				}
-				if err != nil || !found || original.Status != wantStatus || original.ForkRunID != checkpoint.ForkRun || (original.Result == nil) != preACK {
+				if err != nil || !found || original.Status != runfork.ForkOperationActivated || original.ForkRunID != checkpoint.ForkRun ||
+					original.Result == nil || original.Result.ForkRunStatus != "live" {
 					t.Fatalf("timer crash lost its exact operation phase: %+v found=%v err=%v", original, found, err)
 				}
+				wantPublications := 0
+				if cut != "retained_timer_after_activation" {
+					wantPublications = 1
+				}
+				if count, err := storetest.ReadLifecycleEventCardinality(t.Context(), selected, checkpoint.ForkRun, "timer.check"); err != nil || count != wantPublications {
+					t.Fatalf("timer crash %s publications=%d want=%d err=%v", cut, count, wantPublications, err)
+				}
 				owner := construct()
+				owner.ports.replay = recoveryWithoutExplicitInputs{owner.ports.replay}
+				member := checkpoint.PublicationID
+				if cut == timerFanOutCommitCut {
+					delivery, err := readPausedForkDelivery(t.Context(), selected, member)
+					if err != nil || delivery.RunID != checkpoint.ForkRun || delivery.Authority.Kind() != deliverylifecycle.ExecutionAuthoritySelectedContractFork ||
+						delivery.ClaimVersion != 0 || delivery.Status != deliverylifecycle.StatusPending || !delivery.ContinuationHandoffAt.IsZero() {
+						t.Fatalf("fan-out crash missed its committed, unstamped ordinal: %+v err=%v", delivery, err)
+					}
+				}
 				plan, err := owner.ports.fork.PlanRunFork(t.Context(), runfork.RunForkPlanRequest{SourceRunID: checkpoint.SourceRun, At: original.Request.ForkEventID})
 				if err != nil || len(plan.WorkflowTimers) != 1 || plan.WorkflowTimers[0].Status != "active" {
 					t.Fatalf("crash source cut lost its exact arm: timers=%+v err=%v", plan.WorkflowTimers, err)
@@ -215,8 +291,14 @@ func TestIssue642TimerForkCrashRestartBothStores(t *testing.T) {
 					t.Fatal(err)
 				}
 				ordinary, liveContexts := ordinaryForkRuntimeFixture(t, ctx, selected, owner, loaded, executionposture.MockOnly)
+				diagnostics := make(chan SelectedForkFailureDiagnostic, 1)
 				recovered, err := owner.RecoverSelectedForkContexts(ctx, effects.NewRecoveryRequest(time.Now().UTC(), executionposture.MockOnly), SelectedForkRecoveryEnvironment{
-					SourceLoader: loader, AgentRuntime: SelectedContractAgentRuntimeOptions{ExecutionPosture: executionposture.MockOnly, ProcessCapability: capability},
+					SourceLoader: loader, AgentRuntime: SelectedContractAgentRuntimeOptions{ExecutionPosture: executionposture.MockOnly, ProcessCapability: capability, FailureDiagnostic: func(d SelectedForkFailureDiagnostic) {
+						select {
+						case diagnostics <- d:
+						default:
+						}
+					}},
 					LiveContexts: liveContexts, LiveRuns: selected.(runlifecycle.LiveRunReader),
 					AcquireLiveRuntime: func(ctx context.Context, reference sourceartifact.RootAdmissionReference) (*rootruntime.RuntimeContextUse, error) {
 						hash := reference.BundleHash
@@ -224,11 +306,7 @@ func TestIssue642TimerForkCrashRestartBothStores(t *testing.T) {
 						return use, err
 					},
 				})
-				wantDisposition := runfork.SelectedForkRecoveryControlOnly
-				if preACK {
-					wantDisposition = runfork.SelectedForkRecoveryResume
-				}
-				if err != nil || len(recovered) != 1 || recovered[0].RunID != checkpoint.ForkRun || recovered[0].Disposition != wantDisposition {
+				if err != nil || len(recovered) != 1 || recovered[0].RunID != checkpoint.ForkRun || recovered[0].Disposition != runfork.SelectedForkRecoveryResume {
 					t.Fatalf("timer continuation recovery: %+v err=%v", recovered, err)
 				}
 				wait, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -239,7 +317,7 @@ func TestIssue642TimerForkCrashRestartBothStores(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					availability, err := owner.ports.fork.LoadRunBundleAvailability(wait, checkpoint.ForkRun)
+					state, err := storetest.ReadSelectedExecutionStorage(wait, selected, checkpoint.ForkRun)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -250,12 +328,14 @@ func TestIssue642TimerForkCrashRestartBothStores(t *testing.T) {
 					owner.ports.contexts.mu.Lock()
 					retained := len(owner.ports.contexts.entries)
 					owner.ports.contexts.mu.Unlock()
-					if found && header.CurrentState == "checked" && availability.Status == "live" && pending == 0 && retained == 0 {
+					if found && header.CurrentState == "checked" && state.RunStatus == "live" && state.State == "closed" && state.Occurrences == 2 && pending == 0 && retained == 0 {
 						break
 					}
 					select {
+					case diagnostic := <-diagnostics:
+						t.Fatalf("timer successor failed: run=%s event=%s cause=%v", diagnostic.RunID, diagnostic.EventID, diagnostic.Cause)
 					case <-wait.Done():
-						t.Fatalf("timer recovery did not complete: header=%+v run=%s pending=%d retained=%d leases=%d baseline=%d", header, availability.Status, pending, retained, process.ActiveCount(), baseline)
+						t.Fatalf("timer recovery did not complete: header=%+v state=%+v pending=%d retained=%d leases=%d baseline=%d", header, state, pending, retained, process.ActiveCount(), baseline)
 					case <-time.After(10 * time.Millisecond):
 					}
 				}
@@ -301,7 +381,16 @@ func TestIssue642TimerForkCrashRestartBothStores(t *testing.T) {
 					t.Fatalf("timer receiver did not settle exactly once: %+v", receipt)
 				}
 				settlement, err := owner.ports.busDurable.DeliveryLifecycle.SummarizeRun(wait, checkpoint.ForkRun)
-				if err != nil || settlement.Total != 1 || settlement.Delivered != 1 {
+				wantDeliveries := 1
+				if member != "" {
+					wantDeliveries++
+					delivery, err := readPausedForkDelivery(wait, selected, member)
+					count, countErr := storetest.ReadLifecycleEventCardinality(wait, selected, checkpoint.ForkRun, "timer.member")
+					if receipt := storetest.ObservePipelineReceipt(t, wait, selected, member); err != nil || countErr != nil || count != 1 || delivery.ClaimVersion != 1 || delivery.Status != deliverylifecycle.StatusDelivered || receipt.Count != 1 || receipt.Outcome != "success" {
+						t.Fatalf("fan-out ordinal did not settle once: delivery=%+v receipt=%+v count=%d err=%v", delivery, receipt, count, errors.Join(err, countErr))
+					}
+				}
+				if err != nil || settlement.Total != wantDeliveries || settlement.Delivered != wantDeliveries {
 					t.Fatalf("timer recovery did not settle exactly its receiver: %+v err=%v", settlement, err)
 				}
 				if storage := storetest.ObserveWorkflowTimerReplayStorage(t, wait, selected, checkpoint.ForkRun, checkpoint.ForkRun); storage.Timers != 1 || storage.ActiveTimers != 0 {
@@ -312,35 +401,50 @@ func TestIssue642TimerForkCrashRestartBothStores(t *testing.T) {
 					t.Fatalf("recovery changed the source's armed obligation: %+v found=%v err=%v", unchanged, found, err)
 				}
 				retry, found, err := operations.LoadForkOperation(wait, original.Request.Actor, original.Request.IdempotencyKey, original.Request.TransportHash)
-				if preACK {
-					if err != nil || !found || retry.Status != runfork.ForkOperationActivated || retry.Result == nil || retry.ForkRunID != checkpoint.ForkRun || retry.BindingID != original.BindingID || retry.SemanticHash != original.SemanticHash || !reflect.DeepEqual(retry.Request, original.Request) {
-						t.Fatalf("timer recovery did not settle its exact retained operation: %+v err=%v", retry, err)
-					}
-				} else if err != nil || !found || !reflect.DeepEqual(original, retry) {
+				if err != nil || !found || !reflect.DeepEqual(original, retry) {
 					t.Fatalf("timer recovery changed acknowledgment: %+v err=%v", retry, err)
 				}
 				after, err := storetest.ReadSelectedForkSourceDomain(wait, selected, checkpoint.SourceRun)
 				if err != nil || !reflect.DeepEqual(before, after) {
 					t.Fatalf("timer recovery changed source business facts: %v", err)
 				}
-				stateBefore, err := storetest.ReadSelectedExecutionStorage(wait, selected, checkpoint.ForkRun)
-				if err != nil {
-					t.Fatal(err)
-				}
-				terminalOwner := construct()
-				if err := terminalOwner.BindSelectedProcess(ctx, process, capability); err != nil {
-					t.Fatal(err)
-				}
-				terminal, err := terminalOwner.RecoverSelectedForkContexts(ctx, effects.NewRecoveryRequest(time.Now().UTC(), executionposture.MockOnly), SelectedForkRecoveryEnvironment{})
-				if err != nil || len(terminal) != 1 || terminal[0].RunID != checkpoint.ForkRun || terminal[0].Disposition != runfork.SelectedForkRecoveryControlOnly || terminal[0].Continuation != nil {
-					t.Fatalf("settled live timer child reopened selected execution: %+v state_before=%+v cleanup=%v err=%v", terminal, stateBefore, owner.ports.contexts.cleanupErr, err)
-				}
-				stateAfter, err := storetest.ReadSelectedExecutionStorage(wait, selected, checkpoint.ForkRun)
-				if err != nil || !reflect.DeepEqual(stateBefore, stateAfter) || process.ActiveCount() != baseline {
-					t.Fatalf("terminal timer recovery reissued work or retained leases: before=%+v after=%+v err=%v", stateBefore, stateAfter, err)
-				}
+				proveSettledOwedCrashReboot(t, wait, selected, owner, construct(), capability, original)
 				t.Logf("ISSUE642_TIMER_SIGKILL_RECOVERED backend=%s cut=%s child=%s due=%s occurrence=%s completed=%s leases=%d", backend, cut, checkpoint.ForkRun, actual.FireAt.Format(time.RFC3339Nano), event.ID(), header.EndedAt, process.ActiveCount())
 			})
 		}
+	}
+}
+
+func proveSettledOwedCrashReboot(t *testing.T, ctx context.Context, selected startupownership.Store, owner, successor SelectedContractExecutionOwner, capability startupownership.ProcessCapability, ack runfork.ForkOperationRecord) {
+	t.Helper()
+	child := ack.ForkRunID
+	state, err := storetest.ReadSelectedExecutionStorage(ctx, selected, child)
+	if err != nil || state.State != "closed" || state.RunStatus != "live" || state.Occurrences != 2 {
+		t.Fatalf("expected one successor execution and one finished handoff: %+v err=%v", state, err)
+	}
+	before, err := storetest.ReadSelectedForkSourceDomain(ctx, selected, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.RetireSelectedContexts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := capability.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	boot, process, grant := successorRunForkProcessForTest(t, ctx, selected)
+	if err := successor.BindSelectedProcess(boot, process, grant); err != nil {
+		t.Fatal(err)
+	}
+	baseline := process.ActiveCount()
+	terminal, err := successor.RecoverSelectedForkContexts(boot, effects.NewRecoveryRequest(time.Now().UTC(), executionposture.MockOnly), SelectedForkRecoveryEnvironment{})
+	if err != nil || len(terminal) != 1 || terminal[0].RunID != child || terminal[0].Disposition != runfork.SelectedForkRecoveryControlOnly || terminal[0].Continuation != nil || process.ActiveCount() != baseline {
+		t.Fatalf("fresh process reopened settled selected execution: %+v err=%v", terminal, err)
+	}
+	if after, err := storetest.ReadSelectedForkSourceDomain(boot, selected, child); err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("fresh process changed settled owed work: %v", err)
+	}
+	if stored, found, err := successor.ports.fork.LoadForkOperationByID(boot, ack.Request.OperationID); err != nil || !found || !reflect.DeepEqual(ack, stored) {
+		t.Fatalf("fresh process changed the settled fork's acknowledgment: %+v err=%v", stored, err)
 	}
 }

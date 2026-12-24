@@ -258,12 +258,20 @@ func (o RunFork) RecoverSelectedForkContexts(ctx context.Context, req effects.Re
 	return o.executionOwner.RecoverSelectedForkContexts(ctx, req, environment)
 }
 
+func (o RunFork) PausedSelectedContinuation(ctx context.Context, runID string) (runfork.SelectedForkRecoveryEntry, error) {
+	return o.executionOwner.PausedSelectedContinuation(ctx, runID)
+}
+
+func (o RunFork) ResumeContinuedSelectedFork(ctx context.Context, entry runfork.SelectedForkRecoveryEntry, environment runtimerunforkexecution.SelectedForkRecoveryEnvironment) error {
+	return o.executionOwner.ResumeContinuedSelectedFork(ctx, entry, environment)
+}
+
 func (o RunFork) BindSelectedProcess(ctx context.Context, process *worklifetime.Process, capability runtimestartupownership.ProcessCapability) error {
 	return o.executionOwner.BindSelectedProcess(ctx, process, capability)
 }
 
-func (o RunFork) StopSelectedFork(ctx context.Context, req runcontrol.TransitionRequest) (runcontrol.TransitionResult, bool, error) {
-	return o.executionOwner.StopSelectedFork(ctx, req)
+func (o RunFork) StopSelectedFork(ctx context.Context, req runcontrol.TransitionRequest, contexts ...*runtime.RuntimeContextManager) (runcontrol.TransitionResult, bool, error) {
+	return o.executionOwner.StopSelectedFork(ctx, req, contexts...)
 }
 
 func (o RunFork) Plan(ctx context.Context, req runfork.RunForkPlanRequest) (runfork.RunForkPlan, error) {

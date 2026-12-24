@@ -18,7 +18,8 @@ const (
 	// RunExecutionOtherNormalSource is not execution permission. Only the
 	// complete-source-set owner may consider its existing terminal reconciliation.
 	RunExecutionOtherNormalSource
-	RunExecutionPaused // A checked paused handoff is never executable.
+	RunExecutionPaused          // A checked paused handoff is never executable.
+	RunExecutionPendingTakeover // Evidence for inbound deferral only.
 )
 
 type RunExecutionOwner interface {
@@ -43,8 +44,20 @@ func inspectRunExecutionOwnership(ctx context.Context, persistence AgentLifecycl
 	if err != nil {
 		return 0, err
 	}
-	if result == RunExecutionPaused && bus.ChecksInboundAttachment(ctx, runID) {
+	switch result {
+	case RunExecutionOwned, RunExecutionForeign, RunExecutionOtherNormalSource:
+	case RunExecutionPaused, RunExecutionPendingTakeover:
+		if !bus.ChecksInboundAttachment(ctx, runID) {
+			return 0, errors.New("run execution ownership returned an invalid disposition")
+		}
+	default:
+		return 0, errors.New("run execution ownership returned an invalid disposition")
+	}
+	switch result {
+	case RunExecutionPaused:
 		return result, bus.InboundAttachmentPaused{RunID: runID}
+	case RunExecutionPendingTakeover:
+		return result, bus.InboundAttachmentPendingTakeover{RunID: runID}
 	}
 	if result != RunExecutionOwned && result != RunExecutionForeign && result != RunExecutionOtherNormalSource {
 		return 0, errors.New("run execution ownership returned an invalid disposition")
@@ -64,8 +77,8 @@ func (am *AgentManager) requireRunExecutionOwnership(ctx context.Context, runID 
 }
 
 func (am *AgentManager) inboundAwareExecutionRefusal(ctx context.Context, runID string) error {
-	if paused := bus.DeferredInboundAttachment(ctx, runID); paused != nil {
-		return paused
+	if deferred := bus.DeferredInboundAttachment(ctx, runID); deferred != nil {
+		return deferred
 	}
 	return am.requireRunExecutionOwnership(ctx, runID)
 }

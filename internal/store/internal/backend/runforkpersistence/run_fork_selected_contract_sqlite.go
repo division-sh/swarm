@@ -249,7 +249,7 @@ func insertSQLiteRunForkSelectedContractBranchDivergence(ctx context.Context, tx
 
 func (s *RunForkSQLiteOwner) ensureSQLiteRunForkSelectedContractExecutionForkState(ctx context.Context, tx *sql.Tx, forkRunID string, allowedSourceEventIDs []string, source semanticview.Source) error {
 	allowedEvents := uniqueNonEmptyStrings(allowedSourceEventIDs)
-	timerEvents, err := selectedContractTimerLineage(ctx, tx, forkRunID, false, s.PipelineSQLiteOwner.ReadWorkflowTimerActivationTx)
+	timerEvents, err := selectedContractTimerLineage(ctx, tx, forkRunID, false, s.PipelineSQLiteOwner.ReadWorkflowTimerActivationTx, nil)
 	if err != nil {
 		return err
 	}
@@ -318,7 +318,7 @@ func (s *RunForkSQLiteOwner) ensureSQLiteRunForkSelectedContractExecutionForkSta
 	allowedJSON, _ := json.Marshal(allowedEvents)
 	platformJSON, _ := json.Marshal(runForkSelectedContractForkLocalRuntimePlatformEventNames())
 	agentsJSON, _ := json.Marshal(selectedAgents)
-	activityIDs, err := selectedContractActivityLineage(ctx, tx, false, forkRunID, allowedEvents, source)
+	activityIDs, err := selectedContractActivityLineage(ctx, tx, false, forkRunID, allowedEvents, source, nil)
 	if err != nil {
 		return err
 	}

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +42,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runforkadmission"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/sessions"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
@@ -148,6 +153,7 @@ type selectedConstructedInputProof struct {
 	scan, changedVersionRecovery bool
 	freshConversation            bool
 	parentRuntime                bool
+	waitLimit                    bool
 	afterRelease                 *func()
 }
 
@@ -225,8 +231,18 @@ func proveSelectedConstructedAgentInput(t *testing.T, backend string, nested, fi
 	}
 	bundle, _ := semanticview.Bundle(loaded.Source)
 	ctx = originalSelectedFixtureContext(t, ctx, any(selected).(startupownership.Store))
-	storetest.RequireRun(t, ctx, selected.(storetest.RunFixtureStore), storetest.RunFixture{Origin: storetest.ScenarioSetupOrigin(), RunID: runID,
-		BundleHash: loaded.SourceArtifactFact.BundleHash(), Artifact: bundle.SourceArtifact, StartedAt: at.Add(-time.Minute)})
+	runFixture := storetest.RunFixture{Origin: storetest.ScenarioSetupOrigin(), RunID: runID,
+		BundleHash: loaded.SourceArtifactFact.BundleHash(), Artifact: bundle.SourceArtifact, StartedAt: at.Add(-time.Minute)}
+	if proof.waitLimit {
+		ctx = correlation.WithRootAdmission(ctx, loaded.RootedSource.Admission())
+		runFixture.Origin, runFixture.RootAdmission = runlifecycle.DeploymentRunOrigin(), loaded.RootedSource.Admission()
+		runFixture.LiveScope = runlifecycle.LiveRunScope{FlowPath: "."}
+	}
+	storetest.RequireRun(t, ctx, selected.(storetest.RunFixtureStore), runFixture)
+	var liveWait func(SelectedContractExecutionRequest)
+	if proof.waitLimit {
+		liveWait = prepareSelectedModelWait(t, ctx, selected, owner, loaded, runID, eventID)
+	}
 	payload := []byte(`{}`)
 	anchorType := events.EventType("task.assigned")
 	if nested {
@@ -457,6 +473,10 @@ func proveSelectedConstructedAgentInput(t *testing.T, backend string, nested, fi
 			},
 		},
 	}
+	if liveWait != nil {
+		liveWait(request)
+		return
+	}
 	if proof.freshConversation {
 		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -629,6 +649,110 @@ func proveSelectedConstructedAgentInput(t *testing.T, backend string, nested, fi
 		}
 	}
 
+}
+
+func TestSelectedTakeoverWaitsAcrossQuietDeadlinesBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			proveSelectedConstructedAgentInput(t, backend, false, false, selectedConstructedInputProof{waitLimit: true})
+		})
+	}
+}
+
+type quietRenewalLog chan string
+
+func (l quietRenewalLog) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "New messages to it are stored and wait until then.") {
+		select {
+		case l <- string(p):
+		default:
+		}
+	}
+	return len(p), nil
+}
+
+func prepareSelectedModelWait(t *testing.T, ctx context.Context, selected any, owner SelectedContractExecutionOwner, loaded LoadedSelectedContractSource, source, event string) func(SelectedContractExecutionRequest) {
+	t.Helper()
+	const window = 300 * time.Millisecond
+	const answer = "completed after the quiet limit"
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(entered)
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-release:
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"model":"fixture-model","choices":[{"message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`, answer)
+		}
+	}))
+	t.Cleanup(func() { unblock(); provider.Close() })
+	keys, err := credentials.NewFileStore(filepath.Join(t.TempDir(), "credentials.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.Set(ctx, llmselection.OpenAICompatibleCredentialEnv, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	options := SelectedContractAgentRuntimeOptions{ExecutionPosture: executionposture.Live, ProcessCapability: owner.ports.contexts.capability,
+		Config: selectedForkAPIProviderConfig(llmselection.BackendOpenAICompatible, "fixture-model", provider.URL), ProviderCredentials: keys,
+		QuiescenceTimeout: window, SessionRegistry: selected.(sessions.Registry), ConversationStore: selected.(llm.ConversationPersistence)}
+	runtime, contexts := ordinaryForkRuntimeFixture(t, ctx, selected, owner, loaded, executionposture.Live, options)
+	return func(req SelectedContractExecutionRequest) {
+		defer unblock()
+		req.AgentRuntime, req.LiveRuntime, req.LiveContexts = options, runtime, contexts
+		req.LiveRuns, req.ForkOperation = selected.(runlifecycle.LiveRunReader), selectedForkFixtureOperation(t, loaded, source, event)
+		previous, notices := log.Writer(), make(quietRenewalLog, 3)
+		log.SetOutput(io.MultiWriter(previous, notices))
+		defer log.SetOutput(previous)
+		wait, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		result, err := ExecuteSelectedContractRunFork(wait, req)
+		if err != nil || !result.Activation.Activated {
+			t.Fatalf("no early ACK: activated=%t err=%v", result.Activation.Activated, err)
+		}
+		run := result.Materialization.ForkRunID
+		select {
+		case <-entered:
+		case <-wait.Done():
+			t.Fatal("no model call in selected fork")
+		}
+		select {
+		case got := <-notices:
+			if !strings.Contains(got, "Fork "+run+" is still finishing the work it took over from its source run. New messages to it are stored and wait until then.") {
+				t.Fatalf("wrong renewal log: %s", got)
+			}
+		case <-wait.Done():
+			t.Fatal("no renewal with the model call still held")
+		}
+		select {
+		case <-time.After(3 * window):
+		case <-wait.Done():
+			t.Fatal(wait.Err())
+		}
+		state, err := storetest.ReadSelectedExecutionStorage(wait, selected, run)
+		if err != nil || state.State != "running" || state.RunStatus != "live" {
+			t.Fatalf("held call no longer belongs to the taking-over fork: %+v err=%v", state, err)
+		}
+		unblock()
+		for state.State != "closed" && wait.Err() == nil {
+			time.Sleep(15 * time.Millisecond)
+			state, err = storetest.ReadSelectedExecutionStorage(wait, selected, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		turns, turnErr := storetest.ReadManagedAgentTurnStorage(wait, selected, run, "")
+		deliveries, deliveryErr := storetest.ReadManagedDeliveryStorage(wait, selected, run, "")
+		if state.State != "closed" || state.RunStatus != "live" || calls.Load() != 1 || len(notices) != 0 || len(turns) != 1 ||
+			!strings.Contains(string(turns[0].ResponsePayload), answer) || deliveries.Delivered != 1 || errors.Join(turnErr, deliveryErr) != nil {
+			t.Fatalf("no exact settled result: state=%+v calls=%d extra logs=%d turns=%+v delivery=%+v err=%v", state, calls.Load(), len(notices), turns, deliveries, errors.Join(turnErr, deliveryErr))
+		}
+	}
 }
 
 func prepareSelectedConstructedRecovery(t *testing.T, ctx context.Context, owner SelectedContractExecutionOwner, request SelectedContractExecutionRequest, loaded LoadedSelectedContractSource) func(string) {

@@ -222,13 +222,19 @@ func TestSelectedForkReceiverEffectOnlyFailureSettlementBothStores(t *testing.T)
 					cancel()
 					<-executed
 				}()
+				select {
+				case <-executed:
+					if executionErr != nil || !execution.Activation.Activated || execution.ExecutedEventCount != 0 || len(execution.ForkEvents) != 0 {
+						t.Fatalf("expected live acknowledgment before receiver work: %+v error=%v", execution, executionErr)
+					}
+				case <-ctx.Done():
+					t.Fatal("fork did not acknowledge before receiver settlement")
+				}
 				await := func(ch <-chan forkReceiverExecutionObservation) forkReceiverExecutionObservation {
 					t.Helper()
 					select {
 					case observation := <-ch:
 						return observation
-					case <-executed:
-						t.Fatalf("fork ended before its real receiver boundary: %+v error=%v", execution, executionErr)
 					case <-ctx.Done():
 						t.Fatalf("fork receiver barrier: %v", ctx.Err())
 					}
@@ -329,22 +335,22 @@ func TestSelectedForkReceiverEffectOnlyFailureSettlementBothStores(t *testing.T)
 						t.Fatalf("terminal pipeline receipt lost its visible failure before activation acknowledgment: %+v", terminalReceipt)
 					}
 				}
-				select {
-				case <-executed:
-				case <-ctx.Done():
-					t.Fatalf("fork did not join after its receiver barriers: %v", ctx.Err())
-				}
-				if unavailable {
-					if executionErr != nil || !execution.Activation.Activated {
-						t.Fatalf("terminal failed receiver did not acknowledge activation: %+v error=%v", execution, executionErr)
-					}
-				} else if executionErr != nil || !execution.Activation.Activated || execution.ExecutedEventCount != 1 || len(execution.ForkEvents) != 1 {
-					t.Fatalf("settled receiver lacks its real live acknowledgment: %+v error=%v", execution, executionErr)
-				}
 				if execution.Materialization.ForkRunID != claim.RunID() {
 					t.Fatal("returned fork differs from actual receiver claim")
 				}
 				waitForkReceiverExecutionCompletion(t, selected, ctx, claim, unavailable)
+				if unavailable {
+					requireFailedOwedReceiverFork(t, ctx, selected.RuntimeDeps().EventStore, failedReceiver)
+				} else {
+					a9WaitForForkHandoff(t, selected.RuntimeDeps().EventStore, claim.RunID())
+					// Native close precedes ordinary reconciliation under this lock,
+					// and the retained owner retires its grant after unlocking.
+					release := publicExecutor.RuntimeContexts.BeginLiveRunSelection()
+					release()
+					if declaredAgent {
+						waitReceiverGrantRetirement(t, ctx, selected.RuntimeDeps().EventStore, claim.RunID())
+					}
+				}
 				wantReceipt := "success"
 				if unavailable {
 					wantReceipt = "dead_letter"
@@ -382,6 +388,50 @@ func TestSelectedForkReceiverEffectOnlyFailureSettlementBothStores(t *testing.T)
 					requireSelectedForkPublicControlBoundary(t, rt.Endpoint, selected.RuntimeDeps().EventStore, rt.BundleHash, claim.RunID(), claimed.signal.EventID, declaredAgent, 1)
 				}
 			})
+		}
+	}
+}
+
+func waitReceiverGrantRetirement(t *testing.T, ctx context.Context, owner runtimebus.EventStore, runID string) {
+	t.Helper()
+	for {
+		rows, err := workspaceProofPhysicalRows(readWorkspaceProofApplication(t, owner)["runtime_generation_grants"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			child, _ := workspaceProofPhysicalText(row, "selected_fork_run_id")
+			state, _ := workspaceProofPhysicalText(row, "state")
+			if child == runID && state == "retired" {
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("selected grant for %s did not retire: %v", runID, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func requireFailedOwedReceiverFork(t *testing.T, ctx context.Context, native any, failed runtimedelivery.Snapshot) {
+	t.Helper()
+	for {
+		executor, err := storetest.ReadSelectedExecutionStorage(ctx, native, failed.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if executor.State == "closed" {
+			run, err := storetest.ReadRuntimeLogRunSnapshot(ctx, native, failed.RunID)
+			if err != nil || executor.RunStatus != "failed" || !reflect.DeepEqual(run.Failure, failed.Failure) {
+				t.Fatalf("owed node failure did not end its fork with the same reason: executor=%+v run=%+v node=%+v err=%v", executor, run.Failure, failed.Failure, err)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("selected executor did not close: %+v: %v", executor, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }

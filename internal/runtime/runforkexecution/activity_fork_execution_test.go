@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/events/eventtest"
+	"github.com/division-sh/swarm/internal/packartifact"
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
@@ -39,6 +41,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 
 	"github.com/division-sh/swarm/internal/store/storetest"
+	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
 	"github.com/google/uuid"
 )
 
@@ -311,8 +314,10 @@ func runSelectedContractActivityForkCases(t *testing.T, fixture activityForkFixt
 // The source state and activity journal are explicit fixtures. Fork admission,
 // materialization, runtime execution, connector calls and final publication are real.
 type activityForkFixture struct {
-	owner SelectedContractExecutionOwner
-	live  bool
+	owner       SelectedContractExecutionOwner
+	live        bool
+	freshInput  bool
+	prepareRoot func(context.Context, pipeline.FlowInstanceActivationRequest) (pipeline.FlowInstanceActivationPlan, error)
 }
 
 type activityForkSourceEvidence = storetest.ActivityForkSourceStorage
@@ -374,7 +379,11 @@ func (f activityForkFixture) seedSource(t *testing.T, ctx context.Context, loade
 	if err != nil {
 		t.Fatal(err)
 	}
-	storetest.CommitSemanticEventWithRoutes(t, ctx, selected, parent, nil, pipelineobligation.ScopeSubscribed)
+	var parentRoutes []events.DeliveryRoute
+	if f.freshInput {
+		parentRoutes = []events.DeliveryRoute{route}
+	}
+	storetest.CommitSemanticEventWithRoutes(t, ctx, selected, parent, parentRoutes, pipelineobligation.ScopeSubscribed)
 	root := flowidentity.Stored(loaded.Source, semanticview.RootExecutionFlowID(loaded.Source), runID, runID, runID, "")
 	child, err := flowidentity.KeylessChild(loaded.Source, root, "flow_a")
 	if err != nil || child.EntityID != entityID {
@@ -383,10 +392,29 @@ func (f activityForkFixture) seedSource(t *testing.T, ctx context.Context, loade
 	ctx = effects.WithExecutionMode(runtimecorrelation.WithRunID(ctx, runID), executionmode.Live)
 	command := selectedExecutionSourceFlowCommand(t, ctx, loaded, parent, root)
 	childCommand := selectedExecutionSourceFlowCommand(t, ctx, loaded, parent, child)
+	if f.prepareRoot != nil {
+		plan, err := f.prepareRoot(ctx, pipeline.FlowInstanceActivationRequest{ContractBundle: loaded.Source, Instance: root, TriggerEvent: parent, OccurredAt: parent.CreatedAt()})
+		if err != nil {
+			t.Fatalf("prepare authored agent topology: %v", err)
+		}
+		if f.freshInput {
+			// The root needs its real gate. The child is seeded separately with
+			// a loop already in review, not a pending construction entry.
+			command.Plan = plan
+			childCommand.Plan.CreatingInput = plan.Children[0].CreatingInput
+			command.Plan.Children = nil
+		} else {
+			command.Plan.Readiness = plan.Readiness
+			command.Plan.Instance.RuntimeReadiness = &command.Plan.Readiness
+		}
+	}
 	command.Plan.Children = append(command.Plan.Children, childCommand.Plan)
 	committed, err := selected.(runtimebus.FlowInstanceActivationCommitOwner).CommitFlowInstanceActivation(ctx, command)
 	if err != nil || !committed.Acknowledged || !committed.Created || len(committed.Children) != 1 || !committed.Children[0].Created || !committed.Children[0].Acknowledged {
 		t.Fatalf("construct activity source tree: committed=%+v err=%v", committed, err)
+	}
+	if f.freshInput {
+		return parent
 	}
 	producer, err := events.NewProducerIdentity(events.EventProducerPlatform, "workflow-runtime")
 	if err != nil {
@@ -508,7 +536,7 @@ func selectedContractActivityDeclaredSource(t *testing.T, serverURL, method stri
 	return selectedContractActivityDeclaredSourceWithResultConsumer(t, serverURL, method, selection, false)
 }
 
-func selectedContractActivityDeclaredSourceWithResultConsumer(t *testing.T, serverURL, method string, selection runfork.RunForkContractSelection, consumeResult bool) LoadedSelectedContractSource {
+func selectedContractActivityDeclaredSourceWithResultConsumer(t *testing.T, serverURL, method string, selection runfork.RunForkContractSelection, consumeResult bool, variants ...string) LoadedSelectedContractSource {
 	t.Helper()
 	root := t.TempDir()
 	files := map[string]string{
@@ -565,8 +593,63 @@ inputs: [review.start, review.requested, review.retry, review.close]
     advances_to: review
 `
 	}
+	if slices.Contains(variants, "long-call") {
+		files["schema.yaml"] = strings.Replace(files["schema.yaml"], "  pending: {}", `  pending:
+    gate:
+      decision: review
+      outcomes:
+        approve: {advances_to: done}
+  done: {final: true}`, 1)
+	}
+	if slices.Contains(variants, "outside") {
+		for _, path := range []string{"schema.yaml", "flow_a/schema.yaml"} {
+			files[path] = strings.Replace(files[path], "review.retry,", "review.outside, review.retry,", 1)
+		}
+		files["schema.yaml"] += "  - {event: review.outside, from: ., to: flow_a}\n"
+		files["events.yaml"] += "review.outside:\n  revision_id: text\n"
+		files["flow_a/nodes.yaml"] = strings.Replace(files["flow_a/nodes.yaml"], "connector.succeeded:\n    loop: {repeat:", "connector.succeeded:\n    loop: {admit:", 1)
+		files["flow_a/nodes.yaml"] += "  review.outside:\n    loop: {admit: revision, from: review}\n    advances_to: review\n"
+	}
+	if slices.Contains(variants, "agent") {
+		files["agents.yaml"] = "park-observer:\n  model: regular\n  intent: prompts/park-observer.md\n  subscriptions: [park.agent]\n"
+		files["prompts/park-observer.md"] = "Acknowledge this completed activity.\n"
+		files["schema.yaml"] = strings.Replace(files["schema.yaml"], "inputs: [", "inputs: [park.agent, ", 1) + "  - {event: connector.succeeded, rename: park.agent, from: flow_a, to: .}\n"
+		files["events.yaml"] += "park.agent:\n  activity_id: text\n  tool: text\n  revision_id: text\n  result: json\n"
+		files["flow_a/schema.yaml"] += "outputs: [connector.succeeded]\n"
+	}
+	if slices.Contains(variants, "chain") {
+		files["flow_a/events.yaml"] = "review.forwarded:\n  revision_id: text\n"
+		files["flow_a/nodes.yaml"] += `    emit:
+      event: review.forwarded
+      fields: {revision_id: loop.revision_id}
+  review.forwarded:
+    loop: {admit: revision, from: review}
+    advances_to: review
+`
+	}
+	if slices.Contains(variants, "fail-alone") {
+		files["flow_a/state.yaml"] += "amount: integer\n"
+		files["flow_a/nodes.yaml"] += `    data_accumulation:
+      writes:
+        - target_field: amount
+          value: 1 / (payload.revision_id.size() - payload.revision_id.size())
+`
+	}
+	if slices.ContainsFunc(variants, func(variant string) bool { return strings.HasPrefix(variant, "feed") }) {
+		files["schema.yaml"] = strings.Replace(files["schema.yaml"], "connect:", "outputs: [park.feed]\nconnect:", 1)
+		files["schema.yaml"] = strings.Replace(files["schema.yaml"], "inputs: [", "inputs: [park.feed, ", 1)
+		files["events.yaml"] += "park.feed:\n  account_id: text\n"
+		if slices.Contains(variants, "feed-unstamped") {
+			files["nodes.yaml"] = "park-feed-reader:\n  park.feed: {}\n"
+		}
+	}
 	for path, contents := range files {
 		writeSelectedContractFixtureFile(t, filepath.Join(root, path), contents)
+	}
+	if slices.Contains(variants, "long-call") {
+		if _, err := packartifact.ImportEmbeddedPack(root, "telegram", packfixture.EmbeddedBase(t)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	repoRoot := runForkExecutionRepoRoot(t)
 	loaded, err := (admittedFixtureSelectedContractSourceLoader{RepoRoot: repoRoot, SourceRoot: root}).LoadRunForkSelectedContractSource(context.Background(), selection)

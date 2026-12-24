@@ -150,12 +150,7 @@ func testArmedArrivalTimeoutCrashRestartBothStores(t *testing.T, phase string) {
 					LoadForkOperation(context.Context, string, string, string) (runfork.ForkOperationRecord, bool, error)
 				})
 				acknowledged, found, err := operations.LoadForkOperation(t.Context(), "retained-crash", "fixed-cut", "retained-crash-transport")
-				preACK := cut == "retained_armed_join_occurrence_committed"
-				wantStatus := runfork.ForkOperationActivated
-				if preACK {
-					wantStatus = runfork.ForkOperationMaterialized
-				}
-				if err != nil || !found || acknowledged.Status != wantStatus || acknowledged.ForkRunID != checkpoint.ForkRun || (acknowledged.Result == nil) != preACK || acknowledged.Request.ResolvedPoint == nil {
+				if err != nil || !found || acknowledged.Status != runfork.ForkOperationActivated || acknowledged.ForkRunID != checkpoint.ForkRun || acknowledged.Result == nil || acknowledged.Result.ForkRunStatus != "live" || acknowledged.Request.ResolvedPoint == nil {
 					t.Fatalf("armed arrival crash lost its exact operation phase: %+v found=%v err=%v", acknowledged, found, err)
 				}
 				lifecycle := selected.(SelectedContractForkLifecycle)
@@ -241,8 +236,8 @@ func testArmedArrivalTimeoutCrashRestartBothStores(t *testing.T, phase string) {
 					t.Fatalf("crash lost its exact native inherited deadline: %+v found=%v err=%v", atCrash, found, err)
 				}
 				published := atCrash.Status == genericschedule.StatusFired
-				if cut == "retained_armed_join_occurrence_committed" && !published {
-					t.Fatal("native occurrence checkpoint preceded its acknowledged publication")
+				if published != (cut == "retained_armed_join_occurrence_committed") {
+					t.Fatalf("wrong acknowledged native occurrence cut: %s published=%t", cut, published)
 				}
 				eventID := genericschedule.OccurrenceEventID(atCrash.ID, source.CurrentDueAt)
 				if eventID == genericschedule.OccurrenceEventID(source.ID, source.CurrentDueAt) || eventID == source.CurrentEventID {
@@ -265,8 +260,8 @@ func testArmedArrivalTimeoutCrashRestartBothStores(t *testing.T, phase string) {
 						t.Fatal(err)
 					}
 					delivery, err := selected.(deliverylifecycle.Store).Snapshot(t.Context(), id)
-					if err != nil || cut == "retained_armed_join_occurrence_committed" && delivery.Status != deliverylifecycle.StatusPending ||
-						cut == "retained_armed_join_after_activation" && delivery.Status != deliverylifecycle.StatusPending && delivery.Status != deliverylifecycle.StatusDelivered {
+					if err != nil || delivery.Authority.Kind() != deliverylifecycle.ExecutionAuthoritySelectedContractFork ||
+						delivery.Status != deliverylifecycle.StatusPending || delivery.ClaimVersion != 0 || !delivery.ContinuationHandoffAt.IsZero() {
 						t.Fatalf("publication checkpoint dispatched its native delivery: %+v err=%v", delivery, err)
 					}
 				} else if atCrash.Status != genericschedule.StatusActive || atCrash.CurrentEventID != "" {
@@ -279,6 +274,7 @@ func testArmedArrivalTimeoutCrashRestartBothStores(t *testing.T, phase string) {
 				capability := selectedContractTestProcessCapability(t, ctx, selected)
 				process, _ := worklifetime.ProcessFromContext(ctx)
 				owner := construct()
+				owner.ports.replay = recoveryWithoutExplicitInputs{owner.ports.replay}
 				if err := owner.BindSelectedProcess(ctx, process, capability); err != nil {
 					t.Fatal(err)
 				}
@@ -296,8 +292,10 @@ func testArmedArrivalTimeoutCrashRestartBothStores(t *testing.T, phase string) {
 					t.Fatal(err)
 				}
 				ordinary, liveContexts := ordinaryForkRuntimeFixture(t, ctx, selected, owner, loaded, executionposture.MockOnly)
+				diagnostics := make(chan SelectedForkFailureDiagnostic, 1)
 				recovered, err := owner.RecoverSelectedForkContexts(ctx, effects.NewRecoveryRequest(time.Now().UTC(), executionposture.MockOnly), SelectedForkRecoveryEnvironment{
-					SourceLoader: loader, AgentRuntime: SelectedContractAgentRuntimeOptions{ExecutionPosture: executionposture.MockOnly, ProcessCapability: capability},
+					SourceLoader: loader, AgentRuntime: SelectedContractAgentRuntimeOptions{ExecutionPosture: executionposture.MockOnly, ProcessCapability: capability,
+						FailureDiagnostic: func(d SelectedForkFailureDiagnostic) { diagnostics <- d }},
 					LiveContexts: liveContexts, LiveRuns: selected.(runlifecycle.LiveRunReader),
 					AcquireLiveRuntime: func(ctx context.Context, reference sourceartifact.RootAdmissionReference) (*rootruntime.RuntimeContextUse, error) {
 						hash := reference.BundleHash
@@ -305,11 +303,7 @@ func testArmedArrivalTimeoutCrashRestartBothStores(t *testing.T, phase string) {
 						return use, err
 					},
 				})
-				wantDisposition := runfork.SelectedForkRecoveryControlOnly
-				if preACK {
-					wantDisposition = runfork.SelectedForkRecoveryResume
-				}
-				if err != nil || len(recovered) != 1 || recovered[0].RunID != child || recovered[0].Disposition != wantDisposition {
+				if err != nil || len(recovered) != 1 || recovered[0].RunID != child || recovered[0].Disposition != runfork.SelectedForkRecoveryResume {
 					logPostgresForkActivationFailure(t, backend, capability)
 					t.Fatalf("armed arrival successor recovery: %+v err=%v", recovered, err)
 				}
@@ -346,6 +340,8 @@ func testArmedArrivalTimeoutCrashRestartBothStores(t *testing.T, phase string) {
 						break
 					}
 					select {
+					case diagnostic := <-diagnostics:
+						t.Fatalf("join successor failed: run=%s event=%s cause=%v", diagnostic.RunID, diagnostic.EventID, diagnostic.Cause)
 					case <-wait.Done():
 						t.Fatalf("armed arrival recovery did not settle/release: header=%+v contexts=%d leases=%d baseline=%d", header, retained, process.ActiveCount(), baseline)
 					case <-time.After(10 * time.Millisecond):
@@ -441,13 +437,10 @@ func testArmedArrivalTimeoutCrashRestartBothStores(t *testing.T, phase string) {
 				}
 				requirePendingSourceRebootConservation(t, wait, selected, before, sourceDelivery, rebootAuthority)
 				retry, found, err := operations.LoadForkOperation(wait, acknowledged.Request.Actor, acknowledged.Request.IdempotencyKey, acknowledged.Request.TransportHash)
-				if preACK {
-					if err != nil || !found || retry.Status != runfork.ForkOperationActivated || retry.Result == nil || retry.ForkRunID != child || retry.BindingID != acknowledged.BindingID || retry.SemanticHash != acknowledged.SemanticHash || !reflect.DeepEqual(retry.Request, acknowledged.Request) {
-						t.Fatalf("timeout recovery did not settle its exact retained operation: %+v err=%v", retry, err)
-					}
-				} else if err != nil || !found || !reflect.DeepEqual(acknowledged, retry) {
+				if err != nil || !found || !reflect.DeepEqual(acknowledged, retry) {
 					t.Fatalf("timeout recovery changed permanent acknowledgment: %+v err=%v", retry, err)
 				}
+				proveSettledOwedCrashReboot(t, wait, selected, owner, construct(), capability, acknowledged)
 			})
 		}
 	}

@@ -17,6 +17,7 @@ var (
 	ErrAdmissionFenced       = errors.New("work admission is fenced")
 	ErrDispatchClosed        = fmt.Errorf("ordinary dispatch is closed: %w", ErrAdmissionFenced)
 	ErrContinuationRunFenced = fmt.Errorf("continuation run admission is fenced: %w", ErrAdmissionFenced)
+	ErrSelectedRunParked     = fmt.Errorf("selected run work is parked: %w", ErrAdmissionFenced)
 	ErrRetired               = errors.New("work occurrence is retired")
 	ErrAlreadySettled        = errors.New("work lease is already settled")
 )
@@ -279,6 +280,9 @@ func (g *gate) beginOwnedWithRunRefusal(parent context.Context, transient bool, 
 		return nil, ErrPublicCompletionCapacity
 	}
 	if !g.runAdmissionAllowedLocked(runIDs, ancestor, acceptedRunParent) {
+		if selected, ok := parent.Value(occurrenceContextKey{}).(*SelectedForkOccurrence); ok && selected.occurrence.gate == g {
+			runRefusal = ErrSelectedRunParked
+		}
 		g.mu.Unlock()
 		return nil, runRefusal
 	}
@@ -339,23 +343,47 @@ func (g *gate) addRunWorkLocked(runIDs []string) {
 }
 
 func (g *gate) beginRunTransition(ctx context.Context, runID string) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	done, drained, err := g.sealRunTransition(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case <-drained:
+		if err := ctx.Err(); err != nil {
+			done()
+			return nil, err
+		}
+		return done, nil
+	case <-ctx.Done():
+		done()
+		return nil, ctx.Err()
+	case <-g.ctx.Done():
+		done()
+		return nil, ErrRetired
+	}
+}
+
+func (g *gate) sealRunTransition(ctx context.Context, runID string) (func(), <-chan struct{}, error) {
 	if g == nil {
-		return nil, errors.New("work occurrence is required")
+		return nil, nil, errors.New("work occurrence is required")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
-		return nil, errors.New("run transition requires a run ID")
+		return nil, nil, errors.New("run transition requires a run ID")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	g.mu.Lock()
 	if g.state == gateRetired || g.ctx.Err() != nil {
 		g.mu.Unlock()
-		return nil, ErrRetired
+		return nil, nil, ErrRetired
 	}
 	if g.runs == nil {
 		g.runs = make(map[string]*runWork)
@@ -380,20 +408,7 @@ func (g *gate) beginRunTransition(ctx context.Context, runID string) (func(), er
 			}
 		})
 	}
-	select {
-	case <-drained:
-		if err := ctx.Err(); err != nil {
-			done()
-			return nil, err
-		}
-		return done, nil
-	case <-ctx.Done():
-		done()
-		return nil, ctx.Err()
-	case <-g.ctx.Done():
-		done()
-		return nil, ErrRetired
-	}
+	return done, drained, nil
 }
 
 func (l *Lease) Context() context.Context {
@@ -551,6 +566,20 @@ func (g *gate) waitTransient(ctx context.Context) error {
 	return g.waitClass(ctx, true)
 }
 
+type workWaitCause struct{ error }
+
+func (e *workWaitCause) Is(target error) bool { return errors.Is(e.error, target) }
+
+// NewWorkWaitCause identifies one owner's observation, not a worker's error.
+func NewWorkWaitCause(err error) error { return &workWaitCause{err} }
+
+func WaitContextError(ctx context.Context) error {
+	if cause, ok := context.Cause(ctx).(*workWaitCause); ok {
+		return cause
+	}
+	return ctx.Err()
+}
+
 func (g *gate) waitClass(ctx context.Context, transientOnly bool) error {
 	if g == nil {
 		return nil
@@ -579,7 +608,7 @@ func (g *gate) waitClass(ctx context.Context, transientOnly bool) error {
 			active = g.activeTransientCount()
 		}
 		if active != 0 {
-			return fmt.Errorf("wait for %d active work lease(s): %w", active, ctx.Err())
+			return fmt.Errorf("wait for %d active work lease(s): %w", active, WaitContextError(ctx))
 		}
 		return nil
 	}
@@ -1485,6 +1514,15 @@ func (s *SelectedForkOccurrence) BeginStanding(ctx context.Context) (*Lease, err
 	return s.occurrence.gate.beginStanding(WithOccurrence(WithProcess(ctx, s.process), s))
 }
 
+// ParkRun seals fresh work without cancelling or waiting for accepted work.
+// Drained closes once already-admitted work releases the exact run.
+func (s *SelectedForkOccurrence) ParkRun(ctx context.Context) (release func(), drained <-chan struct{}, err error) {
+	if s == nil {
+		return nil, nil, errors.New("selected-fork occurrence is required")
+	}
+	return s.occurrence.gate.sealRunTransition(ctx, s.identity.RunID)
+}
+
 func (s *SelectedForkOccurrence) RetireAndWait(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -1557,6 +1595,10 @@ func (s *SelectedForkOccurrence) WaitForQuiescence(ctx context.Context) error {
 		return nil
 	}
 	return s.occurrence.gate.waitTransient(ctx)
+}
+
+func (s *SelectedForkOccurrence) HasTransientWork() bool {
+	return s != nil && s.occurrence.gate.activeTransientCount() != 0
 }
 
 func (s *SelectedForkOccurrence) NewRoute(ctx context.Context, identity RouteIdentity) (*RouteOccurrence, error) {

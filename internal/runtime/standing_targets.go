@@ -475,11 +475,14 @@ func standingTargetsFromResults(fact runtimecorrelation.SourceArtifactFact, sele
 		if !reconciliation.Source.Matches(fact) || (reconciliation.State != runtimestanding.StateLive && reconciliation.State != runtimestanding.StatePaused) {
 			continue
 		}
-		activations = append(activations, StandingActivation{
-			BundleHash: fact.BundleHash(), FlowPath: declaration.FlowPath,
-			RunID: reconciliation.RunID, RunState: reconciliation.State, Construction: instance, Created: result.Created,
-			ParkedFork: reconciliation.RetainedForkHandoff && reconciliation.State == runtimestanding.StatePaused,
-		})
+		// Held or still selected runs keep landing coordinates, not ordinary work.
+		if !reconciliation.PendingForkHandoff {
+			activations = append(activations, StandingActivation{
+				BundleHash: fact.BundleHash(), FlowPath: declaration.FlowPath,
+				RunID: reconciliation.RunID, RunState: reconciliation.State, Construction: instance, Created: result.Created,
+				ParkedFork: reconciliation.RetainedForkHandoff && reconciliation.State == runtimestanding.StatePaused,
+			})
+		}
 		for _, target := range plan.targets {
 			target.BundleHash = fact.BundleHash()
 			target.RunID = reconciliation.RunID

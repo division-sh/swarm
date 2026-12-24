@@ -40,8 +40,7 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 		return runtimerunlifecycle.FlowRunReconciliation{}, err
 	}
 	out := runtimerunlifecycle.FlowRunReconciliation{LandingRun: current, CommittedMutation: runtimerunlifecycle.MutationExactNoop}
-	out.RetainedForkHandoff, err = observeStandingLandingHandoff(ctx, tx, current, source)
-	if err != nil {
+	if err := observeStandingLandingHandoff(ctx, tx, &out, source); err != nil {
 		return out, err
 	}
 	if found {
@@ -94,9 +93,12 @@ func requireFlowReconciliationRoot(ctx context.Context, source runtimecorrelatio
 	return root, nil
 }
 
-func observeStandingLandingHandoff(ctx context.Context, tx sourceadmission.RowQueryer, landing runtimerunlifecycle.LandingRun, source runtimecorrelation.SourceArtifactFact) (bool, error) {
+func observeStandingLandingHandoff(ctx context.Context, tx sourceadmission.RowQueryer, landing *runtimerunlifecycle.FlowRunReconciliation, source runtimecorrelation.SourceArtifactFact) error {
 	if (landing.State != runtimerunlifecycle.StateLive && landing.State != runtimerunlifecycle.StatePaused) || !landing.Source.Matches(source) {
-		return false, nil
+		return nil
 	}
-	return sourceadmission.ObserveRetainedLiveHandoff(ctx, tx, landing.RunID, landing.Source.BundleHash())
+	handoff, err := sourceadmission.ObserveStandingForkHandoff(ctx, tx, landing.RunID, landing.Source.BundleHash())
+	landing.RetainedForkHandoff = handoff == sourceadmission.ForkHandoffComplete
+	landing.PendingForkHandoff = handoff == sourceadmission.ForkHandoffPending
+	return err
 }

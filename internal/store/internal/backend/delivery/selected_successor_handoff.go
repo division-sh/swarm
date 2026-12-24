@@ -8,6 +8,7 @@ import (
 
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/internal/backend/generationauthority"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
@@ -27,9 +28,43 @@ func RequireRunContinuationsParkedTx(ctx context.Context, tx *sql.Tx, runID stri
 	return nil
 }
 
+// UntouchedDecisionRouteSQL uses the caller's event_deliveries row. It is
+// evidence of durable non-execution, not a substitute for joining foreground
+// publication claims before the selected executor transfers.
+const UntouchedDecisionRouteSQL = `EXISTS (
+	SELECT 1 FROM decision_card_route_obligations route
+	JOIN decision_cards card ON card.card_id=route.card_id AND card.run_id=route.run_id
+	JOIN events decision ON decision.event_id=route.event_id AND decision.run_id=route.run_id
+	JOIN committed_replay_scopes scope ON scope.event_id=route.event_id AND scope.run_id=route.run_id
+	WHERE route.event_id=event_deliveries.event_id AND route.run_id=event_deliveries.run_id
+	AND decision.event_name='mailbox.card_decided' AND card.status='decided' AND card.decision_event_id=route.event_id
+	AND route.status='pending' AND route.attempt_count=0 AND route.last_failure IS NULL
+	AND NOT EXISTS (SELECT 1 FROM event_receipts r WHERE r.event_id=route.event_id)
+	AND NOT EXISTS (SELECT 1 FROM workflow_publication_stage_receipts r WHERE r.event_id=route.event_id)
+	AND NOT EXISTS (SELECT 1 FROM event_deliveries receiver
+		WHERE receiver.event_id=route.event_id AND (
+			receiver.run_id<>event_deliveries.run_id OR receiver.authority_bundle_hash<>event_deliveries.authority_bundle_hash
+			OR receiver.execution_authority_kind<>'selected_contract_fork'
+			OR receiver.execution_authority_id<>event_deliveries.execution_authority_id
+			OR receiver.execution_authority_generation<>event_deliveries.execution_authority_generation
+			OR receiver.status<>'pending' OR receiver.claim_version<>0 OR receiver.retry_count<>0
+			OR receiver.continuation_handoff_at IS NOT NULL OR receiver.current_attempt_open IS NOT NULL
+			OR EXISTS (SELECT 1 FROM event_delivery_attempts a WHERE a.delivery_id=receiver.delivery_id)
+		))
+)`
+
+// Materialize before updating; SQLite can otherwise observe a previously
+// moved receiver while checking the next receiver of that decision.
+const untouchedDecisionsForTransferSQL = `WITH untouched AS MATERIALIZED (
+	SELECT DISTINCT event_id FROM event_deliveries
+	WHERE run_id=$3 AND execution_authority_kind='selected_contract_fork'
+	AND selected_execution_id=$4 AND selected_execution_generation=$5 AND authority_bundle_hash=$6
+	AND ` + UntouchedDecisionRouteSQL + `
+) `
+
 // TransferSelectedLiveAuthority moves only the exact fenced executor's parked
 // continuations. Attempt, claim, route, publication and terminal facts stay intact.
-func (a *Adapter) TransferSelectedLiveAuthority(ctx context.Context, attempt *mutationprotocol.Attempt, predecessor effects.Authority, successor runtimedelivery.ExecutionAuthority) error {
+func (a *Adapter) TransferSelectedLiveAuthority(ctx context.Context, attempt *mutationprotocol.Attempt, predecessor effects.Authority, successor runtimedelivery.ExecutionAuthority, parked []runfork.ParkedSelectedPublication) error {
 	return attempt.WithSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if !predecessor.Valid() || predecessor.Kind != effects.AuthoritySelectedContractFork || successor.Kind() != runtimedelivery.ExecutionAuthorityNormalRuntime {
 			return fmt.Errorf("live delivery handoff requires exact selected and ordinary authorities")
@@ -62,6 +97,20 @@ func (a *Adapter) TransferSelectedLiveAuthority(ctx context.Context, attempt *mu
 		if !closed {
 			return fmt.Errorf("live delivery handoff has a foreign or unfenced predecessor")
 		}
+		if err := transferParkedSelectedPublicationsTx(ctx, tx, predecessor, grant, parked); err != nil {
+			return err
+		}
+		// Transfer the pending decision and all its untouched receivers without
+		// manufacturing a pipeline receipt or making them claimable yet.
+		if _, err := tx.ExecContext(ctx, untouchedDecisionsForTransferSQL+`UPDATE event_deliveries SET execution_authority_kind='normal_runtime',
+			execution_authority_id=$1,execution_authority_generation=$2,selected_execution_id=NULL,
+			selected_fork_run_id=NULL,selected_execution_generation=NULL
+			WHERE run_id=$3 AND execution_authority_kind='selected_contract_fork'
+			AND selected_execution_id=$4 AND selected_execution_generation=$5 AND authority_bundle_hash=$6
+			AND event_id IN (SELECT event_id FROM untouched)`,
+			grant.GrantID, grant.RuntimeGeneration, runID, predecessor.ID, predecessor.SelectedFork.Generation, grant.BundleHash); err != nil {
+			return fmt.Errorf("transfer exact pending decision receivers: %w", err)
+		}
 		// Terminal outcomes retain their historical authority; only executable continuations transfer.
 		var blocked int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM event_deliveries WHERE run_id=$1
@@ -86,6 +135,27 @@ func (a *Adapter) TransferSelectedLiveAuthority(ctx context.Context, attempt *mu
 		}
 		return attempt.AddWholeFamily(runID, privaterunforkrevision.FamilyEventDeliveries)
 	})
+}
+
+func transferParkedSelectedPublicationsTx(ctx context.Context, tx *sql.Tx, predecessor effects.Authority, grant startupownership.GrantEvidence, parked []runfork.ParkedSelectedPublication) error {
+	for _, publication := range parked {
+		result, err := tx.ExecContext(ctx, `UPDATE event_deliveries SET execution_authority_kind='normal_runtime',
+			execution_authority_id=$1,execution_authority_generation=$2,selected_execution_id=NULL,
+			selected_fork_run_id=NULL,selected_execution_generation=NULL
+			WHERE event_id=$3 AND run_id=$4 AND execution_authority_kind='selected_contract_fork'
+			AND selected_execution_id=$5 AND selected_execution_generation=$6 AND authority_bundle_hash=$7
+			AND status='pending' AND claim_version=0 AND retry_count=0 AND current_attempt_open IS NULL
+			AND continuation_handoff_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM event_delivery_attempts a WHERE a.delivery_id=event_deliveries.delivery_id)`,
+			grant.GrantID, grant.RuntimeGeneration, publication.EventID, predecessor.SelectedFork.ForkRunID, predecessor.ID, predecessor.SelectedFork.Generation, grant.BundleHash)
+		if err != nil {
+			return err
+		}
+		if rows, err := result.RowsAffected(); err != nil || rows != int64(len(publication.DeliveryIDs)) {
+			return fmt.Errorf("parked publication %s lost its untouched delivery cut: rows=%d err=%v", publication.EventID, rows, err)
+		}
+	}
+	return nil
 }
 
 // TransferSelectedSuccessorAuthority moves only one fenced selected fork's
@@ -172,19 +242,19 @@ func (a *Adapter) transferSelectedSuccessorAuthorityTx(ctx context.Context, tx *
 	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("fence predecessor selected delivery attempts: %w", err)
 	}
-	query = `UPDATE event_deliveries SET execution_authority_id=$1::text,execution_authority_generation=$2,
+	query = untouchedDecisionsForTransferSQL + `UPDATE event_deliveries SET execution_authority_id=$1::text,execution_authority_generation=$2,
 		selected_execution_id=$1::uuid,selected_execution_generation=$2,updated_at=GREATEST(updated_at,CURRENT_TIMESTAMP)
 		WHERE run_id=$3 AND execution_authority_kind='selected_contract_fork'
 		AND selected_execution_id=$4 AND selected_execution_generation=$5
-		AND authority_bundle_hash=$6 AND continuation_handoff_at IS NOT NULL
+		AND authority_bundle_hash=$6 AND (continuation_handoff_at IS NOT NULL OR event_id IN (SELECT event_id FROM untouched))
 		AND status IN ('pending','failed','in_progress')`
 	if a.dialect == DialectSQLite {
-		query = `UPDATE event_deliveries SET execution_authority_id=$1,execution_authority_generation=$2,
+		query = untouchedDecisionsForTransferSQL + `UPDATE event_deliveries SET execution_authority_id=$1,execution_authority_generation=$2,
 			selected_execution_id=$1,selected_execution_generation=$2,
 			updated_at=CASE WHEN CURRENT_TIMESTAMP>updated_at THEN CURRENT_TIMESTAMP ELSE updated_at END
 			WHERE run_id=$3 AND execution_authority_kind='selected_contract_fork'
 			AND selected_execution_id=$4 AND selected_execution_generation=$5
-			AND authority_bundle_hash=$6 AND continuation_handoff_at IS NOT NULL
+			AND authority_bundle_hash=$6 AND (continuation_handoff_at IS NOT NULL OR event_id IN (SELECT event_id FROM untouched))
 			AND status IN ('pending','failed','in_progress')`
 	}
 	if _, err := tx.ExecContext(ctx, query, successor.ExecutionID(), successor.Generation(), successor.ForkRunID(), predecessorID, priorGeneration, bundleHash); err != nil {

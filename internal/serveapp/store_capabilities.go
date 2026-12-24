@@ -68,6 +68,7 @@ type selectedAPICapabilityRequest struct {
 	PlatformPackBases     *packartifact.PlatformPackBaseGenerationOwner
 	NoticePresentation    runtimetools.InformationalNoticePresentationSink
 	SelectedFork          *storeselected.RunFork
+	VerboseErrors         bool
 }
 
 var buildSelectedAPICapabilities = constructSelectedAPICapabilities
@@ -121,6 +122,9 @@ func constructSelectedAPICapabilities(owner *storeselected.Owner, req selectedAP
 				ProviderCredentials: req.ProviderCredentials, ProcessCapability: req.ProcessCapability,
 				RegisteredAccounts: owner.DeploymentChannels(),
 			},
+		}
+		if req.VerboseErrors {
+			executor.AgentRuntime.FailureDiagnostic = apiv1.LogSelectedForkFailureDiagnostic
 		}
 		caps.SelectedForkRecovery = runtimerunforkexecution.SelectedForkRecoveryEnvironment{
 			SourceLoader: loader, SourceInspector: loader, AgentRuntime: executor.AgentRuntime,

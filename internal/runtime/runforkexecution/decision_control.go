@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/division-sh/swarm/internal/apiidempotency"
 	"github.com/division-sh/swarm/internal/runtime/core/managedexecution"
@@ -21,6 +22,7 @@ type SelectedDecisionCardControl struct {
 	pipeline *pipeline.PipelineCoordinator
 	lease    *worklifetime.Lease
 	cancel   func()
+	finish   func()
 	once     sync.Once
 	err      error
 }
@@ -31,6 +33,9 @@ func (u *SelectedDecisionCardControl) Close() error {
 	u.once.Do(func() {
 		u.cancel()
 		u.err = u.lease.Done()
+		if u.finish != nil {
+			u.finish()
+		}
 	})
 	return u.err
 }
@@ -40,7 +45,7 @@ func (u *SelectedDecisionCardControl) Close() error {
 func (r *selectedContractAgentRuntime) publishDecisionControlReadiness(ctx context.Context) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.cancelExecution == nil || ctx.Err() != nil {
+	if r.decisionSealed || r.cancelExecution == nil || ctx.Err() != nil {
 		return worklifetime.ErrRetired
 	}
 	r.controlContext = ctx
@@ -141,6 +146,9 @@ func (o SelectedContractExecutionOwner) acquireDecisionControl(caller context.Co
 	runtime := entry.retained.retainedRuntime
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
+	if runtime.decisionSealed {
+		return nil, &runfork.SelectedForkDecisionTakeoverPending{SelectedForkControlUnsupported: *unsupported}
+	}
 	owned, coordinator := runtime.controlContext, runtime.timerLifecycle
 	if owned == nil || coordinator == nil {
 		return nil, refusal
@@ -162,7 +170,55 @@ func (o SelectedContractExecutionOwner) acquireDecisionControl(caller context.Co
 		releaseCaller()
 		return nil, err
 	}
-	return &SelectedDecisionCardControl{ctx: lease.Context(), pipeline: coordinator, lease: lease, cancel: releaseCaller}, nil
+	if runtime.decisionControls == 0 {
+		runtime.decisionDrained = make(chan struct{})
+	}
+	runtime.decisionControls++
+	if look := runtime.decisionLook; look != nil && look.interrupted.IsZero() {
+		look.interrupted = time.Now()
+		look.cancel(look.interruption)
+	}
+	return &SelectedDecisionCardControl{ctx: lease.Context(), pipeline: coordinator, lease: lease, cancel: releaseCaller, finish: runtime.finishDecisionControl}, nil
+}
+
+func (r *selectedContractAgentRuntime) finishDecisionControl() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.decisionControls--
+	if r.decisionControls == 0 {
+		close(r.decisionDrained)
+	}
+}
+
+type selectedDecisionLook struct {
+	ctx          context.Context
+	cancel       context.CancelCauseFunc
+	interruption error
+	started      time.Time
+	interrupted  time.Time
+}
+
+func (r *selectedContractAgentRuntime) beginDecisionLook(ctx context.Context) (*selectedDecisionLook, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		r.mu.Lock()
+		if r.decisionControls == 0 {
+			look := &selectedDecisionLook{started: time.Now(), interruption: worklifetime.NewWorkWaitCause(context.Canceled)}
+			look.ctx, look.cancel = context.WithCancelCause(ctx)
+			r.decisionLook = look
+			r.mu.Unlock()
+			return look, nil
+		}
+		drained := r.decisionDrained
+		r.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-drained:
+		}
+	}
 }
 
 func bindSelectedDecisionCaller(caller, owned context.Context) (context.Context, func()) {

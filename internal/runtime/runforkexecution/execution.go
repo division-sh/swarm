@@ -254,17 +254,24 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 		}
 		return result, err
 	}
+	return container.activateOrRestore(prepared, req, result, materializationDiagnostic)
+}
+
+func (container selectedContractForkLocalRuntimeContainer) activateOrRestore(prepared *PreparedSelectedFork, req SelectedContractExecutionRequest, result SelectedContractExecutionResult, materializationDiagnostic error) (SelectedContractExecutionResult, error) {
 	if req.Recovery != nil {
 		committed, activated, err := req.Recovery.ActivatedResult()
 		if err != nil {
 			return result, err
 		}
 		if activated {
+			if committed.ForkRunStatus == runfork.RunForkLiveStatus {
+				container.attachment.liveHandoff = req.LiveContexts
+			}
 			result.Activation = runfork.RunForkActivation{
 				SourceRunID: committed.SourceRunID, ForkRunID: committed.ForkRunID,
 				ForkRunStatus: committed.ForkRunStatus, SourceRunStatus: committed.SourceRunStatus,
 				ForkPoint: committed.ForkPoint, Activated: true, SourceFrozen: committed.SourceFrozen,
-				SelectedContractBinding: materialization.SelectedContractBinding,
+				SelectedContractBinding: result.Materialization.SelectedContractBinding,
 			}
 			result.ExecutedEventCount = committed.ExecutedEventCount
 			container.RetainActivated(prepared, materializationDiagnostic)

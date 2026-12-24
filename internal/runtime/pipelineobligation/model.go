@@ -360,6 +360,11 @@ type ScanRequest struct {
 	runID            string
 	global           bool
 	executionPosture executionposture.Posture
+	selectedOwed     *selectedOwedEvents
+}
+
+type selectedOwedEvents struct {
+	byID map[string]struct{}
 }
 
 func (r ScanRequest) WithExecutionPosture(posture executionposture.Posture) ScanRequest {
@@ -377,6 +382,26 @@ func GlobalScanRequest() ScanRequest {
 
 func RunScanRequest(runID string) ScanRequest {
 	return ScanRequest{runID: strings.TrimSpace(runID)}
+}
+
+// SelectedOwedScanRequest carries a fixed, positive selection from the fork
+// owner. An empty selection is not a run-wide scan.
+func SelectedOwedScanRequest(runID string, events []string) ScanRequest {
+	request := RunScanRequest(runID)
+	owed := &selectedOwedEvents{byID: make(map[string]struct{}, len(events))}
+	for _, eventID := range events {
+		owed.byID[eventID] = struct{}{}
+	}
+	request.selectedOwed = owed
+	return request
+}
+
+func (r ScanRequest) IncludesEvent(eventID string) bool {
+	if r.selectedOwed == nil {
+		return true
+	}
+	_, included := r.selectedOwed.byID[eventID]
+	return included
 }
 
 func (r ScanRequest) Validate() error {

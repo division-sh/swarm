@@ -34,12 +34,28 @@ func selectedForkControlAPIError(err error) error {
 		errors.As(err, &unsupported)
 	}
 	if unsupported != nil {
-		app := NewApplicationError("SELECTED_FORK_CONTROL_UNSUPPORTED", false, map[string]any{
+		heldPause := unsupported.LiveOwed && unsupported.Operation == runfork.ControlRunPause
+		heldStop := unsupported.LiveOwed && unsupported.Operation == runfork.ControlRunStop
+		liveOwed := unsupported.LiveOwed && unsupported.Operation.IsOrdinaryAgentOrReplayControl()
+		code := "SELECTED_FORK_CONTROL_UNSUPPORTED"
+		if heldStop {
+			code = RunNotPausedCode
+		}
+		refusal := NewApplicationError(code, heldPause || liveOwed, map[string]any{
 			"operation": unsupported.Operation, "run_id": unsupported.RunID, "binding_id": unsupported.BindingID,
 			"required_capability": "selected_fork_deferred_execution",
 		})
-		app.decisionTakeover = pending != nil
-		return app
+		switch {
+		case pending != nil:
+			refusal.message = runfork.DecisionTakeoverMessage
+		case heldPause:
+			refusal.message = "This fork is still working through what it took over and can't be paused yet. Nothing was changed. Try again later. Stopping `swarm serve` halts it too, together with everything else that runs there. After the next start the fork goes on. It fails if the stop cut off a call that may not be repeated."
+		case heldStop:
+			refusal.message = "This fork is still working through what it took over and can't be stopped yet. Nothing was changed. Try again later. Stopping `swarm serve` halts it too, together with everything else that runs there. After the next start the fork goes on. It fails if the stop cut off a call that may not be repeated."
+		case liveOwed:
+			refusal.message = "This fork is still finishing the work it took over from its source run. Nothing was changed. Try again later."
+		}
+		return refusal
 	}
 	return err
 }

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/bus"
 	runtimeruncontrol "github.com/division-sh/swarm/internal/runtime/runcontrol"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	storerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/store/storetest"
@@ -184,6 +186,51 @@ func TestOperatorRunControlHandlersUseCanonicalOwnerAndIdempotency(t *testing.T)
 	}
 	if data := asMap(t, terminalPause.Error.Data); data["code"] != RunAlreadyTerminalCode {
 		t.Fatalf("terminal run.pause data = %#v, want %s", data, RunAlreadyTerminalCode)
+	}
+}
+
+type heldSelectedContinue struct {
+	admissions, starts int
+}
+
+func (p *heldSelectedContinue) RequireNormalControl(_ context.Context, runID string, operation runfork.SelectedControl) error {
+	return &runfork.SelectedForkControlUnsupported{Operation: operation, RunID: runID}
+}
+
+func (p *heldSelectedContinue) PausedSelectedContinuation(ctx context.Context, runID string) (runfork.SelectedForkRecoveryEntry, error) {
+	p.admissions++
+	if p.starts != 0 {
+		return runfork.SelectedForkRecoveryEntry{}, p.RequireNormalControl(ctx, runID, runfork.ControlRunContinue)
+	}
+	return runfork.SelectedForkRecoveryEntry{}, nil
+}
+
+func TestOperatorSelectedContinueReplaysWhileOwedWorkIsHeld(t *testing.T) {
+	store := storetest.StartSQLiteRuntimeStore(t)
+	owner := &heldSelectedContinue{}
+	handler := testHandlerWithOriginalContext(t, Options{AuthTokens: []string{testToken}, Handlers: OperatorRunControlHandlers(RunControlHandlerOptions{
+		Idempotency: store, Controller: &committedStopRecoveryProbe{}, SelectedForkControls: owner,
+		ContinueRunRuntime: func(_ context.Context, req runtimeruncontrol.TransitionRequest) (runtimeruncontrol.TransitionResult, error) {
+			owner.starts++
+			return runtimeruncontrol.TransitionResult{RunID: req.RunID, Status: string(storerunlifecycle.StateLive)}, nil
+		},
+	})}, apiTestOriginalProcessContext(t, t.Context(), store))
+	runID, key := uuid.NewString(), "held-selected-continue"
+	body := runControlBody("run.continue", runID, key)
+	first, replay := rpcCall(t, handler, body), rpcCall(t, handler, body)
+	if first.Error != nil || replay.Error != nil || first.Result == nil || !reflect.DeepEqual(first.Result, replay.Result) {
+		t.Fatalf("keyed Continue lost its exact acknowledgment while work was held: first=%+v (%+v) replay=%+v (%+v)", first.Result, first.Error, replay.Result, replay.Error)
+	}
+	conflict := rpcCall(t, handler, runControlBody("run.continue", uuid.NewString(), key))
+	if conflict.Error == nil || asMap(t, conflict.Error.Data)["code"] != IdempotencyConflictCode {
+		t.Fatalf("same key accepted a different request: %+v", conflict)
+	}
+	fresh := rpcCall(t, handler, runControlBody("run.continue", runID, "fresh-continue"))
+	if fresh.Error == nil || asMap(t, fresh.Error.Data)["code"] != "SELECTED_FORK_CONTROL_UNSUPPORTED" {
+		t.Fatalf("fresh Continue bypassed paused admission: %+v", fresh)
+	}
+	if reads := countAPIIdempotencyRows(t, store); owner.starts != 1 || owner.admissions != 2 || reads != 1 {
+		t.Fatalf("unexpected Continue counts: starts=%d admissions=%d ACK rows=%d", owner.starts, owner.admissions, reads)
 	}
 }
 

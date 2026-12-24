@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	worklifetime "github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
+	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 )
 
 const (
@@ -115,10 +116,12 @@ type Coordinator struct {
 	reportingStop    bool
 	dispatchFailures map[*worklifetime.Lease]error // observations awaiting their worker's settlement
 
-	admissionClosed     chan struct{}
-	admissionFailure    error
-	selectedScanStamp   uint64
-	selectedScansSealed bool
+	admissionClosed             chan struct{}
+	admissionFailure            error
+	selectedScanStamp           uint64
+	selectedScansSealed         bool
+	selectedProviderRetries     map[string]struct{}
+	selectedProviderRetriesDone chan struct{}
 }
 
 func New(
@@ -346,7 +349,7 @@ func (c *Coordinator) SelectedScanStamp() uint64 {
 // after the quiet check. The caller still joins through Retire.
 func (c *Coordinator) SealQuietSelectedScans(stamp uint64) bool {
 	c.mu.Lock()
-	if stamp != c.selectedScanStamp {
+	if stamp != c.selectedScanStamp || len(c.selectedProviderRetries) != 0 {
 		c.mu.Unlock()
 		return false
 	}
@@ -362,6 +365,56 @@ func (c *Coordinator) SealQuietSelectedScans(stamp uint64) bool {
 		cancel()
 	}
 	return true
+}
+
+// WaitForSelectedProviderRecovery joins an existing native retry, not a new
+// dispatch. The coordinator's normal store-issued wake still owns eligibility.
+func (c *Coordinator) WaitForSelectedProviderRecovery(ctx context.Context) error {
+	c.mu.Lock()
+	joined := c.selectedProviderRetriesDone
+	c.mu.Unlock()
+	if joined == nil {
+		return nil
+	}
+	select {
+	case <-joined:
+		return nil
+	case <-c.done:
+		return c.stoppedError()
+	case <-ctx.Done():
+		return worklifetime.WaitContextError(ctx)
+	}
+}
+
+func (c *Coordinator) retainSelectedProviderRecovery(item runtimedelivery.ContinuationItem) {
+	snapshot := item.Snapshot
+	if c.selectedReconcile == nil || !snapshot.Authority.Equal(c.authority) || !isProviderRecoveryRetry(item) {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	state := c.entries[item.DeliveryID].state
+	if c.retired || state == ownershipTerminal || state == ownershipTerminalCarrier {
+		return
+	}
+	if c.selectedProviderRetriesDone == nil {
+		c.selectedProviderRetries = make(map[string]struct{})
+		c.selectedProviderRetriesDone = make(chan struct{})
+	}
+	c.selectedProviderRetries[item.DeliveryID] = struct{}{}
+}
+
+func isProviderRecoveryRetry(item runtimedelivery.ContinuationItem) bool {
+	snapshot := item.Snapshot
+	failure := snapshot.Failure
+	if item.DeliveryID == "" || item.DeliveryID != snapshot.DeliveryID || snapshot.SubscriberClass != runtimedelivery.SubscriberAgent ||
+		snapshot.Status != runtimedelivery.StatusFailed || !snapshot.RetryScheduled || snapshot.RetryCount < 1 || snapshot.RetryCount > snapshot.MaxRetries ||
+		snapshot.ReasonCode != "effect_recovery_outcome_unconfirmed" || failure == nil || failure.Detail.Code != snapshot.ReasonCode ||
+		failure.Class != runtimefailures.ClassOutcomeUncertain || failure.Component != "external-effects" || failure.Operation != "startup_reconcile" {
+		return false
+	}
+	_, hasWake := item.Wake.After()
+	return item.Disposition == runtimedelivery.ClaimAcquired || (item.Disposition == runtimedelivery.ClaimDeferred && hasWake)
 }
 
 // Admission closure wakes unaccepted scans without publishing the joined result.
@@ -497,6 +550,13 @@ func (c *Coordinator) Release(deliveryID string) error {
 	current, exists := c.entries[deliveryID]
 	changed := !exists || (current.state != ownershipTerminal && current.state != ownershipTerminalCarrier)
 	err := c.releaseTerminalLocked(deliveryID)
+	if err == nil && c.selectedProviderRetriesDone != nil {
+		delete(c.selectedProviderRetries, deliveryID)
+		if len(c.selectedProviderRetries) == 0 {
+			close(c.selectedProviderRetriesDone)
+			c.selectedProviderRetriesDone = nil
+		}
+	}
 	c.mu.Unlock()
 	if err == nil && changed {
 		c.Signal()
@@ -942,7 +1002,7 @@ func (c *Coordinator) schedule(ctx context.Context, item runtimedelivery.Continu
 	var lease *worklifetime.Lease
 	var err error
 	lease, err = c.beginRecipientDispatch(ctx, item.Event, item.Snapshot.Route)
-	if errors.Is(err, worklifetime.ErrDispatchClosed) || errors.Is(err, worklifetime.ErrContinuationRunFenced) {
+	if errors.Is(err, worklifetime.ErrDispatchClosed) || errors.Is(err, worklifetime.ErrContinuationRunFenced) || err == worklifetime.ErrSelectedRunParked {
 		return nil
 	}
 	if err != nil {
@@ -985,6 +1045,9 @@ func (c *Coordinator) scan(ctx context.Context, exhaustive bool) (delay time.Dur
 	if c.selectedReconcile != nil {
 		lease, err := c.beginSelectedScan(ctx)
 		if err != nil {
+			if err == worklifetime.ErrSelectedRunParked {
+				return 0, false, nil
+			}
 			if err == worklifetime.ErrAdmissionFenced && ctx.Err() == nil {
 				owner, selected := c.workOwner.(*worklifetime.SelectedForkOccurrence)
 				current, owned := worklifetime.OccurrenceFromContext(ctx)
@@ -1044,6 +1107,7 @@ func (c *Coordinator) scan(ctx context.Context, exhaustive bool) (delay time.Dur
 			if after, ok := item.Wake.After(); ok {
 				next, wake = earlierWake(next, wake, after)
 			}
+			c.retainSelectedProviderRecovery(item)
 			switch item.Disposition {
 			case runtimedelivery.ClaimAcquired, runtimedelivery.ClaimReclaimable:
 				if err := c.observe(item.DeliveryID); err != nil {

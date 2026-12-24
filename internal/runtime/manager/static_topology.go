@@ -68,7 +68,7 @@ func (am *AgentManager) FinalizeCommittedAgentReadiness(ctx context.Context, eve
 		return errors.New("committed agent readiness requires event run_id")
 	}
 	refusal := am.inboundAwareExecutionRefusal(ctx, runID)
-	if refusal != nil && !runtimebus.OnlyPausedInboundAttachment(ctx, runID, refusal) {
+	if refusal != nil && !runtimebus.OnlyDeferredInboundAttachment(ctx, runID, refusal) {
 		return refusal
 	}
 	seen := make(map[runtimeagentidentity.Identity]struct{}, len(routes))

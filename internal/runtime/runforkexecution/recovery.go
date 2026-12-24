@@ -210,10 +210,7 @@ const (
 
 // Boot recognizes these outcomes but never treats one as executable authority.
 func selectedRecoveryActionFor(result runfork.SelectedForkRecoveryResult, entry runfork.SelectedForkRecoveryEntry) (selectedRecoveryAction, error) {
-	if result.RunID != entry.Binding.ForkRunID {
-		return 0, fmt.Errorf("selected recovery result differs from its fork binding")
-	}
-	if err := validateSelectedRecoveryOperation(result, entry); err != nil {
+	if err := validateSelectedRecoveryIdentity(result, entry); err != nil {
 		return 0, err
 	}
 	if len(result.PendingCancellations) != 0 {
@@ -283,6 +280,13 @@ func selectedCancellationRecoveryAction(result runfork.SelectedForkRecoveryResul
 	return selectedRecoverySettleCancellations, nil
 }
 
+func validateSelectedRecoveryIdentity(result runfork.SelectedForkRecoveryResult, entry runfork.SelectedForkRecoveryEntry) error {
+	if result.RunID != entry.Binding.ForkRunID {
+		return fmt.Errorf("selected recovery result differs from its fork binding")
+	}
+	return validateSelectedRecoveryOperation(result, entry)
+}
+
 func validateSelectedRecoveryOperation(result runfork.SelectedForkRecoveryResult, entry runfork.SelectedForkRecoveryEntry) error {
 	if result.Operation == nil {
 		return nil
@@ -309,7 +313,7 @@ func validateSelectedRecoveryContinuation(result runfork.SelectedForkRecoveryRes
 		}
 	case runfork.ForkOperationActivated:
 		status := result.Continuation.ForkRunStatus
-		if result.Disposition != runfork.SelectedForkRecoveryResume || (status != runfork.RunForkActivatedStatus && status != runfork.RunForkMaterializedStatus) {
+		if result.Disposition != runfork.SelectedForkRecoveryResume || (status != runfork.RunForkActivatedStatus && status != runfork.RunForkMaterializedStatus && status != runfork.RunForkLiveStatus) {
 			return fmt.Errorf("activated selected recovery cannot reactivate or change child state")
 		}
 	default:

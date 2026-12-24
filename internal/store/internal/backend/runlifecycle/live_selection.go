@@ -13,6 +13,7 @@ import (
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/scenarioexecution"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
+	"github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/sourceadmission"
 	"github.com/lib/pq"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -30,6 +31,35 @@ func (s *RunLifecycleSQLiteOwner) LoadLiveRun(ctx context.Context, scope runtime
 		return runtimerunlifecycle.LiveRun{}, false, err
 	}
 	return loadLiveRun(ctx, s.backend, scope)
+}
+
+func (s *RunLifecyclePostgresOwner) LoadOrdinaryStartupLiveRun(ctx context.Context, scope runtimerunlifecycle.LiveRunScope) (runtimerunlifecycle.LiveRun, bool, error) {
+	if err := s.requireCurrentSchema(); err != nil {
+		return runtimerunlifecycle.LiveRun{}, false, err
+	}
+	return loadOrdinaryStartupLiveRun(ctx, scope, s.backend.RunReadTransaction)
+}
+
+func (s *RunLifecycleSQLiteOwner) LoadOrdinaryStartupLiveRun(ctx context.Context, scope runtimerunlifecycle.LiveRunScope) (runtimerunlifecycle.LiveRun, bool, error) {
+	if err := s.requireCurrentSchema(); err != nil {
+		return runtimerunlifecycle.LiveRun{}, false, err
+	}
+	return loadOrdinaryStartupLiveRun(ctx, scope, s.backend.RunReadTransaction)
+}
+
+func loadOrdinaryStartupLiveRun(ctx context.Context, scope runtimerunlifecycle.LiveRunScope, read func(context.Context, func(context.Context, *sql.Tx) error) error) (run runtimerunlifecycle.LiveRun, found bool, err error) {
+	err = read(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		observed, present, err := loadLiveRun(ctx, tx, scope)
+		if err != nil || !present {
+			return err
+		}
+		handoff, err := sourceadmission.ObserveStandingForkHandoff(ctx, tx, observed.RunID, observed.Source.BundleHash())
+		if err == nil && handoff != sourceadmission.ForkHandoffPending {
+			run, found = observed, true
+		}
+		return err
+	})
+	return run, found && err == nil, err
 }
 
 func (s *RunLifecyclePostgresOwner) LoadLandingRun(ctx context.Context, scope runtimerunlifecycle.LiveRunScope) (runtimerunlifecycle.LandingRun, bool, error) {

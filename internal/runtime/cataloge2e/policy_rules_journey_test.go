@@ -3,14 +3,21 @@ package cataloge2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
+	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runcontrol"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
+	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/internal/testcatalog"
 )
@@ -88,6 +95,7 @@ func TestR3RulesSelectedActorMachineBothStores(t *testing.T) {
 			var artifact interface {
 				storetest.RootedDataCatalogStore
 				runforkexecution.SourceArtifactSelectedContractSourceStore
+				runforkexecution.SelectedContractForkLifecycle
 			} = h.pg
 			if h.sqlite != nil {
 				artifact = h.sqlite
@@ -95,19 +103,30 @@ func TestR3RulesSelectedActorMachineBothStores(t *testing.T) {
 			loader, selection, loaded := selectedContractForkFixtureSelection(t, ctx, repoRootFromCatalogE2E(t), fixture.Root, artifact)
 			cfg := testRuntimeConfig()
 			cfg.LLM.Backend = "anthropic"
+			observed := &rulesOwedDescendantCut{SelectedContractForkLifecycle: artifact, selected: artifact, cut: make(chan error, 1)}
 			result, err := executeCatalogLiveFork(t, h, ctx, runforkexecution.SelectedContractExecutionRequest{
 				SourceRunID: catalogRuntimeRunID, At: point,
 				ExpectedBundleHash: loaded.SourceArtifactFact.BundleHash(), SourceArtifactFact: loaded.SourceArtifactFact,
-				Owner: selectedContractExecutionOwnerForCatalogHarness(t, h), SourceLoader: loader, ContractSelection: selection,
+				Owner: selectedContractExecutionOwnerForCatalogHarness(t, h, observed), SourceLoader: loader, ContractSelection: selection,
 				AgentRuntime: selectedContractAgentRuntimeOptionsForCatalogHarness(h, cfg),
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !result.Activation.Activated || result.ExecutedEventCount != 1 || len(result.ForkEvents) != 1 {
-				t.Fatalf("selected chronology=%+v", result)
+				t.Errorf("selected chronology: activated=%t immediate count=%d first events=%v", result.Activation.Activated, result.ExecutedEventCount, result.ForkEvents)
 			}
-			if observed, err := observeCatalogSelectedExecution(t, h, result.Materialization.ForkRunID); err != nil || observed.ExecutedEventCount != 1 || len(observed.ForkEvents) != 1 || observed.ForkEvents[0] != result.ForkEvents[0] {
+			wait, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			select {
+			case cutErr := <-observed.cut:
+				if cutErr != nil {
+					t.Fatal(cutErr)
+				}
+			case <-wait.Done():
+				t.Fatal("selected rules fork never reached the native handoff")
+			}
+			if observed, err := observeCatalogSelectedExecution(t, h, result.Materialization.ForkRunID); err != nil || observed.ExecutedEventCount != 1 || len(observed.ForkEvents) != 1 || !slices.Equal(observed.ForkEvents, result.ForkEvents) {
 				t.Fatalf("retained chronology=%+v error=%v", observed, err)
 			}
 			assertR3RuntimeOutput(t, h, result.Materialization.ForkRunID, "work.accepted", 1)
@@ -121,6 +140,60 @@ func TestR3RulesSelectedActorMachineBothStores(t *testing.T) {
 			}
 		})
 	}
+}
+
+type rulesOwedDescendantCut struct {
+	runforkexecution.SelectedContractForkLifecycle
+	selected any
+	cut      chan error
+}
+
+func (p *rulesOwedDescendantCut) FinishActivatedSelectedFork(ctx context.Context, authority effects.Authority, grant startupownership.GenerationGrant, cut runfork.SelectedLiveOwedCut, source semanticview.Source) (bool, error) {
+	observation := p.observe(ctx, authority, cut)
+	acknowledged, err := p.SelectedContractForkLifecycle.FinishActivatedSelectedFork(ctx, authority, grant, cut, source)
+	p.cut <- errors.Join(observation, err)
+	return acknowledged, err
+}
+
+func (p *rulesOwedDescendantCut) observe(ctx context.Context, authority effects.Authority, cut runfork.SelectedLiveOwedCut) error {
+	runID := authority.SelectedFork.ForkRunID
+	eventID, err := storetest.ReadRunNamedEventIdentityStorage(ctx, p.selected, runID, "work.accepted")
+	if err != nil {
+		return err
+	}
+	event, found, err := storetest.ReadCanonicalEventRecord(ctx, p.selected, eventID)
+	if err != nil || !found || event.RunID() != runID || event.ParentEventID() == "" {
+		return fmt.Errorf("missing exact descendant: %s %v", eventID, err)
+	}
+	receipt, err := storetest.ReadExactPipelineReceiptOutcomeReason(ctx, p.selected, eventID)
+	if err != nil || receipt.Outcome != "success" {
+		return fmt.Errorf("descendant lacks its committed pipeline receipt: %+v %v", receipt, err)
+	}
+	rows, err := storetest.ReadReceiverDeliveryStorage(ctx, p.selected, runID)
+	if err != nil {
+		return err
+	}
+	closed := false
+	for _, row := range rows {
+		if row.EventID == eventID {
+			return fmt.Errorf("descendant has durable receiver: %+v", row)
+		}
+		if row.EventID == event.ParentEventID() && row.Status == "delivered" {
+			attempts, err := storetest.ReadDeliveryAttemptDiagnosticRows(ctx, p.selected, row.DeliveryID)
+			if err != nil {
+				return err
+			}
+			closed = closed || slices.ContainsFunc(attempts, func(row storetest.DeliveryAttemptDiagnosticRow) bool { return row.Closure == "settled" })
+		}
+	}
+	anchors, err := p.ReadSelectedOwedAnchors(ctx, authority, cut)
+	if err != nil || !closed || !slices.Contains(anchors, event.ParentEventID()) {
+		return fmt.Errorf("descendant has no closed owed parent: event=%s parent=%s closed=%t %v", eventID, event.ParentEventID(), closed, err)
+	}
+	if !slices.Contains(anchors, eventID) {
+		return fmt.Errorf("receiver-less descendant has no positive membership: event=%s parent=%s", eventID, event.ParentEventID())
+	}
+	return nil
 }
 
 func TestR3RulesUnequalMachineBothStores(t *testing.T) {

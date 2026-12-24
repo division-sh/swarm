@@ -68,6 +68,7 @@ type SelectedContractAgentRuntimeOptions struct {
 	AgentManagerOptions runtimemanager.AgentManagerOptions
 	ProcessCapability   runtimestartupownership.ProcessCapability
 	QuiescenceTimeout   time.Duration
+	FailureDiagnostic   func(SelectedForkFailureDiagnostic)
 }
 
 type SelectedContractAgentRuntimeMaterialization struct {
@@ -222,6 +223,10 @@ type selectedContractAgentRuntime struct {
 	pendingActivations  []selectedFlowActivation
 	executionLease      *worklifetime.Lease
 	controlContext      context.Context
+	decisionSealed      bool
+	decisionControls    int
+	decisionDrained     chan struct{}
+	decisionLook        *selectedDecisionLook
 	cleanupContext      context.Context
 	cancelExecution     context.CancelCauseFunc
 	executionDone       chan error

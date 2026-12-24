@@ -51,11 +51,15 @@ func writePausedModelReply(w http.ResponseWriter, n int32) {
 	_ = llmapi.WriteReply(w, llmapi.OpenAICompatible, llmapi.Reply{ID: fmt.Sprint(n), Model: "fixture", Text: "reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1})
 }
 
-func startHandedOffRestartModel(t *testing.T, holdFirstRequest func()) (string, func(string) int) {
+func startHandedOffRestartModel(t *testing.T, holdCall int32, holdActorRequest func()) (string, func(string) int) {
 	t.Helper()
+	var calls atomic.Int32
 	model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "restart-model-key", func(req llmapi.Request) (llmapi.Reply, error) {
-		if req.Number == 1 {
-			holdFirstRequest()
+		if reply, boot := llmapi.StartupAnswer(req); boot {
+			return reply, nil
+		}
+		if calls.Add(1) == holdCall {
+			holdActorRequest()
 		}
 		return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "fixture", Text: "restart fixture reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1}, nil
 	})
@@ -70,33 +74,166 @@ func startHandedOffRestartModel(t *testing.T, holdFirstRequest func()) (string, 
 	}
 }
 
+type standingRestartForkState struct {
+	id, state, runState, failure string
+	occurrences                  int
+	acknowledged                 bool
+}
+
+func openStandingRestartInspection(t *testing.T, backend string, store goldenStoreSelection) storetest.ReleaseProcessReadOnlyInspection {
+	t.Helper()
+	location := store.inspectionSQLitePath
+	if backend == "postgres" {
+		location = store.inspectionPostgresDSN
+	}
+	inspect, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := inspect.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return inspect
+}
+
+func readStandingRestartFork(t *testing.T, ctx context.Context, inspect storetest.ReleaseProcessReadOnlyInspection, id string) (state standingRestartForkState) {
+	t.Helper()
+	if err := inspect.InspectSnapshot(ctx, func(scoped context.Context) error {
+		snapshot, err := storetest.ReadSelectedForkApplicationStorageSnapshot(scoped, inspect)
+		if err != nil {
+			return err
+		}
+		latest := int64(0)
+		for _, table := range []string{"runs", "run_fork_operations", "run_fork_selected_contract_runtime_executions"} {
+			rows, err := storetest.DecodeSelectedForkSnapshotRows(snapshot[table])
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				if table == "runs" {
+					run, err := row["run_id"].Text()
+					if err != nil {
+						return err
+					}
+					if run == id {
+						state.runState, err = row["status"].Text()
+						if err != nil {
+							return err
+						}
+					}
+					continue
+				}
+				child, childErr := row["fork_run_id"].Text()
+				phase, phaseErr := row["state"].Text()
+				if err := errors.Join(childErr, phaseErr); err != nil {
+					return err
+				}
+				if child != id {
+					continue
+				}
+				if table == "run_fork_operations" {
+					result := row["result_json"].Value
+					state.acknowledged = phase == "activated" && len(result) != 0 && string(result) != "null"
+					continue
+				}
+				state.occurrences++
+				var generation int64
+				if err := json.Unmarshal(row["generation"].Value, &generation); err != nil {
+					return err
+				}
+				if generation > latest {
+					latest = generation
+					state.state = phase
+					state.id, err = row["execution_id"].Text()
+					if err != nil {
+						return err
+					}
+					state.failure, err = row["failure"].Text()
+					if err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func requireStandingRestartRetryBudget(t *testing.T, inspect storetest.ReleaseProcessReadOnlyInspection, id string) {
+	t.Helper()
+	rows, err := storetest.DecodeSelectedForkSnapshotRows(providerCrashFullRows(t, inspect)["event_deliveries"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		delivery, err := row["delivery_id"].Text()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if delivery == id && string(row["max_retries"].Value) == "1" {
+			return
+		}
+	}
+	t.Fatalf("expected one permitted retry on exact delivery %s", id)
+}
+
+func waitForStandingRestartHandoff(t *testing.T, ctx context.Context, read func(string) standingRestartForkState, id string, occurrences int) {
+	t.Helper()
+	var state standingRestartForkState
+	if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
+		state = read(id)
+		if state.failure != "" || state.runState == "failed" {
+			return false, fmt.Errorf("fork failed instead of handing off: %s", state.failure)
+		}
+		return state.runState == "live" && state.state == "closed" && state.acknowledged && state.occurrences == occurrences, nil
+	}); err != nil {
+		t.Fatalf("fork %s did not close its exact selected execution: %+v err=%v", id, state, err)
+	}
+}
+
 func TestProviderGracefulStopAndStandbyHandoffBothStores(t *testing.T) {
 	root := goldenReleaseRoot(t)
 	binary := buildReleaseBinary(t, root)
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []struct{ expires, selected bool }{{}, {expires: true}, {selected: true}} {
-			t.Run(fmt.Sprintf("%s/expired_%t/selected_%t", backend, cut.expires, cut.selected), func(t *testing.T) {
+		for _, cut := range []struct{ expires, selected, controls bool }{{}, {expires: true}, {selected: true}, {selected: true, controls: true}} {
+			name := fmt.Sprintf("%s/expired_%t/selected_%t", backend, cut.expires, cut.selected)
+			if cut.controls {
+				name = backend + "/selected_takeover_controls"
+			}
+			t.Run(name, func(t *testing.T) {
 				expires := cut.expires
-				base := filepath.Join(root, backend, fmt.Sprintf("%t-%t", expires, cut.selected))
+				base := filepath.Join(root, name)
 				entered := make(chan struct{}, 1)
 				release := make(chan struct{})
 				unblock := sync.OnceFunc(func() { close(release) })
 				wantCalls := 1
-				var forkDone chan error
-				forkPending := false
 				if cut.selected {
 					wantCalls++
 				}
+				var businessCalls atomic.Int32
 				provider := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "stop-test-key", func(request llmapi.Request) (llmapi.Reply, error) {
-					if request.Number == wantCalls {
+					if reply, boot := llmapi.StartupAnswer(request); boot {
+						return reply, nil
+					}
+					call := int(businessCalls.Add(1))
+					if call == wantCalls {
 						entered <- struct{}{}
 						<-release
 						if expires {
 							return llmapi.Reply{StatusCode: http.StatusServiceUnavailable}, nil
 						}
 					}
-					return llmapi.Reply{ID: fmt.Sprint(request.Number), Model: "stop-model", Text: "completed",
-						TextID: fmt.Sprint(request.Number), InputTokens: 1, OutputTokens: 1, TotalTokens: 2}, nil
+					reply := llmapi.Reply{ID: fmt.Sprint(request.Number), Model: "stop-model", Text: "completed",
+						TextID: fmt.Sprint(request.Number), InputTokens: 1, OutputTokens: 1, TotalTokens: 2}
+					if cut.controls && call == wantCalls+2 {
+						reply.Tools = []llmapi.ToolCall{{ID: "directive-proof", Name: "emit_directive_verified", Arguments: json.RawMessage(`{"text":"acknowledged"}`)}}
+					}
+					return reply, nil
 				})
 				defer unblock()
 				config, env := clockReleaseConfig(t, base, backend)
@@ -124,13 +261,19 @@ func TestProviderGracefulStopAndStandbyHandoffBothStores(t *testing.T) {
 					t.Fatalf("configure provider: %v\n%s", credential.err, credential.output)
 				}
 				source := canonicalrouting.CopyRootIngressServedSessionCleanup(t)
-				writeReleaseFile(t, filepath.Join(source, "hold", "agents.yaml"), `load-agent:
+				agent := `load-agent:
   role: load_agent
   intent: prompts/load-agent.md
   model: stop-model
   subscriptions: [item.agent_hold]
   tools: []
-`)
+`
+				if cut.controls {
+					writeReleaseFile(t, filepath.Join(source, "hold", "events.yaml"), "directive.verified:\n  text: text\n")
+					writeReleaseFile(t, filepath.Join(source, "hold", "nodes.yaml"), "owner:\n  item.agent_hold: {advances_to: active}\n  item.processed: {advances_to: done}\n  directive.verified: {guard: true}\n")
+					agent += "  emit_events: [directive.verified]\n"
+				}
+				writeReleaseFile(t, filepath.Join(source, "hold", "agents.yaml"), agent)
 				token := filepath.Join(base, "api-token")
 				writeReleaseFile(t, token, goldenAPIToken+"\n")
 				spec := releaseProcessSpec{BinaryPath: binary, WorkingDir: base, ConfigPath: config, Source: source,
@@ -208,27 +351,13 @@ func TestProviderGracefulStopAndStandbyHandoffBothStores(t *testing.T) {
 					if err := first.rpc.call(ctx, "run.pause", map[string]any{"run_id": seed.RunID, "idempotency_key": "pause-source"}, &result); err != nil {
 						t.Fatal(err)
 					}
-					forkCtx, cancelFork := context.WithCancel(ctx)
-					forkDone = make(chan error, 1)
-					forkPending = true
-					forkEventID := business.EventID
-					go func() {
-						var result any
-						forkDone <- first.rpc.call(forkCtx, "run.fork", map[string]any{"source_run_id": seed.RunID,
-							"fork_event_id": forkEventID, "idempotency_key": "selected-stop"}, &result)
-					}()
-					defer func() {
-						cancelFork()
-						if forkPending {
-							<-forkDone
-						}
-					}()
+					if err := first.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": seed.RunID,
+						"fork_event_id": business.EventID, "idempotency_key": "selected-stop"}, &result); err != nil {
+						t.Fatalf("fork did not acknowledge activation: %v\n%s", err, first.output.String())
+					}
 				}
 				select {
 				case <-entered:
-				case forkErr := <-forkDone:
-					forkPending = false
-					t.Fatalf("selected fork completed before provider request: %v\n%s", forkErr, first.output.String())
 				case <-ctx.Done():
 					t.Fatalf("provider request was not reached\n%s", first.output.String())
 				}
@@ -264,6 +393,19 @@ func TestProviderGracefulStopAndStandbyHandoffBothStores(t *testing.T) {
 						t.Fatal("selected child input is not exact")
 					}
 					business.EventID = listEvents.Events[0].EventID
+				}
+				if cut.controls {
+					inspect, err := openProviderCrashInspection(t, backend, base, document, env)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer inspect.Close()
+					runControl := func(args ...string) releaseCommandResult {
+						return runReleaseCommand(t, goldenStartupTimeout, base, env, "", binary,
+							append(args, "--api-server", first.apiBase, "--api-token-file", token)...)
+					}
+					proveSelectedTakeoverControls(t, ctx, first, inspect, business.RunID, business.EventID, unblock, businessCalls.Load, runControl)
+					return
 				}
 				status := runReleaseCommand(t, goldenStartupTimeout, base, env, "", binary, "store", "status", "--config", config, "--store", backend)
 				const heldPrefix = "Project owner: selected-store lease is held; "
@@ -383,6 +525,112 @@ func TestProviderGracefulStopAndStandbyHandoffBothStores(t *testing.T) {
 					t.Fatal(err)
 				}
 			})
+		}
+	}
+}
+
+func proveSelectedTakeoverControls(t *testing.T, ctx context.Context, first *releaseServeProcess, inspect storetest.ReleaseProcessReadOnlyInspection, runID, eventID string, release func(), calls func() int32, runControl func(...string) releaseCommandResult) {
+	t.Helper()
+	call := func(method string, params map[string]any, result any) {
+		t.Helper()
+		if err := first.rpc.call(ctx, method, params, result); err != nil {
+			t.Fatalf("%s: %v\n%s", method, err, first.output.String())
+		}
+	}
+	var queued goldenEvent
+	call("event.publish", map[string]any{"event_name": "item.agent_hold", "run_id": runID,
+		"source_event_id": eventID, "payload": map[string]any{"note": "wait behind takeover"}, "idempotency_key": "wait-behind-takeover"}, &queued)
+	controls := [][]string{
+		{"agent", "directive", "load-agent", "Test directive", "--run-id", runID, "--idempotency-key", "refused-agent-directive"},
+		{"event", "replay", eventID, "--idempotency-key", "refused-event-replay"},
+		{"agent", "replay", "load-agent", "--run-id", runID, "--event-id", eventID, "--idempotency-key", "refused-agent-replay"},
+		{"agent", "restart", "load-agent", "--run-id", runID, "--idempotency-key", "refused-agent-restart"},
+	}
+	proveSelectedControlRefusals(t, inspect, controls, runControl)
+	for _, control := range []struct{ verb, message, code string }{
+		{"pause", "can't be paused yet. Nothing was changed.", "SELECTED_FORK_CONTROL_UNSUPPORTED"},
+		{"stop", "can't be stopped yet. Nothing was changed.", "RUN_NOT_PAUSED"},
+	} {
+		before := providerCrashFullRows(t, inspect)
+		refused := runControl("control", control.verb, runID)
+		exit, ok := refused.err.(interface{ ExitCode() int })
+		if !ok || exit.ExitCode() != 3 || !strings.Contains(refused.output, control.message) || !strings.Contains(refused.output, control.code) {
+			t.Fatalf("%s changed the takeover instead of refusing: %v; %s", control.verb, refused.err, refused.output)
+		}
+		after := providerCrashFullRows(t, inspect)
+		for _, table := range []string{"runs", "run_control_state", "events", "event_receipts", "event_deliveries", "runtime_external_effect_operations"} {
+			if first, present := before[table]; !present || !reflect.DeepEqual(first, after[table]) {
+				t.Fatalf("%s refusal changed %s", control.verb, table)
+			}
+		}
+		if state := readSelectedPauseState(t, ctx, inspect, runID); state.State != "running" || state.RunStatus != "live" || state.Occurrences != 1 || calls() != 2 {
+			t.Fatalf("%s refusal changed selected work: %+v calls=%d", control.verb, state, calls())
+		}
+		waitSelectedPauseDelivery(t, ctx, first.rpc, queued.EventID, "pending")
+	}
+	release()
+	waitSelectedPauseDelivery(t, ctx, first.rpc, eventID, "delivered")
+	waitSelectedPauseDelivery(t, ctx, first.rpc, queued.EventID, "delivered")
+	if state := readSelectedPauseState(t, ctx, inspect, runID); state.State != "closed" || state.RunStatus != "live" || state.Occurrences != 1 || calls() != 3 {
+		t.Fatalf("refused controls interrupted the call or its ordinary handoff: %+v calls=%d", state, calls())
+	}
+	for _, args := range controls {
+		if result := runControl(args...); result.err != nil {
+			t.Fatalf("%v failed after handoff: %v; %s\n%s", args[:2], result.err, result.output, first.output.String())
+		}
+	}
+}
+
+func proveSelectedControlRefusals(t *testing.T, inspect storetest.ReleaseProcessReadOnlyInspection, controls [][]string, runControl func(...string) releaseCommandResult) {
+	t.Helper()
+	want := "This fork is still finishing the work it took over from its source run. Nothing was changed. Try again later."
+	for _, args := range controls {
+		before := providerCrashFullRows(t, inspect)
+		refusal := runControl(args...)
+		exit, ok := refusal.err.(interface{ ExitCode() int })
+		if !ok || exit.ExitCode() != 3 || !strings.Contains(refusal.output, want) ||
+			!strings.Contains(refusal.output, "SELECTED_FORK_CONTROL_UNSUPPORTED") {
+			t.Fatalf("%v did not print the exact selected refusal: %v; %s", args[:2], refusal.err, refusal.output)
+		}
+		after := providerCrashFullRows(t, inspect)
+		for _, name := range []string{"api_idempotency", "events", "event_receipts", "agent_directive_operations"} {
+			if first, present := before[name]; !present || !reflect.DeepEqual(first, after[name]) {
+				t.Fatalf("%v refusal changed %s or its evidence was unavailable", args[:2], name)
+			}
+		}
+	}
+}
+
+func readSelectedPauseState(t *testing.T, ctx context.Context, inspect storetest.ReleaseProcessReadOnlyInspection, id string) (state storetest.SelectedExecutionStorage) {
+	t.Helper()
+	if err := inspect.InspectSnapshot(ctx, func(scoped context.Context) (err error) {
+		state, err = storetest.ReadSelectedExecutionStorage(scoped, inspect, id)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func waitSelectedPauseDelivery(t *testing.T, ctx context.Context, rpc *releaseRPCClient, eventID, status string) {
+	t.Helper()
+	for {
+		var event goldenEvent
+		if err := rpc.call(ctx, "event.get", map[string]any{"event_id": eventID}, &event); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range event.Deliveries {
+			if d.SubscriberType == "agent" && d.Status == status && d.RetryCount == 0 {
+				return
+			}
+			if d.SubscriberType == "agent" && d.Terminal {
+				t.Fatalf("event %s: got %+v, want %s", eventID, d, status)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("event %s did not become %s: %+v", eventID, status, event.Deliveries)
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }

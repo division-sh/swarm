@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -20,12 +21,16 @@ import (
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/identity"
+	"github.com/division-sh/swarm/internal/runtime/credentials"
+	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/inboundpublication"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	"github.com/division-sh/swarm/internal/runtime/timerobligation"
 	"github.com/division-sh/swarm/internal/runtime/workspace"
+	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
+	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
 type a9ConstructorElectionBarrier struct {
@@ -70,7 +75,7 @@ func (b *a9ConstructorElectionBarrier) CommitInboundPublication(ctx context.Cont
 
 func TestA9PausedForkRetainsAcknowledgedConstructionBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, order := range []string{"ordinary", "live_fork", "paused_at_commit", "pause_after_commit", "continue_before_check", "continue_then_pause", "continue_before_release", "invalid_evidence", "pause_with_independent_error"} {
+		for _, order := range []string{"ordinary", "live_fork", "paused_at_commit", "pause_after_commit", "continue_before_check", "continue_then_pause", "continue_before_release", "invalid_evidence", "pause_with_independent_error", "pending_live", "pending_mixed_error"} {
 			t.Run(backend+"/"+order, func(t *testing.T) { a9PausedForkConstruction(t, backend, order) })
 		}
 	}
@@ -78,6 +83,7 @@ func TestA9PausedForkRetainsAcknowledgedConstructionBothStores(t *testing.T) {
 
 func a9PausedForkConstruction(t *testing.T, backend, order string) {
 	t.Helper()
+	pendingTakeover := order == "pending_live" || order == "pending_mixed_error"
 	secret := a9SetRawIngressCredential(t)
 	root := canonicalrouting.CopyNestedKeyedRawIngress(t)
 	for path, source := range map[string]string{
@@ -100,6 +106,13 @@ connect:
 	configureHostWorkspaceProofLifecycle(t)
 	opts.WorkspaceBackend, opts.WorkspaceBackendSet = workspace.BackendHost, true
 	opts.TestLLMRuntime = servedNoopLLMRuntime{}
+	var takeoverEntered <-chan struct{}
+	var finishTakeover func()
+	if pendingTakeover {
+		takeoverEntered, finishTakeover = a9HoldSelectedProviderCall(t, root, opts.ConfigPath)
+		opts.TestLLMRuntime = nil
+		defer finishTakeover()
+	}
 	barrier := &a9ConstructorElectionBarrier{mode: "winner_not_installed", prepared: make(chan inboundpublication.CommitCommand, 2), committed: make(chan inboundpublication.CommitResult, 1), release: make(chan struct{})}
 	if order == "invalid_evidence" {
 		barrier.adjust = func(result inboundpublication.CommitResult) inboundpublication.CommitResult {
@@ -112,8 +125,10 @@ connect:
 	unblock := sync.OnceFunc(func() { close(release) })
 	hold := &servedPublicationReleaseHold{entered: make(chan pipelineobligation.Claim, 1), release: release}
 	previous := projectRuntimePersistenceForServe
+	var native any
 	projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence {
 		projection := previous(owner)
+		native = projection.deps.DeliveryStore
 		barrier.Runner, projection.deps.InboundStore = projection.deps.InboundStore, barrier
 		if order == "continue_before_release" {
 			hold.Store = projection.deps.PipelineObligations
@@ -141,20 +156,37 @@ connect:
 	runID := statuses[0].RunID
 	if order != "ordinary" {
 		anchor := requireServedEventPublishRPCResult(t, served.Endpoint, map[string]any{"run_id": runID, "bundle_hash": served.BundleHash, "event_name": "probe.anchor", "payload": map[string]any{"note": "first"}, "idempotency_key": "anchor"})
-		a9RequireIngressDeliveries(t, served.Endpoint, anchor.EventID, 1)
+		recipients := 1
+		if pendingTakeover {
+			recipients++
+		}
+		a9RequireIngressDeliveries(t, served.Endpoint, anchor.EventID, recipients)
 		var fork apiv1.RunForkExecutionResult
 		requireServedJSONRPCResult(t, served.Endpoint, "run.fork", map[string]any{
 			"source_run_id": runID, "bundle_hash": served.BundleHash, "fork_event_id": anchor.EventID, "idempotency_key": "ingress-handoff",
 		}, &fork)
 		requireServedRunStatus(t, served.Endpoint, runID, "paused")
 		runID = fork.ForkRunID
+		if pendingTakeover {
+			select {
+			case <-takeoverEntered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("selected fork did not start its held provider call")
+			}
+			state, err := storetest.ReadSelectedExecutionStorage(t.Context(), native, runID)
+			if err != nil || state.State != "running" || state.RunStatus != "live" {
+				t.Fatalf("expected acknowledged selected takeover: %+v %v", state, err)
+			}
+		} else {
+			a9WaitForForkHandoff(t, native, runID)
+		}
 	}
 	requireServedRunStatus(t, served.Endpoint, runID, "live")
 	control := func(action, key, status string) {
 		requireServedOKJSONRPC(t, served.Endpoint, "run."+action, map[string]any{"run_id": runID, "idempotency_key": key})
 		requireServedRunStatus(t, served.Endpoint, runID, status)
 	}
-	pausedAtCommit := order != "ordinary" && order != "live_fork" && order != "pause_after_commit"
+	pausedAtCommit := !pendingTakeover && order != "ordinary" && order != "live_fork" && order != "pause_after_commit"
 	if pausedAtCommit {
 		control("pause", "first-pause", "paused")
 	}
@@ -191,10 +223,10 @@ connect:
 	}
 	eventID := result.Record.Events[0].EventID
 	var mixedPause atomic.Bool
-	if order == "pause_with_independent_error" {
+	if order == "pause_with_independent_error" || order == "pending_mixed_error" {
 		rt.Bus.SetCommittedAgentReadinessFinalizer(runtimebus.CommittedAgentReadinessFinalizerFunc(func(ctx context.Context, event events.Event, routes []events.DeliveryRoute) error {
 			err := rt.Manager.FinalizeCommittedAgentReadiness(ctx, event, routes)
-			if event.ID() == eventID && runtimebus.OnlyPausedInboundAttachment(ctx, runID, err) {
+			if event.ID() == eventID && runtimebus.OnlyDeferredInboundAttachment(ctx, runID, err) {
 				mixedPause.Store(true)
 				return errors.Join(err, errors.New("independent served readiness failure"))
 			}
@@ -289,7 +321,7 @@ connect:
 		t.Fatal("original response did not join")
 	}
 	wantStatus := http.StatusAccepted
-	if order == "invalid_evidence" || order == "pause_with_independent_error" {
+	if order == "invalid_evidence" || order == "pause_with_independent_error" || order == "pending_mixed_error" {
 		wantStatus = http.StatusServiceUnavailable
 	}
 	if first.err != nil || first.code != wantStatus {
@@ -298,8 +330,15 @@ connect:
 	if wantStatus == http.StatusServiceUnavailable && strings.TrimSpace(string(first.body)) != "committed inbound publication evidence is invalid" {
 		t.Fatalf("wrong HTTP refusal: %s", first.body)
 	}
-	if order == "pause_with_independent_error" && !mixedPause.Load() {
+	if (order == "pause_with_independent_error" || order == "pending_mixed_error") && !mixedPause.Load() {
 		t.Fatal("HTTP refusal did not join the independent error to the real pause result")
+	}
+	if pendingTakeover {
+		requireA9PendingTakeoverDeliveries(t, native, runID, eventID)
+		finishTakeover()
+		a9WaitForForkHandoff(t, native, runID)
+		a9RequireIngressDeliveries(t, served.Endpoint, eventID, 3)
+		requireA9OrdinaryTakeoverDelivery(t, native, eventID)
 	}
 	code, duplicate := a9PostSignedRawIngress(t, endpoint, secret, body)
 	if code != http.StatusOK {
@@ -367,6 +406,90 @@ connect:
 			}
 		}
 	}
+}
+
+func a9HoldSelectedProviderCall(t *testing.T, root, configuration string) (<-chan struct{}, func()) {
+	t.Helper()
+	const key = "a9-takeover-test-key"
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	var calls atomic.Int32
+	provider := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", key, func(req llmapi.Request) (llmapi.Reply, error) {
+		if reply, boot := llmapi.StartupAnswer(req); boot {
+			return reply, nil
+		}
+		if calls.Add(1) == 2 {
+			close(entered)
+			<-release
+		}
+		return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "resume-model", Text: "Completed", InputTokens: 1, OutputTokens: 1}, nil
+	})
+	t.Cleanup(unblock)
+	configureProviderResume(t, configuration, "openai_compatible", provider.URL)
+	credentialStore, err := credentials.NewFileStore(os.Getenv("SWARM_CREDENTIALS_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := credentialStore.Set(t.Context(), "OPENAI_COMPATIBLE_API_KEY", key); err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowValidationFixtureFile(t, filepath.Join(root, "agents.yaml"), "takeover:\n  role: takeover\n  intent: {inline: Observe a fork input.}\n  model: resume-model\n  subscriptions: [probe.anchor]\n  tools: []\n")
+	writeWorkflowValidationFixtureFile(t, filepath.Join(root, "parent/middle/leaf/agents.yaml"), "observer:\n  role: observer\n  intent: {inline: Observe a delivery.}\n  model: resume-model\n  subscriptions: [inbound.partner.raw]\n  tools: []\n")
+	return entered, unblock
+}
+
+func a9WaitForForkHandoff(t *testing.T, native any, runID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	for {
+		state, err := storetest.ReadSelectedExecutionStorage(ctx, native, runID)
+		if err != nil || state.RunStatus == "failed" {
+			t.Fatalf("selected fork failed before handoff: %+v %v", state, err)
+		}
+		if state.State == "closed" && state.RunStatus == "live" {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("selected fork did not hand off: %+v", state)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func requireA9PendingTakeoverDeliveries(t *testing.T, native any, runID, eventID string) {
+	t.Helper()
+	state, err := storetest.ReadSelectedExecutionStorage(t.Context(), native, runID)
+	if err != nil || state.State != "running" || state.RunStatus != "live" {
+		t.Fatalf("input did not cross the held takeover: %+v %v", state, err)
+	}
+	for _, row := range a9TakeoverDeliveries(t, native, eventID) {
+		if row.Status != deliverylifecycle.StatusPending || row.ClaimVersion != 0 {
+			t.Fatalf("ordinary input ran before takeover: %+v", row)
+		}
+	}
+}
+
+func requireA9OrdinaryTakeoverDelivery(t *testing.T, native any, eventID string) {
+	t.Helper()
+	for _, row := range a9TakeoverDeliveries(t, native, eventID) {
+		if row.Status != deliverylifecycle.StatusDelivered || row.ClaimVersion != 1 || row.RetryCount != 0 || row.Authority.Kind() != deliverylifecycle.ExecutionAuthorityNormalRuntime {
+			t.Fatalf("input did not run once under ordinary custody: %+v", row)
+		}
+	}
+}
+
+func a9TakeoverDeliveries(t *testing.T, native any, eventID string) []deliverylifecycle.Snapshot {
+	t.Helper()
+	reader := native.(interface {
+		DeliverySnapshotsForEvent(context.Context, string) ([]deliverylifecycle.Snapshot, error)
+	})
+	rows, err := reader.DeliverySnapshotsForEvent(t.Context(), eventID)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("expected three exact native deliveries for %s: %+v %v", eventID, rows, err)
+	}
+	return rows
 }
 
 func a9FindCommittedDescendant(activations []pipeline.CommittedFlowInstanceActivation, flow string) (pipeline.CommittedFlowInstanceActivation, bool) {

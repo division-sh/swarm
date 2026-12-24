@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/division-sh/swarm/internal/runtime/core/managedexecution"
+	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/google/uuid"
@@ -14,10 +15,51 @@ import (
 
 type selectedControlBindingFixture struct {
 	SelectedContractForkLifecycle
-	binding runfork.RunForkSelectedContractBinding
-	exists  bool
-	err     error
-	calls   int
+	binding      runfork.RunForkSelectedContractBinding
+	exists       bool
+	err          error
+	calls        int
+	availability runbundle.Availability
+}
+
+func (s *selectedControlBindingFixture) LoadRunBundleAvailability(context.Context, string) (runbundle.Availability, error) {
+	return s.availability, nil
+}
+
+func TestSelectedForkAcceptsOnlyLiveInputBeforeTransfer(t *testing.T) {
+	runID := uuid.NewString()
+	binding, _ := rootedDirectAdmissionFixture(t, runID)
+	binding.BindingID = uuid.NewString()
+	live := runbundle.Availability{
+		RunID: runID, Status: runfork.RunForkLiveStatus, BundleHash: binding.TargetRootReference.BundleHash,
+		RootReference: binding.TargetRootReference, RootAdmissionPresent: true, SourceArtifactPresent: true,
+	}
+	store := &selectedControlBindingFixture{binding: binding, exists: true, availability: live}
+	owner := SelectedContractExecutionOwner{ports: &selectedContractExecutionPorts{fork: store, contexts: &selectedForkContexts{}}}
+	if err := owner.RequireNormalControl(t.Context(), runID, runfork.ControlEventPublish); err != nil {
+		t.Fatalf("exact live input refused before ordinary transfer: %v", err)
+	}
+	if err := owner.RequireNormalControl(t.Context(), runID, runfork.ControlAgentDirective); err == nil {
+		t.Fatal("input admission opened another control before ordinary transfer")
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*runbundle.Availability)
+	}{
+		{"paused", func(a *runbundle.Availability) { a.Status = runfork.RunForkMaterializedStatus }},
+		{"foreign", func(a *runbundle.Availability) { a.RunID = uuid.NewString() }},
+		{"unavailable", func(a *runbundle.Availability) { a.SourceArtifactPresent = false }},
+		{"foreign_root", func(a *runbundle.Availability) { a.RootReference.RootDirectory = "foreign" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store.availability = live
+			tc.change(&store.availability)
+			var refusal *runfork.SelectedForkControlUnsupported
+			if err := owner.RequireNormalControl(t.Context(), runID, runfork.ControlEventPublish); !errors.As(err, &refusal) {
+				t.Fatalf("invalid input admission changed its existing refusal: %v", err)
+			}
+		})
+	}
 }
 
 func TestSelectedForkDecisionControlRequiresOwnExecutionAdmission(t *testing.T) {

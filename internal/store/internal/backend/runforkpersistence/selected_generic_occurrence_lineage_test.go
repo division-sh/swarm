@@ -13,6 +13,7 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/events/eventtest"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
+	"github.com/division-sh/swarm/internal/runtime/core/forkpoint"
 	"github.com/division-sh/swarm/internal/runtime/executionmode"
 	"github.com/division-sh/swarm/internal/runtime/genericschedule"
 	"github.com/division-sh/swarm/internal/store/internal/backend/eventrecord"
@@ -107,7 +108,7 @@ func TestSelectedGenericOccurrenceLineageRequiresExactPublicationBothDialects(t 
 	for _, postgres := range []bool{false, true} {
 		for _, root := range []bool{false, true} {
 			for _, completion := range []bool{false, true} {
-				for _, fault := range []string{"exact", "missing_event", "read_error", "inventory_error", "foreign_run", "prepared", "wrong_event", "wrong_task", "wrong_payload", "wrong_mode", "duplicate"} {
+				for _, fault := range []string{"exact", "outside_cut", "scoped_exact", "scoped_wrong_payload", "missing_event", "read_error", "inventory_error", "foreign_run", "prepared", "wrong_event", "wrong_task", "wrong_payload", "wrong_mode", "duplicate"} {
 					t.Run(map[bool]string{false: "sqlite/", true: "postgres/"}[postgres]+map[bool]string{false: "flow/", true: "root/"}[root]+map[bool]string{false: "timeout/", true: "complete/"}[completion]+fault, func(t *testing.T) {
 						activation, record := selectedGenericPublicationFixture(t, root, completion)
 						before := activation.Canonical()
@@ -124,7 +125,7 @@ func TestSelectedGenericOccurrenceLineageRequiresExactPublicationBothDialects(t 
 							record.EventID = uuid.NewString()
 						case "wrong_task":
 							record.TaskID = "unrelated-task"
-						case "wrong_payload":
+						case "wrong_payload", "scoped_wrong_payload":
 							record.Payload = []byte(`{"hostile":true}`)
 						case "wrong_mode":
 							record.ExecutionMode = executionmode.Mock
@@ -132,12 +133,18 @@ func TestSelectedGenericOccurrenceLineageRequiresExactPublicationBothDialects(t 
 							inventory = append(inventory, activation)
 						}
 						tx, mock := startSnapshotTransaction(t)
-						if fault != "foreign_run" && fault != "prepared" && fault != "inventory_error" {
+						if fault != "foreign_run" && fault != "prepared" && fault != "inventory_error" && fault != "outside_cut" {
 							query := mock.ExpectQuery(`FROM events e`).WithArgs(activation.CurrentEventID)
 							if fault == "read_error" {
 								query.WillReturnError(errors.New("exact event read failed"))
 							} else {
 								query.WillReturnRows(selectedInputRecordRows(record, !postgres, fault != "missing_event"))
+							}
+						}
+						var include selectedOccurrenceMembership
+						if fault == "outside_cut" || strings.HasPrefix(fault, "scoped_") {
+							include = func(id, _ string, _ forkpoint.Kind, _ int64, _ string) bool {
+								return fault != "outside_cut" && id == activation.CurrentEventID
 							}
 						}
 						ids, err := selectedContractGenericScheduleLineage(t.Context(), tx, activation.Command.RunID, postgres,
@@ -146,8 +153,12 @@ func TestSelectedGenericOccurrenceLineageRequiresExactPublicationBothDialects(t 
 									t.Fatal("lineage changed the exact native frame")
 								}
 								return inventory, inventoryErr
-							})
-						if fault == "exact" {
+							}, include)
+						if fault == "outside_cut" {
+							if err != nil || len(ids) != 0 {
+								t.Fatalf("out-of-cut occurrence joined the selected roots: ids=%v err=%v", ids, err)
+							}
+						} else if fault == "exact" || fault == "scoped_exact" {
 							if err != nil || !reflect.DeepEqual(ids, []string{activation.CurrentEventID}) {
 								t.Fatalf("canonical publication lineage: ids=%v err=%v", ids, err)
 							}

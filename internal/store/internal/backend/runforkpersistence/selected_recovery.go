@@ -379,6 +379,13 @@ func selectedRecoveryWithoutExecution(snapshot runlifecycle.Snapshot, result sel
 func recoverSelectedForkTx(ctx context.Context, tx *sql.Tx, owner selectedRecoveryTxOwner, attempt *mutationprotocol.Attempt, snapshot runlifecycle.Snapshot, req runcontrol.SelectedForkRecoveryRequest, sqlite bool, changes *privaterunlifecycle.ChannelCardChanges) (runfork.SelectedForkRecoveryResult, error) {
 	record, err := loadSelectedRecoveryRecordTx(ctx, tx, snapshot, req.Entry, sqlite, true)
 	result := record.SelectedForkRecoveryResult
+	if needsPausedRecoveryCheck(req, snapshot, record, err) {
+		if err != nil {
+			return result, pausedRecoveryError(req.Entry.Binding.ForkRunID, err)
+		}
+		result, err = recoverPausedActivatedSelectedForkTx(ctx, tx, owner, attempt, snapshot, req, sqlite, record)
+		return result, pausedRecoveryError(req.Entry.Binding.ForkRunID, err)
+	}
 	if err != nil {
 		return result, err
 	}
@@ -438,17 +445,55 @@ func recoverSelectedForkTx(ctx context.Context, tx *sql.Tx, owner selectedRecove
 	if err := retireSelectedRecoveryPredecessorTx(ctx, tx, result, state, req.Effects.Now()); err != nil {
 		return result, err
 	}
-	if result.Disposition != runfork.SelectedForkRecoveryFailed {
-		if pending {
-			result.Effects, err = owner.RecoverSelectedForkEffectsTx(ctx, attempt, result.ExecutionID, req.Effects)
-			if err != nil {
-				return result, err
-			}
-			result.PendingCancellations, err = owner.ListSelectedCanceledTurnRecoveriesTx(ctx, attempt, result.ExecutionID, req.Effects)
-		}
+	if result.Disposition == runfork.SelectedForkRecoveryFailed {
+		return recoverFailedSelectedForkTx(ctx, tx, owner, attempt, snapshot, req, sqlite, record, plan, result, changes)
+	}
+	if !pending {
+		return result, nil
+	}
+	result.Effects, err = owner.RecoverSelectedForkEffectsTx(ctx, attempt, result.ExecutionID, req.Effects)
+	if err != nil {
 		return result, err
 	}
-	return recoverFailedSelectedForkTx(ctx, tx, owner, attempt, snapshot, req, sqlite, record, plan, result, changes)
+	result.PendingCancellations, err = owner.ListSelectedCanceledTurnRecoveriesTx(ctx, attempt, result.ExecutionID, req.Effects)
+	return result, err
+}
+
+func needsPausedRecoveryCheck(req runcontrol.SelectedForkRecoveryRequest, snapshot runlifecycle.Snapshot, record selectedRecoveryRecord, err error) bool {
+	return snapshot.State == runlifecycle.StatePaused && (err != nil || isPausedActivatedSelectedRecovery(snapshot, record))
+}
+
+func pausedRecoveryError(runID string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("fork %s: verify paused selected recovery: %w; restore the fork's exact retained evidence before starting serve", runID, err)
+}
+
+func recoverPausedActivatedSelectedForkTx(ctx context.Context, tx *sql.Tx, owner selectedRecoveryTxOwner, attempt *mutationprotocol.Attempt, snapshot runlifecycle.Snapshot, req runcontrol.SelectedForkRecoveryRequest, sqlite bool, record selectedRecoveryRecord) (runfork.SelectedForkRecoveryResult, error) {
+	settled, complete, err := settledSelectedRecoveryTx(ctx, tx, snapshot, record, sqlite, true)
+	if err != nil {
+		return settled, err
+	}
+	if len(req.Cancellations) != 0 {
+		return settled, errors.New("paused selected recovery cannot settle cancellation before Continue")
+	}
+	if complete {
+		pending, err := owner.HasSelectedCanceledOriginsTx(ctx, attempt, settled.ExecutionID)
+		if err == nil && pending {
+			err = errors.New("closed live handoff retains selected cancellation work")
+		}
+		return settled, err
+	}
+	paused, _, err := planPausedActivatedSelectedRecovery(snapshot, record)
+	if err != nil {
+		return paused.SelectedForkRecoveryResult, err
+	}
+	p := record.preparation
+	if p.ProcessGeneration >= req.Process.Generation || p.Coordinates.ProcessAuthorityID == req.Process.LeaseID {
+		return paused.SelectedForkRecoveryResult, errors.New("paused selected recovery requires an abandoned predecessor")
+	}
+	return paused.SelectedForkRecoveryResult, nil
 }
 
 func planUnexecutedSelectedRecoveryTx(ctx context.Context, tx *sql.Tx, snapshot runlifecycle.Snapshot, record selectedRecoveryRecord, sqlite bool) (runfork.SelectedForkRecoveryResult, error) {
@@ -594,6 +639,9 @@ func planSelectedRecoveryTx(ctx context.Context, tx *sql.Tx, snapshot runlifecyc
 		result.SelectedForkRecoveryResult = settled
 		return result, err
 	}
+	if paused, found, err := planPausedActivatedSelectedRecovery(snapshot, record); found {
+		return paused, err
+	}
 	disposition, eligible, err := selectedRecoveryContinuationDisposition(snapshot.State, record)
 	if err != nil {
 		return result, err
@@ -628,6 +676,24 @@ func planSelectedRecoveryTx(ctx context.Context, tx *sql.Tx, snapshot runlifecyc
 		return failedSelectedRecovery(record)
 	}
 	return planInterruptedSelectedRecoveryTx(ctx, tx, snapshot, record)
+}
+
+func isPausedActivatedSelectedRecovery(snapshot runlifecycle.Snapshot, record selectedRecoveryRecord) bool {
+	return snapshot.State == runlifecycle.StatePaused && record.Operation != nil && record.Operation.Status == runfork.ForkOperationActivated
+}
+
+func planPausedActivatedSelectedRecovery(snapshot runlifecycle.Snapshot, record selectedRecoveryRecord) (selectedRecoveryRecord, bool, error) {
+	if !isPausedActivatedSelectedRecovery(snapshot, record) {
+		return record, false, nil
+	}
+	if !record.hasExecution || record.failure != nil || record.Operation.Result == nil || record.Operation.Result.ForkRunStatus != runfork.RunForkLiveStatus ||
+		(record.state != "running" && record.state != "quiesced") {
+		return record, true, fmt.Errorf("paused activated selected fork lacks exact unfinished execution evidence")
+	}
+	// This is not a completed handoff. Leave the predecessor and its effect
+	// inventory intact until Continue can admit the child for execution.
+	record.Disposition, record.Continuation = runfork.SelectedForkRecoveryControlOnly, nil
+	return record, true, nil
 }
 
 func planInterruptedSelectedRecoveryTx(ctx context.Context, tx *sql.Tx, snapshot runlifecycle.Snapshot, record selectedRecoveryRecord) (selectedRecoveryRecord, error) {
@@ -711,8 +777,14 @@ func selectedRecoveryContinuationDisposition(state runlifecycle.State, record se
 			return "", false, fmt.Errorf("materialized selected recovery requires paused child, got %s", state)
 		}
 	case runfork.ForkOperationActivated:
-		if state != runlifecycle.StateRunning && state != runlifecycle.StatePaused {
-			return "", false, fmt.Errorf("activated selected recovery requires running or paused child, got %s", state)
+		if state == runlifecycle.StatePaused {
+			return "", false, nil
+		}
+		if state != runlifecycle.StateRunning && state != runlifecycle.StateLive {
+			return "", false, fmt.Errorf("activated selected recovery requires running or unfinished live child, got %s", state)
+		}
+		if state == runlifecycle.StateLive && record.state == "closed" {
+			return "", false, nil
 		}
 	default:
 		return "", false, nil

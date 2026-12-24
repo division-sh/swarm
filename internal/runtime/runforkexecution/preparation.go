@@ -540,6 +540,9 @@ func (p *PreparedSelectedFork) Close() (finalErr error) {
 	if p == nil {
 		return nil
 	}
+	var report *selectedForkFailureReport
+	// Report after recording the cleanup result and unlocking, even on panic.
+	defer func() { report.emit() }()
 	p.bindMu.Lock()
 	defer p.bindMu.Unlock()
 	if p.cleanupComplete {
@@ -575,9 +578,9 @@ func (p *PreparedSelectedFork) Close() (finalErr error) {
 		}
 		p.retainedRuntime = nil
 	}
-	if err := p.settleExecutionFailure(); err != nil {
-		p.closeErr = err
-		return err
+	report, p.closeErr = p.settleExecutionFailure()
+	if p.closeErr != nil {
+		return p.closeErr
 	}
 	if err := p.operation.retireSelected(); err != nil {
 		p.closeErr = err

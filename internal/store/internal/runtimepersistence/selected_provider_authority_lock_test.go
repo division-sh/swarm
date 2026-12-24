@@ -3,6 +3,7 @@ package runtimepersistence
 import (
 	"context"
 	"database/sql"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,5 +71,105 @@ func TestSelectedProviderAuthorityReadersKeepSharedFencePostgres(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Errorf("concurrent selected authority reader: %v", err)
 		}
+	}
+}
+
+func TestSelectedProviderReaderExcludesExecutionWriterPostgres(t *testing.T) {
+	selected, db, _ := selectedForkDiscardTestStore(t, "postgres")
+	store := selected.(*PostgresStore)
+	fixture := newSelectedProviderCompletionFixture(t, selected, db, false)
+	ctx := originalStoreFixtureContext(t, testAuthorActivityContextForBundle(fixture.request.DeclarationPlan.BundleHash), selected)
+	issued, err := selected.IssueRunForkSelectedContractRuntimeExecution(ctx, fixture.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := selected.ClaimRunForkSelectedContractRuntimeExecution(ctx, issued, "selected-writer-lock", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitSelectedProviderFixture(t, ctx, fixture, issued, authority)
+	authority.Target = selectedProviderTarget(fixture)
+	claimCtx := selectedProviderClaimContext(t, ctx, fixture, authority)
+	claim, ok := deliverylifecycle.ClaimFromContext(claimCtx)
+	if !ok {
+		t.Fatal("selected provider fixture omitted its delivery claim")
+	}
+
+	readerCtx, cancelReader := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelReader()
+	ready, done := make(chan error, 1), make(chan error, 1)
+	release := make(chan struct{})
+	go func() {
+		done <- store.backend.RunTransaction(readerCtx, func(txctx context.Context, tx *sql.Tx) error {
+			_, err := store.deliveryPostgresOwner.ProviderOriginSnapshotTx(txctx, tx, claim)
+			if err == nil {
+				err = store.effectPostgresOwner.RequireExternalEffectAuthorityTx(txctx, tx, authority, true)
+			}
+			ready <- err
+			if err != nil {
+				return err
+			}
+			select {
+			case <-release:
+				return nil
+			case <-txctx.Done():
+				return txctx.Err()
+			}
+		})
+	}()
+	releaseReader := sync.OnceFunc(func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("selected provider reader did not release cleanly: %v", err)
+		}
+	})
+	defer releaseReader()
+	if err := <-ready; err != nil {
+		t.Fatal(err)
+	}
+
+	writerCtx, cancelWriter := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelWriter()
+	writerStarted, writerDone := make(chan struct{}), make(chan error, 1)
+	writerJoined := false
+	defer func() {
+		releaseReader()
+		if !writerJoined {
+			select {
+			case <-writerDone:
+			case <-time.After(5 * time.Second):
+				t.Error("selected execution writer did not join after test failure")
+			}
+		}
+	}()
+	go func() {
+		writerDone <- store.backend.RunTransaction(writerCtx, func(txctx context.Context, tx *sql.Tx) error {
+			close(writerStarted)
+			if err := store.effectPostgresOwner.RequireCurrentExternalEffectAuthorityTx(txctx, tx, authority); err != nil {
+				return err
+			}
+			return store.effectPostgresOwner.RequireCompletionAuthorityNoLiveAttemptsTx(txctx, tx, authority)
+		})
+	}()
+	select {
+	case <-writerStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("selected execution writer did not enter its native transaction")
+	}
+	select {
+	case err := <-writerDone:
+		writerJoined = true
+		t.Fatalf("selected execution writer passed a held provider reader: %v", err)
+	case <-time.After(250 * time.Millisecond):
+	}
+	releaseReader()
+	select {
+	case err := <-writerDone:
+		writerJoined = true
+		if err != nil {
+			t.Fatalf("exclusive-first selected writer did not finish after provider release: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("selected execution writer did not join after provider release")
 	}
 }

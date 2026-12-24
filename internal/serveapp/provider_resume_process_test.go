@@ -248,9 +248,22 @@ func awaitUncalledAgentTurnDeadLetter(t *testing.T, endpoint string, reader stor
 }
 
 func TestInterruptedReadOnlyProviderTurnResumesOnlyInterruptedCallBothStores(t *testing.T) {
+	const quietLimitEnv = "SWARM_TEST_PROVIDER_RESUME_AFTER_QUIET_RENEWAL"
 	if target := os.Getenv(providerResumeProcessEnv); target != "" {
 		redirectExternalHosts(t, map[string]string{"api.anthropic.com": target})
 		configureHostWorkspaceProofLifecycle(t)
+		if os.Getenv(quietLimitEnv) == "1" {
+			build := buildSelectedAPICapabilities
+			buildSelectedAPICapabilities = func(owner *selectedStoreOwner, req selectedAPICapabilityRequest) (selectedAPICapabilities, error) {
+				caps, err := build(owner, req)
+				if executor, ok := caps.RunFork.(apiv1.SelectedContractRunForkExecutor); err == nil && ok {
+					executor.AgentRuntime.QuiescenceTimeout = 400 * time.Millisecond
+					caps.RunFork = executor
+				}
+				return caps, err
+			}
+			t.Cleanup(func() { buildSelectedAPICapabilities = build })
+		}
 		if err := os.Chdir(os.Getenv("SWARM_TEST_PROVIDER_RESUME_ROOT")); err != nil {
 			t.Fatal(err)
 		}
@@ -409,6 +422,10 @@ func TestInterruptedReadOnlyProviderTurnResumesOnlyInterruptedCallBothStores(t *
 							environment := []string{providerResumeProcessEnv + "=" + provider.URL,
 								"SWARM_TEST_PROVIDER_RESUME_ROOT=" + root,
 								"SWARM_TEST_INTERNAL_MOCK_LIFECYCLE_REQUEST=" + string(request)}
+							afterRenewal := selected && memory && !exhaust
+							if afterRenewal {
+								environment = append(environment, quietLimitEnv+"=1")
+							}
 							first := startServedCrashProcess(t, "TestInterruptedReadOnlyProviderTurnResumesOnlyInterruptedCallBothStores", environment)
 							endpoint := first.endpoint(t) + "/v1/rpc"
 							seed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{"event_name": "item.received",
@@ -445,6 +462,9 @@ func TestInterruptedReadOnlyProviderTurnResumesOnlyInterruptedCallBothStores(t *
 							}
 							if selected {
 								business = providerResumeForkInput(t, endpoint, seed.RunID)
+							}
+							if afterRenewal {
+								waitForInboundAdmissionServeOutput(t, &serveRuntimeTestProcess{out: first.output}, "Fork "+business.RunID+" is still finishing the work it took over from its source run.")
 							}
 							if err := first.kill(); err != nil {
 								t.Fatal(err)

@@ -120,7 +120,7 @@ func (am *AgentManager) reconcileDeclaredDynamicFlowRuntimeReadiness(
 		return err
 	}
 	refusal := am.inboundAwareExecutionRefusal(admission.ctx, admission.key.runID)
-	if refusal != nil && !runtimebus.OnlyPausedInboundAttachment(admission.ctx, admission.key.runID, refusal) {
+	if refusal != nil && !runtimebus.OnlyDeferredInboundAttachment(admission.ctx, admission.key.runID, refusal) {
 		return refusal
 	}
 	if admission.observed == nil {

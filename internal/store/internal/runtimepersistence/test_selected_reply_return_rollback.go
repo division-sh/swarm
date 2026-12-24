@@ -3,6 +3,7 @@ package runtimepersistence
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/store/internal/backend/pipelinepersistence"
@@ -10,6 +11,17 @@ import (
 
 type SelectedReplyReturnPublicationCounts = pipelinepersistence.SelectedReplyReturnPublicationCounts
 type SelectedReplyReturnPublicationRollbackProof = pipelinepersistence.SelectedReplyReturnPublicationRollbackProof
+
+func ObserveSelectedPublicationCutForTest(ctx context.Context, selected any, started chan<- struct{}, release <-chan struct{}, entries chan<- time.Time) error {
+	if err := validateChannelObservationOwner(selected); err != nil {
+		return err
+	}
+	owner, ok := selected.(*PostgresStore)
+	if !ok {
+		return fmt.Errorf("selected publication cut requires the original PostgreSQL owner")
+	}
+	return owner.pipelinePostgresOwner.ObserveSelectedPublicationCutForTest(ctx, started, release, entries)
+}
 
 func ReadSelectedReplyReturnPublicationCountsForTest(ctx context.Context, selected any, request bus.CommitSelectedForkEventRequest) (SelectedReplyReturnPublicationCounts, error) {
 	if err := validateChannelObservationOwner(selected); err != nil {

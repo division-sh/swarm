@@ -1010,18 +1010,16 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 			t.Logf("Telegram action=%s callback acknowledgments=%v new sends=%d new edits=%d", state, acks[before:], afterSends-sends, len(provider.Edits())-edits)
 			return state
 		})
-		if (orderedTakeover || crashTakeover) && decided.Verdict != expectVerdict {
+		if decided.Verdict != expectVerdict {
 			t.Fatalf("decision verdict %q, want %q", decided.Verdict, expectVerdict)
 		}
-		if orderedTakeover || crashTakeover {
-			for index, event := range []string{first, second} {
-				if event == "" {
-					continue
-				}
-				applied, got := index == 0 && !commandWins, observeIssue3214Action(t, reader, event)
-				if applied && got != "applied" || !applied && got != "stale" && got != "rejected" {
-					t.Fatalf("input %d settled as %s; expected applied=%t", index, got, applied)
-				}
+		for index, event := range []string{first, second} {
+			if event == "" {
+				continue
+			}
+			applied, got := index == 0 && !commandWins, observeIssue3214Action(t, reader, event)
+			if applied && got != "applied" || !applied && got != "stale" && got != "rejected" {
+				t.Fatalf("input %d settled as %s; expected applied=%t", index, got, applied)
 			}
 		}
 		return

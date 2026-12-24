@@ -319,6 +319,19 @@ func (eb *EventBus) finalizeOneEnginePublication(ctx context.Context, committed 
 	if err := committed.ValidateCommittedDurablePublication(); err != nil {
 		return err
 	}
+	if park := eb.sweepPark(ctx); committed.plan.command.Commit.Disposition == nil {
+		if park != nil && committed.committed.AppendOutcome == EventAppendExactDuplicate && park.contains(committed.CommittedDurablePublicationEventID()) {
+			eb.stageCommittedAgentOutboxOperation(committed, noCommittedAgentHandoff)
+			staged = true
+			return nil
+		}
+		if proof, ok := park.capture(committed.plan.prepared, committed.committed); ok {
+			eb.stageCommittedAgentOutboxOperation(committed, noCommittedAgentHandoff)
+			park.staged[proof.EventID] = proof
+			staged = true
+			return nil
+		}
+	}
 	consequences, err := eb.finalizeCommittedPublicationConsequences(ctx, committed.plan.prepared, committed.committed, true)
 	if consequences.prerequisiteErr != nil {
 		eb.stageCommittedOutboxOperationWithFinalization(committed.plan.intent, committed.plan.admittedSource.Event(), committed.committed.AppendOutcome, claim, committed.committed.DeliveryHandoffs, committed.plan.prepared.targetFailure, consequences.prerequisiteErr, committed.plan.command.Commit.Disposition)
@@ -392,7 +405,7 @@ func (eb *EventBus) finalizeCommittedPublicationConsequences(ctx context.Context
 func (eb *EventBus) finalizeBoundPublicationPrerequisites(ctx context.Context, result *committedPublicationConsequences, committed CommittedPublication, stageEngineInternalDelivery bool) error {
 	activationErr := eb.finalizeCommittedFlowInstanceActivations(ctx, committed.Activations)
 	event := result.prepared.Event
-	agentCtx := DeferPausedInboundAttachment(ctx, event.RunID(), activationErr)
+	agentCtx := DeferInboundAttachment(ctx, event.RunID(), activationErr)
 	transitions, readinessErr := eb.finalizePublicationAgentReadiness(agentCtx, event, result.prepared.plan.DeliveryRoutes())
 	var internalErr error
 	if stageEngineInternalDelivery {
@@ -406,7 +419,7 @@ func (eb *EventBus) finalizeBoundPublicationPrerequisites(ctx context.Context, r
 		result.prepared.agentHandoff = transferredAgentHandoff
 		return nil
 	}
-	return eb.queuePausedInboundAttachment(ctx, result, committed, prerequisiteErr)
+	return eb.queueDeferredInboundAttachment(ctx, result, committed, prerequisiteErr)
 }
 
 func (eb *EventBus) finalizeEngineInternalDelivery(eventID string, recipients []string) (err error) {
@@ -673,6 +686,13 @@ func (d engineDispatcher) dispatchPendingOutboxOperation(ctx context.Context, fa
 	}
 	if operation.outcome != EventAppendInserted {
 		return result, errors.New("pending outbox operation has invalid append outcome")
+	}
+	if park := d.bus.sweepPark(ctx); park != nil {
+		if proof, ok := park.staged[fallback.Event.ID()]; ok {
+			park.parked = append(park.parked, proof)
+			delete(park.staged, proof.EventID)
+			return result, nil
+		}
 	}
 	handoffs := append([]runtimedelivery.DurableHandoffProof(nil), operation.deliveryHandoffs...)
 	if err := d.bus.AcceptCommittedDeliveryHandoffs(handoffs); err != nil {

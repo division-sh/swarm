@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +133,10 @@ connect:
 		write("events.yaml", request+"work.sized: {size: integer}\n")
 		body := failure
 		switch cell {
+		case "fork-output":
+			body = "    emit: {event: work.sized, fields: {size: payload.count}}\n  work.sized:\n    emit: {event: work.finished, fields: {size: 10 / payload.size}}\n  work.finished: {guard: true}\n"
+			write("schema.yaml", "stages: []\ninputs: [work.requested]\noutputs: [work.sized, work.finished]\n")
+			write("events.yaml", request+"work.sized: {size: integer}\nwork.finished: {size: integer}\n")
 		case "write":
 			write("state.yaml", "seen: false\n")
 			body = "    data_accumulation:\n      writes: [{target_field: seen, value: payload.candidate}]\n"
@@ -167,12 +172,15 @@ connect:
 
 func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cell := range []string{"ordinary", "first", "last", "item", "emit", "write", "read", "webhook", "retry", "kill", "fork-owed"} {
+		for _, cell := range []string{"ordinary", "first", "last", "item", "emit", "write", "read", "webhook", "retry", "kill", "fork-owed", "fork-output"} {
 			t.Run(backend+"/"+cell, func(t *testing.T) {
 				isolateCLIAPIConfigEnv(t)
 				unsetStoreSelectorEnv(t)
 				root := nodeFailureSource(t, cell)
 				provider := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "starter-key", func(req llmapi.Request) (llmapi.Reply, error) {
+					if reply, boot := llmapi.StartupAnswer(req); boot {
+						return reply, nil
+					}
 					return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "resume-model", Text: "received", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}, nil
 				})
 				config := writeProviderResumeConfig(t, backend, "openai_compatible", t.TempDir(), provider.URL)
@@ -194,8 +202,8 @@ func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 					return p, p.endpoint(t) + "/v1/rpc"
 				}
 				p, endpoint := start(cell)
-				if cell == "fork-owed" {
-					requireOwedNodeStopsDispatch(t, p, endpoint, provider)
+				if cell == "fork-owed" || cell == "fork-output" {
+					requireOwedNodeFailure(t, p, endpoint, provider, cell == "fork-output")
 					return
 				}
 				var before string
@@ -263,8 +271,17 @@ func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 	}
 }
 
-func requireOwedNodeStopsDispatch(t *testing.T, p *channelOnboardingCrashServeProcess, endpoint string, provider *llmapi.Server) {
+func requireOwedNodeFailure(t *testing.T, p *channelOnboardingCrashServeProcess, endpoint string, provider *llmapi.Server, output bool) {
 	t.Helper()
+	publish := func(run, key string, count int) string {
+		result := requireServedEventPublishRPCResult(t, endpoint, map[string]any{
+			"run_id": run, "event_name": "work.requested", "payload": map[string]any{"count": count, "candidate": 7}, "idempotency_key": key,
+		})
+		if result.RunID != run || len(result.Deliveries) != 2 {
+			t.Fatalf("missing node or agent: %+v", result)
+		}
+		return result.EventID
+	}
 	seed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{
 		"bundle_hash": channelAnchorBundleHash(t, endpoint), "event_name": "work.requested",
 		"payload": map[string]any{"count": 1, "candidate": 7}, "idempotency_key": "seed",
@@ -281,38 +298,56 @@ func requireOwedNodeStopsDispatch(t *testing.T, p *channelOnboardingCrashServePr
 		time.Sleep(10 * time.Millisecond)
 	}
 	requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": seed.RunID, "idempotency_key": "pause"})
-	owed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{
-		"run_id": seed.RunID, "event_name": "work.requested", "payload": map[string]any{"count": 0, "candidate": 7}, "idempotency_key": "owed",
-	})
-	if len(owed.Deliveries) != 2 || len(provider.Requests()) != 1 {
-		t.Fatalf("expected two owed recipients and only the seed call: %+v", owed)
+	first := publish(seed.RunID, "first", 0)
+	if !output {
+		publish(seed.RunID, "second", 1)
 	}
-	result := requestServedJSONRPCWithTimeout(t, endpoint, "run.fork", map[string]any{
-		"source_run_id": seed.RunID, "fork_event_id": owed.EventID, "idempotency_key": "fork",
-	}, 30*time.Second)
-	var list struct {
-		Runs []operatorread.RunHeader `json:"runs"`
+	before := len(llmapi.ActorRequests(provider.Requests()))
+	if before != 1 {
+		t.Fatalf("expected one source call before fork, got %d", before)
 	}
-	requireServedJSONRPCResult(t, endpoint, "run.list", map[string]any{}, &list)
-	var event operatorread.OperatorEventFull
-	for _, run := range list.Runs {
-		if run.RunID != seed.RunID {
-			requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": activityidentity.ForkLineageEventID(run.RunID, owed.EventID)}, &event)
+	child := requireSelectedForkExecutionRPCResult(t, endpoint, map[string]any{"source_run_id": seed.RunID, "idempotency_key": "fork"})
+	var status struct {
+		Run operatorread.RunHeader `json:"run"`
+	}
+	for deadline := time.Now().Add(servedProofPollDeadline); ; {
+		requireServedJSONRPCResult(t, endpoint, "run.get", map[string]any{"run_id": child.ForkRunID}, &status)
+		if status.Run.Status == "failed" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fork did not retain the node failure: %+v, calls before=%d after=%d, server=%s", status, before, len(llmapi.ActorRequests(provider.Requests())), p.output.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var list operatorread.OperatorEventListResult
+	requireServedJSONRPCResult(t, endpoint, "event.list", map[string]any{"filter": map[string]any{"run_id": child.ForkRunID}, "limit": 100}, &list)
+	firstID := activityidentity.ForkLineageEventID(child.ForkRunID, first)
+	var failed, untouched, second bool
+	for _, row := range list.Events {
+		if row.EventName != "work.requested" && row.EventName != "work.sized" {
+			continue
+		}
+		var event operatorread.OperatorEventFull
+		requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": row.EventID}, &event)
+		for _, d := range event.Deliveries {
+			switch {
+			case d.SubscriberType == "node" && d.Status == "dead_letter" && d.ReasonCode != "run_failed":
+				failed = d.Failure != nil && reflect.DeepEqual(d.Failure, status.Run.Failure) && ((!output && row.EventID == firstID) || (output && row.EventName == "work.sized" && event.SourceEventID == firstID))
+			case !output && row.EventID == firstID && d.SubscriberType == "agent":
+				untouched = d.StartedAt == nil
+			case !output && row.EventName == "work.requested" && row.EventID != firstID && d.SubscriberType == "node":
+				second = d.StartedAt == nil && !strings.Contains(p.output.String(), "attempt: "+row.EventID+" ")
+			}
 		}
 	}
-	if err := p.stop(); err != nil {
+	err := p.stop()
+	t.Logf("serve exit after live fork failure: %d", p.cmd.ProcessState.ExitCode())
+	if err != nil {
 		t.Fatal(err)
 	}
-	var failed, untouched bool
-	for _, d := range event.Deliveries {
-		if d.SubscriberType == "node" {
-			failed = d.Status == "dead_letter" && d.Failure != nil && d.ReasonCode != "run_failed"
-		} else if d.SubscriberType == "agent" {
-			untouched = d.StartedAt == nil
-		}
-	}
-	if result.Error == nil || !failed || !untouched || len(provider.Requests()) != 1 {
-		t.Fatalf("expected the fork's node to fail without dispatch to its agent: %+v calls=%d deliveries=%+v", result.Error, len(provider.Requests()), event.Deliveries)
+	if !failed || (!output && (!untouched || !second || len(llmapi.ActorRequests(provider.Requests())) != before)) {
+		t.Fatalf("wrong owed disposition: failed=%t agent untouched=%t second unstarted=%t before=%d after=%d run=%+v", failed, untouched, second, before, len(llmapi.ActorRequests(provider.Requests())), status.Run)
 	}
 }
 

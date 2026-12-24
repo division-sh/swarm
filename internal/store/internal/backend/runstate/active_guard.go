@@ -41,21 +41,35 @@ func RequireSQLiteActiveNonlockingTx(ctx context.Context, tx *sql.Tx, runID stri
 // The caller takes the existing run fence before using this to admit a new claim.
 // Active remains broader: paused topology and already-owned settlement survive.
 func DispatchParked(ctx context.Context, q RowQueryer, postgres bool, runID string) (bool, error) {
+	return dispatchParked(ctx, q, postgres, runID, false)
+}
+
+// DeliveryDispatchParked additionally consumes the ordinary execution handoff.
+// A pending delivery may be durable while its live run is still selected-owned.
+func DeliveryDispatchParked(ctx context.Context, q RowQueryer, postgres bool, runID string) (bool, error) {
+	return dispatchParked(ctx, q, postgres, runID, true)
+}
+
+func dispatchParked(ctx context.Context, q RowQueryer, postgres bool, runID string, delivery bool) (bool, error) {
 	if strings.TrimSpace(runID) == "" {
 		return false, nil
 	}
 	if q == nil {
 		return false, errors.New("dispatch lifecycle query authority is required")
 	}
+	selected := `FALSE`
+	if delivery {
+		selected = `EXISTS (SELECT 1 FROM run_fork_selected_contract_bindings b WHERE b.fork_run_id = r.run_id)`
+	}
 	query := `SELECT r.status, COALESCE(c.control_status, ''), r.bundle_hash,
-		EXISTS (SELECT 1 FROM source_artifacts a WHERE a.bundle_hash = r.bundle_hash)
+		EXISTS (SELECT 1 FROM source_artifacts a WHERE a.bundle_hash = r.bundle_hash), ` + selected + `
 		FROM runs r LEFT JOIN run_control_state c ON c.run_id = r.run_id WHERE r.run_id = ?`
 	if postgres {
 		query = strings.Replace(query, "r.run_id = ?", "r.run_id = $1::uuid", 1)
 	}
 	var status, control, bundleHash string
-	var sourcePresent bool
-	if err := q.QueryRowContext(ctx, query, runID).Scan(&status, &control, &bundleHash, &sourcePresent); err != nil {
+	var sourcePresent, selectedRun bool
+	if err := q.QueryRowContext(ctx, query, runID).Scan(&status, &control, &bundleHash, &sourcePresent, &selectedRun); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, &runtimerunlifecycle.RunNotFoundError{RunID: runID}
 		}
@@ -83,6 +97,10 @@ func DispatchParked(ctx context.Context, q RowQueryer, postgres bool, runID stri
 			return false, &runtimerunlifecycle.DispatchRecordsError{
 				Name: runtimerunlifecycle.DispatchRunningControlConflict, Cause: fmt.Errorf("run %s has contradictory running/control state %q", runID, control),
 			}
+		}
+		if selectedRun {
+			handedOff, err := sourceadmission.ObserveLiveHandoff(ctx, q, runID, source.BundleHash())
+			return !handedOff, err
 		}
 		return false, nil
 	case string(runtimerunlifecycle.StatePaused):

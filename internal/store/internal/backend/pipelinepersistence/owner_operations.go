@@ -448,17 +448,65 @@ func SelectedDeploymentPipelineDrainCountsTx(ctx context.Context, tx *sql.Tx, ru
 	return missingScope, unfinishedPipeline, err
 }
 
+// RequireSelectedOwedFeedDrainTx checks only the admitted feed inventory. The
+// final caller checks the distinct pipeline receipts and receiver obligations.
+func RequireSelectedOwedFeedDrainTx(ctx context.Context, tx *sql.Tx, runID string, feedIDs []string) error {
+	for _, feedID := range feedIDs {
+		var status string
+		var cursor, cardinality, outcomes, invalid int
+		err := tx.QueryRowContext(ctx, `SELECT i.status,i.cursor,i.cardinality,COUNT(o.ordinal),
+			COALESCE(SUM(CASE WHEN o.ordinal IS NOT NULL AND
+				(o.ordinal<0 OR o.ordinal>=i.cardinality OR o.outcome_kind NOT IN ('committed','continued')
+				OR s.event_id IS NULL) THEN 1 ELSE 0 END),0)
+			FROM fan_out_intents i
+			LEFT JOIN fan_out_outcomes o ON o.run_id=i.run_id AND o.deployment_feed_id=i.deployment_feed_id
+			LEFT JOIN committed_replay_scopes s ON s.run_id=o.run_id AND s.event_id=o.event_id
+			WHERE i.run_id=$1 AND i.origin_kind='deployment' AND i.deployment_feed_id=$2
+			GROUP BY i.status,i.cursor,i.cardinality`, runID, feedID).Scan(&status, &cursor, &cardinality, &outcomes, &invalid)
+		if err != nil {
+			return fmt.Errorf("read selected deployment feed %s: %w", feedID, err)
+		}
+		if status != "closed" || cursor != cardinality || outcomes != cardinality || invalid != 0 {
+			return fmt.Errorf("selected deployment feed %s is not drained: status=%s cursor=%d cardinality=%d outcomes=%d invalid=%d", feedID, status, cursor, cardinality, outcomes, invalid)
+		}
+	}
+	return nil
+}
+
 // UnacknowledgedRunPipelineCountTx observes the exact terminal publication
 // receipt, not receiver terminality or successful execution. Deferred work
 // leaves the platform/pipeline receipt absent.
 func UnacknowledgedRunPipelineCountTx(ctx context.Context, tx *sql.Tx, runID string) (int, error) {
+	return unacknowledgedPipelineCountTx(ctx, tx, runID, "")
+}
+
+// UnacknowledgedSelectedOwedPipelineCountTx checks only the fork owner's exact
+// positive membership. No owed events is valid even in a nonempty child.
+func UnacknowledgedSelectedOwedPipelineCountTx(ctx context.Context, tx *sql.Tx, runID string, owed []string, sqlite bool) (int, error) {
+	if tx == nil || runID == "" {
+		return 0, fmt.Errorf("pipeline acknowledgement observation requires transaction and run")
+	}
+	if len(owed) == 0 {
+		return 0, nil
+	}
+	if !sqlite {
+		return unacknowledgedPipelineCountTx(ctx, tx, runID, " AND s.event_id=ANY($2::uuid[])", pq.Array(owed))
+	}
+	ids, err := json.Marshal(owed)
+	if err != nil {
+		return 0, err
+	}
+	return unacknowledgedPipelineCountTx(ctx, tx, runID, " AND s.event_id IN (SELECT value FROM json_each($2))", string(ids))
+}
+
+func unacknowledgedPipelineCountTx(ctx context.Context, tx *sql.Tx, runID, filter string, args ...any) (int, error) {
 	if tx == nil || runID == "" {
 		return 0, fmt.Errorf("pipeline acknowledgement observation requires transaction and run")
 	}
 	var unfinished int
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM committed_replay_scopes s
 		LEFT JOIN event_receipts r ON r.event_id=s.event_id AND r.subscriber_type='platform' AND r.subscriber_id='pipeline'
-		WHERE s.run_id=$1 AND r.event_id IS NULL`, runID).Scan(&unfinished)
+		WHERE s.run_id=$1 AND r.event_id IS NULL`+filter, append([]any{runID}, args...)...).Scan(&unfinished)
 	if err != nil {
 		return 0, fmt.Errorf("read run pipeline acknowledgements: %w", err)
 	}
@@ -875,8 +923,11 @@ func claimPipelineBatch(
 				return batch, err
 			}
 			candidate := candidates[i]
-			if err := state.request.Admit(candidate.executionMode); err != nil {
-				return batch, err
+			included := state.request.IncludesEvent(candidate.eventID)
+			if included {
+				if err := state.request.Admit(candidate.executionMode); err != nil {
+					return batch, err
+				}
 			}
 			// Continuation advances before a claim can be released or retained.
 			state.after = &candidate
@@ -887,6 +938,9 @@ func claimPipelineBatch(
 				state.examined[candidate.insertionSequence] = struct{}{}
 			}
 			batch.Examined++
+			if !included {
+				continue
+			}
 			parked, err := backend.parked(ctx, candidate.runID)
 			if err != nil {
 				return batch, err

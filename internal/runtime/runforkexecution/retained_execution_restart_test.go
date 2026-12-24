@@ -27,10 +27,11 @@ import (
 // Fail the first restore read after the exact ready attempt is verified for adoption.
 type selectedRecoveryRestoreFailure struct {
 	pipeline.WorkflowPersistenceOwner
-	armed atomic.Bool
-	fired atomic.Bool
-	seen  chan struct{}
-	cause error
+	enabled atomic.Bool
+	armed   atomic.Bool
+	fired   atomic.Bool
+	seen    chan struct{}
+	cause   error
 }
 
 func (p *selectedRecoveryRestoreFailure) AdvanceFlowAttachment(ctx context.Context, attempt pipeline.DynamicFlowRuntimeActivationAttempt, previous pipeline.FlowAttachmentPhase, at time.Time) (pipeline.FlowAttachmentAdvanceResult, error) {
@@ -45,7 +46,7 @@ func (p *selectedRecoveryRestoreFailure) AdvanceFlowAttachment(ctx context.Conte
 }
 
 func (p *selectedRecoveryRestoreFailure) LoadDynamicFlowRuntimeReadiness(ctx context.Context, runID string, route flowidentity.Route) (pipeline.DynamicFlowRuntimeReadiness, bool, error) {
-	if p.armed.Swap(false) && p.fired.CompareAndSwap(false, true) {
+	if p.enabled.Load() && p.armed.Swap(false) && p.fired.CompareAndSwap(false, true) {
 		close(p.seen)
 		return pipeline.DynamicFlowRuntimeReadiness{}, false, p.cause
 	}
@@ -79,12 +80,8 @@ func TestIssue642RetainedForkCrashRestartBothStores(t *testing.T) {
 					LoadForkOperation(context.Context, string, string, string) (runfork.ForkOperationRecord, bool, error)
 				})
 				original, found, err := operations.LoadForkOperation(context.Background(), "retained-crash", "fixed-cut", "retained-crash-transport")
-				beforeACK := cut == "retained_event_committed"
-				expectedState := runfork.ForkOperationActivated
-				if beforeACK {
-					expectedState = runfork.ForkOperationMaterialized
-				}
-				if err != nil || !found || original.Status != expectedState || original.ForkRunID != checkpoint.ForkRun || (original.Result == nil) != beforeACK || original.Failure != nil {
+				// The selected input now publishes only after the permanent live ACK.
+				if err != nil || !found || original.Status != runfork.ForkOperationActivated || original.ForkRunID != checkpoint.ForkRun || original.Result == nil || original.Failure != nil {
 					t.Fatalf("crash lost permanent activation: %+v found=%v error=%v", original, found, err)
 				}
 				before, err := storetest.ReadSelectedForkSourceDomain(context.Background(), selected, checkpoint.SourceRun)
@@ -124,9 +121,7 @@ func TestIssue642RetainedForkCrashRestartBothStores(t *testing.T) {
 				}
 				var ordinary *rootruntime.Runtime
 				var contexts *rootruntime.RuntimeContextManager
-				if restoreFailure == nil {
-					ordinary, contexts = ordinaryForkRuntimeFixture(t, ctx, selected, owner, loaded, executionposture.MockOnly)
-				}
+				ordinary, contexts = ordinaryForkRuntimeFixture(t, ctx, selected, owner, loaded, executionposture.MockOnly)
 				recovered, err := owner.RecoverSelectedForkContexts(ctx, effects.NewRecoveryRequest(time.Now().UTC(), executionposture.MockOnly), SelectedForkRecoveryEnvironment{
 					SourceLoader: loader, AgentRuntime: SelectedContractAgentRuntimeOptions{ExecutionPosture: executionposture.MockOnly, ProcessCapability: capability},
 					LiveContexts: contexts, LiveRuns: selected.(runlifecycle.LiveRunReader),
@@ -139,11 +134,7 @@ func TestIssue642RetainedForkCrashRestartBothStores(t *testing.T) {
 						return use, err
 					},
 				})
-				expectedRecovery := runfork.SelectedForkRecoveryControlOnly
-				if beforeACK {
-					expectedRecovery = runfork.SelectedForkRecoveryResume
-				}
-				if err != nil || len(recovered) != 1 || recovered[0].RunID != checkpoint.ForkRun || recovered[0].Disposition != expectedRecovery {
+				if err != nil || len(recovered) != 1 || recovered[0].RunID != checkpoint.ForkRun || recovered[0].Disposition != runfork.SelectedForkRecoveryResume {
 					diagnostic, diagnosticErr := storetest.ReadServedRunDebugSummary(context.WithoutCancel(ctx), selected, checkpoint.ForkRun)
 					t.Logf("PRE_ACK_RECOVERY_NATIVE_STATE %s err=%v", diagnostic, diagnosticErr)
 					logPostgresForkActivationFailure(t, backend, capability)
@@ -152,6 +143,37 @@ func TestIssue642RetainedForkCrashRestartBothStores(t *testing.T) {
 				wait, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				if restoreFailure != nil {
+					for {
+						execution, err := storetest.ReadSelectedExecutionStorage(wait, selected, checkpoint.ForkRun)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if execution.State == "closed" && execution.RunStatus == "live" {
+							break
+						}
+						select {
+						case <-wait.Done():
+							t.Fatalf("selected recovery did not finish before ordinary restoration: %+v err=%v", execution, wait.Err())
+						case <-time.After(10 * time.Millisecond):
+						}
+					}
+					for {
+						owner.ports.contexts.mu.Lock()
+						retained := len(owner.ports.contexts.entries)
+						owner.ports.contexts.mu.Unlock()
+						if retained == 0 {
+							break
+						}
+						select {
+						case <-wait.Done():
+							t.Fatalf("selected recovery did not join before ordinary shutdown: retained=%d: %v", retained, wait.Err())
+						case <-time.After(10 * time.Millisecond):
+						}
+					}
+					if err := ordinary.Shutdown(); err != nil {
+						t.Fatalf("release first ordinary generation before restoration: %v", err)
+					}
+					restoreFailure.enabled.Store(true)
 					var startErr error
 					var rebootGrant startupownership.GrantEvidence
 					ordinary, _, startErr = nodeReplyRuntime(t, ctx, selected, owner, loaded, executionposture.MockOnly, true, func(grant startupownership.GrantEvidence) { rebootGrant = grant })
@@ -189,7 +211,7 @@ func TestIssue642RetainedForkCrashRestartBothStores(t *testing.T) {
 					return
 				}
 				ack, found, err := operations.LoadForkOperation(wait, original.Request.Actor, original.Request.IdempotencyKey, original.Request.TransportHash)
-				if err != nil || !found || ack.Status != runfork.ForkOperationActivated || ack.Result == nil || ack.ForkRunID != original.ForkRunID || ack.BindingID != original.BindingID || !reflect.DeepEqual(ack.Request, original.Request) || (!beforeACK && !reflect.DeepEqual(ack, original)) {
+				if err != nil || !found || ack.Status != runfork.ForkOperationActivated || ack.Result == nil || ack.ForkRunID != original.ForkRunID || ack.BindingID != original.BindingID || !reflect.DeepEqual(ack, original) {
 					t.Fatalf("recovery did not preserve its exact operation and permanent ACK: %+v err=%v", ack, err)
 				}
 				inputID := activityidentity.ForkLineageEventID(checkpoint.ForkRun, ack.Result.ForkEventID)

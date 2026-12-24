@@ -1421,6 +1421,22 @@ type RunForkSelectedContractAgentTopology struct {
 	Admission agenttopology.Admission
 }
 
+// SelectedLiveOwedCut names the inputs and custody admitted for one live child.
+type SelectedLiveOwedCut struct {
+	SourceEventIDs []string
+	FeedIDs        []string
+	PredecessorID  string
+	Source         semanticview.Source
+	Parked         []ParkedSelectedPublication
+}
+
+// ParkedSelectedPublication is process-local evidence of a fresh append that
+// the final selected sweep did not dispatch. Recovery must not recreate it.
+type ParkedSelectedPublication struct {
+	EventID, ParentID string
+	DeliveryIDs       []string
+}
+
 type RunForkSelectedContractExecutionActivateRequest struct {
 	InheritedSchedules      InheritedScheduleSelection `json:"-"`
 	OrdinaryGenerationGrant any                        `json:"-"`

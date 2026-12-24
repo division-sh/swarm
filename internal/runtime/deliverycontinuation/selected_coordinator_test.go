@@ -11,8 +11,73 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
+	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/google/uuid"
 )
+
+func TestSelectedQuietSealJoinsExactProviderRecovery(t *testing.T) {
+	normal, _, cleanup := coordinatorTestAuthorityAndOwner(t)
+	defer cleanup()
+	selected, err := runtimedelivery.NewSelectedExecutionAuthority(normal.SourceArtifact(), uuid.NewString(), uuid.NewString(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := runtimedelivery.NewSelectedExecutionAuthority(normal.SourceArtifact(), uuid.NewString(), selected.ForkRunID(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reason = "effect_recovery_outcome_unconfirmed"
+	item := runtimedelivery.ContinuationItem{
+		DeliveryID: "provider-recovery", Disposition: runtimedelivery.ClaimDeferred, Wake: runtimedelivery.AdmitContinuationWake(time.Second),
+		Snapshot: runtimedelivery.Snapshot{
+			DeliveryID: "provider-recovery", Authority: selected, Status: runtimedelivery.StatusFailed, SubscriberClass: runtimedelivery.SubscriberAgent,
+			RetryCount: 1, MaxRetries: 1, RetryScheduled: true, ReasonCode: reason,
+			Failure: &runtimefailures.Envelope{Class: runtimefailures.ClassOutcomeUncertain,
+				Component: "external-effects", Operation: "startup_reconcile", Detail: runtimefailures.Detail{Code: reason}},
+		},
+	}
+	newSelected := func() *Coordinator {
+		return &Coordinator{authority: selected, entries: make(map[string]entry), selectedReconcile: func(context.Context) error { return nil }}
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*Coordinator, *runtimedelivery.ContinuationItem)
+	}{
+		{"foreign", func(_ *Coordinator, i *runtimedelivery.ContinuationItem) { i.Snapshot.Authority = foreign }},
+		{"ineligible", func(_ *Coordinator, i *runtimedelivery.ContinuationItem) { i.Wake = runtimedelivery.ContinuationWake{} }},
+		{"other failure", func(_ *Coordinator, i *runtimedelivery.ContinuationItem) { i.Snapshot.ReasonCode = "handler_failure" }},
+		{"ordinary", func(c *Coordinator, i *runtimedelivery.ContinuationItem) {
+			c.authority, c.selectedReconcile, i.Snapshot.Authority = normal, nil, normal
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			coordinator, candidate := newSelected(), item
+			test.change(coordinator, &candidate)
+			coordinator.retainSelectedProviderRecovery(candidate)
+			if !coordinator.SealQuietSelectedScans(coordinator.SelectedScanStamp()) {
+				t.Fatal("unrelated continuation blocked the quiet seal")
+			}
+		})
+	}
+	coordinator := newSelected()
+	stamp := coordinator.SelectedScanStamp()
+	coordinator.retainSelectedProviderRecovery(item)
+	if coordinator.SealQuietSelectedScans(stamp) {
+		t.Fatal("quiet seal consumed an already scheduled provider repeat")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := coordinator.WaitForSelectedProviderRecovery(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("provider retry wait lost its caller's bound: %v", err)
+	}
+	if err := coordinator.Release(item.DeliveryID); err != nil {
+		t.Fatal(err)
+	}
+	coordinator.retainSelectedProviderRecovery(item)
+	if !coordinator.SealQuietSelectedScans(stamp) {
+		t.Fatal("settlement or a stale scan lost the available quiet seal")
+	}
+}
 
 func TestSelectedContinuationUsesExactSelectedScanAndElection(t *testing.T) {
 	normal, owner, cleanup := coordinatorTestAuthorityAndOwner(t)

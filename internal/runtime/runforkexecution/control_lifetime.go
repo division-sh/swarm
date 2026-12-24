@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 
+	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	"github.com/division-sh/swarm/internal/runtime/authoractivity"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
@@ -126,6 +127,11 @@ func (o SelectedContractExecutionOwner) acquireSelectedStop(ctx context.Context,
 	if availability.DataIntegrityError() {
 		return nil, true, fmt.Errorf("selected stop bundle integrity: %s", availability.DetailString())
 	}
+	if availability.Status == runfork.RunForkLiveStatus {
+		return nil, true, &runfork.SelectedForkControlUnsupported{
+			RunID: runID, BindingID: binding.BindingID, Operation: runfork.ControlRunStop, LiveOwed: true,
+		}
+	}
 	fact, err := correlation.NewSourceArtifactFact(availability.BundleHash)
 	if err != nil {
 		return nil, true, err
@@ -149,8 +155,22 @@ func (o SelectedContractExecutionOwner) acquireSelectedStop(ctx context.Context,
 	return use, true, nil
 }
 
-func (o SelectedContractExecutionOwner) StopSelectedFork(ctx context.Context, req runcontrol.TransitionRequest) (result runcontrol.TransitionResult, selected bool, finalErr error) {
-	use, selected, err := o.acquireSelectedStop(ctx, req.RunID)
+func (o SelectedContractExecutionOwner) admitSelectedStop(ctx context.Context, runID string, selection *runtimepkg.RuntimeContextManager) (*SelectedForkContextUse, bool, error) {
+	if selection != nil {
+		// Activation and final handoff use this same selection exclusion.
+		// Release it after choosing the disposition, before joining the executor.
+		release := selection.BeginLiveRunSelection()
+		defer release()
+	}
+	return o.acquireSelectedStop(ctx, runID)
+}
+
+func (o SelectedContractExecutionOwner) StopSelectedFork(ctx context.Context, req runcontrol.TransitionRequest, selections ...*runtimepkg.RuntimeContextManager) (result runcontrol.TransitionResult, selected bool, finalErr error) {
+	var selection *runtimepkg.RuntimeContextManager
+	if len(selections) != 0 {
+		selection = selections[0]
+	}
+	use, selected, err := o.admitSelectedStop(ctx, req.RunID, selection)
 	if err != nil || !selected {
 		return result, selected, err
 	}

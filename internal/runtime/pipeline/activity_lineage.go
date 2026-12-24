@@ -156,12 +156,44 @@ func FreshActivityRequestLineage(request, parent events.Event, source semanticvi
 	return ActivityRequestLineage{request: request, intent: intent}, nil
 }
 
+// SelectedLineage proves a released proposal without substituting the decision's
+// receiver for the original activity site. It grants no execution authority.
+func (a *ActivityRecoveryApproval) SelectedLineage(request events.Event, originID string, source semanticview.Source, decision string) (ActivityRequestLineage, error) {
+	if err := validateActivityRecoveryRequestEvent(request, a.request); err != nil {
+		return ActivityRequestLineage{}, err
+	}
+	intent, err := activityIntentFromRequestEvent(request)
+	if err != nil || request.Type() != activityRequestEventType || originID != intent.SourceEventID || request.RunID() != intent.SourceRunID {
+		return ActivityRequestLineage{}, fmt.Errorf("approved activity lacks exact originating event: %v", err)
+	}
+	node, owner := intent.Owner.Node()
+	tool, declared := source.ActivityToolEntry(node, intent.Tool)
+	if _, hasHTTP := tool.HTTPExecution(); !owner || !declared || !hasHTTP || tool.Handler() != runtimecontracts.ToolHandlerHTTP {
+		return ActivityRequestLineage{}, fmt.Errorf("approved selected activity effect is not admitted")
+	}
+	for _, site := range runtimecontracts.ActivitySitesForNode(node, source.ExecutableNodeEventHandlers(node)) {
+		if site.HandlerEventKey != intent.HandlerEventKey || site.Spec.Tool != intent.Tool || site.Spec.Approval == nil || site.Spec.Approval.Decision != decision {
+			continue
+		}
+		if result, err := runtimecontracts.ActivityResultEventsForSite(site); err == nil && result.ActivityID == intent.ActivityID &&
+			result.SuccessEvent == intent.SuccessEvent && result.FailureEvent == intent.FailureEvent &&
+			result.RevisionRequested == intent.RevisionEvent && result.Rejected == intent.RejectedEvent {
+			return ActivityRequestLineage{request: request, intent: intent}, nil
+		}
+	}
+	return ActivityRequestLineage{}, fmt.Errorf("approved activity does not match selected activity contract")
+}
+
 func (l ActivityRequestLineage) RequestID() string { return l.request.ID() }
 
 func (l ActivityRequestLineage) OwnsResultType(eventType events.EventType) bool {
 	success, successErr := admitActivityPublication(l.intent, l.intent.SuccessEvent)
 	failure, failureErr := admitActivityPublication(l.intent, l.intent.FailureEvent)
 	return successErr == nil && failureErr == nil && (eventType == success.eventType || eventType == failure.eventType)
+}
+
+func (l ActivityRequestLineage) OwnsResultIdentity(event events.Event) bool {
+	return l.OwnsResultType(event.Type()) && event.ID() == activityResultEventID(l.intent, string(event.Type()))
 }
 
 func (l ActivityRequestLineage) ValidateResult(result events.Event) error {

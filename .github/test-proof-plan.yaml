@@ -305,6 +305,18 @@ units:
   runfork-execution-rest:
     packages: [github.com/division-sh/swarm/internal/runtime/runforkexecution]
     run: '^(Test($|[^I].*|I($|[^s].*|s($|[^s].*|s($|[^u].*|u($|[^e].*|e($|[^6].*|6($|[^4].*|4($|[^2].*))))))))|Example.*|Fuzz.*)$'
+    required_children:
+      TestReforkWaitsForExactSourceTakeoverBothStores: [sqlite, postgres]
+      TestBegunDecisionAtSelectedQuietCutBothStores: [sqlite/before_look, sqlite/after_look_before_seal, sqlite/slow_call, postgres/before_look, postgres/after_look_before_seal, postgres/slow_call]
+      TestPendingDecisionEitherSideOfSelectedHandoffBothStores: [sqlite/before_last_read, sqlite/after_seal, sqlite/after_transfer, postgres/before_last_read, postgres/after_seal, postgres/after_transfer]
+      TestSelectedBranchPointActivationAtomicityBothStores: [sqlite/live_handoff, sqlite/live_handoff_unacknowledged_publication, postgres/live_handoff, postgres/live_handoff_unacknowledged_publication, postgres/ending_contention/ending, postgres/ending_contention/activation]
+      TestSelectedLastSweepCallOutlastsQuietWindowBothStores: [sqlite, postgres]
+      TestSelectedPausedForkServedContinueBothStores: [sqlite, postgres]
+      TestSelectedQuietExpiryBoundaryBothStores: [sqlite/lease_ends, sqlite/independent_error, sqlite/empty_again, postgres/lease_ends, postgres/independent_error, postgres/empty_again]
+      TestSelectedSweepFollowOnCrashRestartBothStores: [sqlite, postgres]
+      TestSelectedSweepFollowOnSurvivesHandoffBothStores: [sqlite, postgres]
+      TestSelectedSweepParkedScopeBothStores: [sqlite, postgres]
+      TestSelectedTakeoverWaitsAcrossQuietDeadlinesBothStores: [sqlite, postgres]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: broad
@@ -425,6 +437,7 @@ units:
     required_children:
       TestGoldenAgentWorkloadRestartAndForcedKillOnBothBackends: [sqlite, postgres]
       TestPayloadlessEventPublicPersistenceJourneyBothStores: [sqlite, postgres]
+      TestProviderGracefulStopAndStandbyHandoffBothStores: [sqlite/expired_false/selected_false, sqlite/expired_true/selected_false, sqlite/expired_false/selected_true, sqlite/selected_takeover_controls, postgres/expired_false/selected_false, postgres/expired_true/selected_false, postgres/expired_false/selected_true, postgres/selected_takeover_controls]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
@@ -795,6 +808,8 @@ units:
         - sqlite/paused_open_call_kill
         - sqlite/nonstanding_live
         - sqlite/nonstanding_paused
+        - sqlite/selected_pending_normal
+        - sqlite/selected_pending_kill
         - postgres/live
         - postgres/live_waiting_kill
         - postgres/paused_empty
@@ -803,6 +818,8 @@ units:
         - postgres/paused_open_call_kill
         - postgres/nonstanding_live
         - postgres/nonstanding_paused
+        - postgres/selected_pending_normal
+        - postgres/selected_pending_kill
       TestPayloadlessEventPublicPersistenceJourneyBothStores: [sqlite, postgres]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
@@ -1001,6 +1018,8 @@ units:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
     run: '^Test(Channel(SelectedFork.*|Source.*)|Issue3214.*)$'
+    required_children:
+      TestIssue3214ChatDecisionSurvivesTakeoverBothStores: [telegram/sqlite, telegram/postgres, whatsapp/sqlite, whatsapp/postgres, ordered_restart/sqlite, ordered_restart/postgres, command_wins/sqlite, command_wins/postgres, abrupt_restart/sqlite, abrupt_restart/postgres, expiry/sqlite, expiry/postgres]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
@@ -1103,6 +1122,7 @@ units:
     run: '^TestServed([M-OQ-Z].*|P($|[^u].*))$'
     required_children:
       TestServedScenarioSetupPriceConfigRestartBothStores: [default_sqlite, explicit_postgres]
+      TestServedNodeFailureKeepsSiblingDeliveriesBothStores: [sqlite/fork-owed, sqlite/fork-output, postgres/fork-owed, postgres/fork-output]
       TestServedRetainedJoinOutcomeWaitHeldOccurrenceBothStores: [default_sqlite/separate_false/attempt_1, default_sqlite/separate_false/attempt_2, default_sqlite/separate_true/attempt_1, default_sqlite/separate_true/attempt_2, explicit_postgres/separate_false/attempt_1, explicit_postgres/separate_false/attempt_2, explicit_postgres/separate_true/attempt_1, explicit_postgres/separate_true/attempt_2]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
@@ -1142,6 +1162,8 @@ units:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
     run: '^TestSelected(Fork($|[^KRTW].*)|Reset.*|Recovery.*|Owner.*)$'
+    required_children:
+      TestSelectedForkPreactivationFailureEndsOperationBothStores: [default_sqlite/successor_false, default_sqlite/successor_true, default_sqlite/claim_refused, explicit_postgres/successor_false, explicit_postgres/successor_true, explicit_postgres/claim_refused]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
@@ -1150,6 +1172,7 @@ units:
       - github.com/division-sh/swarm/internal/serveapp
     run: '^Test([ABD-H].*|ContextCompactionPreservesMemoryAcrossRestartBothStores|2376.*)$'
     required_children:
+      TestA9PausedForkRetainsAcknowledgedConstructionBothStores: [sqlite/pending_live, sqlite/pending_mixed_error, postgres/pending_live, postgres/pending_mixed_error]
       TestContextCompactionPreservesMemoryAcrossRestartBothStores: [summary/default_sqlite, summary/explicit_postgres, summary_overflow/default_sqlite, summary_overflow/explicit_postgres, summary_overflow_deepseek/default_sqlite, summary_overflow_deepseek/explicit_postgres, anthropic_native/default_sqlite, anthropic_native/explicit_postgres, openai_native/default_sqlite, openai_native/explicit_postgres]
       TestAudit2277ForkDurableResultBypassesGenericCompletionBothStores: [default_sqlite, explicit_postgres]
       TestExactOriginPublicationWaitHeldDiagnosticBothStores: [default_sqlite, explicit_postgres]

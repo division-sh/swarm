@@ -353,6 +353,15 @@ func TestSelectedOwnerAPICapabilityMatrixIsExplicitAcrossBackends(t *testing.T) 
 	if err != nil {
 		t.Fatalf("build PostgreSQL API capabilities: %v", err)
 	}
+	if sqliteCaps.SelectedForkRecovery.AgentRuntime.FailureDiagnostic != nil || postgresCaps.SelectedForkRecovery.AgentRuntime.FailureDiagnostic != nil {
+		t.Fatal("non-verbose serve enabled selected fork failure detail")
+	}
+	for _, selected := range []*storeselected.Owner{sqlite, postgres} {
+		verbose, err := constructSelectedAPICapabilities(selected, selectedAPICapabilityRequest{VerboseErrors: true})
+		if err != nil || verbose.SelectedForkRecovery.AgentRuntime.FailureDiagnostic == nil {
+			t.Fatalf("verbose serve did not wire selected fork failure detail: %v", err)
+		}
+	}
 	for name, available := range map[string]bool{
 		"sqlite source artifact writer":      sqlite.SourceArtifactWriter() != nil,
 		"sqlite source artifact store":       sqlite.SourceArtifactStore() != nil,

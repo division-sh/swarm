@@ -28,9 +28,72 @@ type selectedContractOperation struct {
 	stop          func()
 	selected      *worklifetime.SelectedForkOccurrence
 	use           *worklifetime.Lease
+	parked        *selectedRunPark
+	wakeDelivery  func()
 }
 
 type selectedOperationContextKey struct{}
+
+type selectedRunPark struct {
+	release func()
+	drained <-chan struct{}
+	resume  chan struct{}
+}
+
+func (o *selectedContractOperation) sealRunForPause(ctx context.Context) (*selectedRunPark, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.retired || o.selected == nil {
+		return nil, worklifetime.ErrRetired
+	}
+	if o.parked != nil {
+		return nil, errors.New("selected run already holds its pause")
+	}
+	release, drained, err := o.selected.ParkRun(ctx)
+	if err != nil {
+		return nil, err
+	}
+	o.parked = &selectedRunPark{release: release, drained: drained, resume: make(chan struct{})}
+	return o.parked, nil
+}
+
+func (o *selectedContractOperation) releaseRunPause(park *selectedRunPark) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if park == nil || park != o.parked || o.retired {
+		return false
+	}
+	o.releaseRunPauseLocked()
+	if o.wakeDelivery != nil {
+		o.wakeDelivery()
+	}
+	return true
+}
+
+func (o *selectedContractOperation) runPause() *selectedRunPark {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.parked
+}
+
+func (o *selectedContractOperation) waitForRunContinue(ctx context.Context) error {
+	for park := o.runPause(); park != nil; park = o.runPause() {
+		select {
+		case <-park.resume:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return ctx.Err()
+}
+
+func (o *selectedContractOperation) releaseRunPauseLocked() {
+	if o.parked != nil {
+		o.parked.release()
+		close(o.parked.resume)
+		o.parked = nil
+	}
+}
 
 func beginSelectedContractOperation(ctx context.Context) (*selectedContractOperation, error) {
 	if err := ctx.Err(); err != nil {
@@ -174,6 +237,7 @@ func (o *selectedContractOperation) retire(stop bool) {
 	o.cancel(worklifetime.ErrRetired)
 	o.cancelOwned(worklifetime.ErrRetired)
 	o.selected.Retire()
+	o.releaseRunPauseLocked()
 }
 
 func selectedStopOwnsDisposition(ctx context.Context) bool {

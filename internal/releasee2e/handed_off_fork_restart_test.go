@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -19,17 +20,20 @@ import (
 type handedOffRestartEvent struct {
 	RunID      string `json:"run_id"`
 	Deliveries []struct {
-		DeliveryID string     `json:"delivery_id"`
-		Status     string     `json:"status"`
-		StartedAt  *time.Time `json:"started_at"`
-		RetryCount int        `json:"retry_count"`
-		Terminal   bool       `json:"terminal"`
+		DeliveryID string         `json:"delivery_id"`
+		Status     string         `json:"status"`
+		ReasonCode string         `json:"reason_code"`
+		Failure    map[string]any `json:"failure"`
+		StartedAt  *time.Time     `json:"started_at"`
+		RetryCount int            `json:"retry_count"`
+		Terminal   bool           `json:"terminal"`
 	} `json:"deliveries"`
 }
 
 type handedOffRestartCut struct {
 	name, source               string
 	paused, queued, kill, peer bool
+	pending                    bool
 }
 
 func TestHandedOffForkStandingRestartBothStores(t *testing.T) {
@@ -45,6 +49,8 @@ func TestHandedOffForkStandingRestartBothStores(t *testing.T) {
 			{name: "paused_open_call_kill", paused: true, queued: true, kill: true},
 			{name: "nonstanding_live", source: "none"},
 			{name: "nonstanding_paused", source: "none", paused: true},
+			{name: "selected_pending_normal", pending: true},
+			{name: "selected_pending_kill", pending: true, kill: true},
 		} {
 			t.Run(backend+"/"+cut.name, func(t *testing.T) {
 				proveHandedOffForkRestart(t, binary, filepath.Join(root, backend, cut.name), backend, cut)
@@ -59,7 +65,11 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 	entered, release := make(chan struct{}), make(chan struct{})
 	finish := sync.OnceFunc(func() { close(release) })
 	defer finish()
-	modelURL, modelRequests := startHandedOffRestartModel(t, func() {
+	holdCall := int32(1)
+	if cut.pending {
+		holdCall = 2
+	}
+	modelURL, modelRequests := startHandedOffRestartModel(t, holdCall, func() {
 		close(entered)
 		<-release
 	})
@@ -80,6 +90,15 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 	p := start()
 	bundle := goldenServedBundleHash(t, p.rpc, "live")
 	source := waitForFullLifecycleStandingRun(t, p.rpc, bundle, "")
+	inspect := openStandingRestartInspection(t, backend, store)
+	readState := func(id string) standingRestartForkState {
+		return readStandingRestartFork(t, ctx, inspect, id)
+	}
+	if cut.pending {
+		checkRetry := func(id string) { requireStandingRestartRetryBudget(t, inspect, id) }
+		provePendingStandingForkRestart(t, ctx, p, start, bundle, source.RunID, secret, cut.kill, entered, finish, modelRequests, readState, checkRetry)
+		return
+	}
 	fork := func(key string) string {
 		var result struct {
 			RunID string `json:"fork_run_id"`
@@ -89,6 +108,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 			t.Fatalf("fork %s: %+v err=%v\n%s", key, result, err, p.output.String())
 		}
 		waitForFullLifecycleRunStatus(t, p.rpc, result.RunID, "live")
+		waitForStandingRestartHandoff(t, ctx, readState, result.RunID, 1)
 		return result.RunID
 	}
 	child := fork("first-fork")
@@ -191,6 +211,93 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 	}
 }
 
+func provePendingStandingForkRestart(t *testing.T, ctx context.Context, first *releaseServeProcess, start func() *releaseServeProcess, bundle, source, secret string, kill bool, entered <-chan struct{}, release func(), modelRequests func(string) int, readState func(string) standingRestartForkState, checkRetry func(string)) {
+	t.Helper()
+	const marker = "selected-held-call"
+	sourceEvent := publishRestartFixtureEvent(t, ctx, first, bundle, source, "task.requested", marker)
+	requireRestartAgentAnswer(t, ctx, first, modelRequests, source, sourceEvent, "", marker, 1)
+	var fork struct {
+		RunID string `json:"fork_run_id"`
+	}
+	if err := first.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": source, "fork_event_id": sourceEvent, "idempotency_key": "pending-standing-fork"}, &fork); err != nil || fork.RunID == "" {
+		t.Fatalf("fork did not acknowledge before selected work: %+v err=%v", fork, err)
+	}
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("selected provider call did not start")
+	}
+	var owedEvents struct {
+		Events []fullLifecycleEvent `json:"events"`
+	}
+	filter := map[string]any{"run_id": fork.RunID, "event_name": "task.requested"}
+	if err := first.rpc.call(ctx, "event.list", map[string]any{"filter": filter, "limit": 100}, &owedEvents); err != nil || len(owedEvents.Events) != 1 ||
+		owedEvents.Events[0].RunID != fork.RunID || owedEvents.Events[0].EventName != "task.requested" || owedEvents.Events[0].Payload["note"] != marker {
+		t.Fatalf("expected the exact owed child event: %+v err=%v", owedEvents, err)
+	}
+	var owed handedOffRestartEvent
+	held := owedEvents.Events[0].EventID
+	if err := first.rpc.call(ctx, "event.get", map[string]any{"event_id": held}, &owed); err != nil || owed.RunID != fork.RunID || len(owed.Deliveries) != 1 ||
+		owed.Deliveries[0].Status != "in_progress" || owed.Deliveries[0].DeliveryID == "" || owed.Deliveries[0].RetryCount != 0 {
+		t.Fatalf("selected provider did not hold the exact first delivery: %+v err=%v", owed, err)
+	}
+	checkRetry(owed.Deliveries[0].DeliveryID)
+	waiting := sendHandedOffRestartMessage(t, ctx, first, secret, fork.RunID, "pending-before-restart")
+	delivery := requireRestartMessageParked(t, ctx, first, fork.RunID, waiting)
+	before := readState(fork.RunID)
+	if before.runState != "live" || before.state != "running" || !before.acknowledged || before.occurrences != 1 || before.failure != "" {
+		t.Fatalf("did not reach the ACK before handoff: %+v", before)
+	}
+	wantAttempts := 1
+	if kill {
+		if err := first.killAndWait(10 * time.Second); err != nil || first.waitError() == nil {
+			t.Fatalf("kill exact serve: stop=%v process=%v", err, first.waitError())
+		}
+		release()
+		wantAttempts++
+	} else {
+		if err := first.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err := pollReleaseCondition(ctx, 10*time.Millisecond, func() (bool, error) {
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, first.apiBase+"/readyz", nil)
+			if err != nil {
+				return false, err
+			}
+			response, err := first.rpc.client.Do(request)
+			if err != nil {
+				return false, err
+			}
+			return response.StatusCode == http.StatusServiceUnavailable, response.Body.Close()
+		}); err != nil {
+			t.Fatalf("normal stop did not close readiness while the selected call was held: %v", err)
+		}
+		release()
+		select {
+		case <-first.exited:
+			if err := first.waitError(); err != nil {
+				t.Fatalf("normal stop of exact serve: %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("normal stop did not join")
+		}
+	}
+	if stopped := readState(fork.RunID); stopped != before {
+		t.Fatalf("stop did not retain the exact pre-handoff predecessor: before=%+v stopped=%+v", before, stopped)
+	}
+	requireRecovered := func(p *releaseServeProcess) {
+		waitForFullLifecycleRunStatus(t, p.rpc, fork.RunID, "live")
+		requireRestartAgentAnswer(t, ctx, p, func(marker string) int { return modelRequests(marker) - 1 }, fork.RunID, held, owed.Deliveries[0].DeliveryID, marker, wantAttempts)
+		requireHandedOffRestartAnswer(t, ctx, p, fork.RunID, waiting, delivery)
+		waitForStandingRestartHandoff(t, ctx, readState, fork.RunID, 2)
+		if err := p.stopAndWait(goldenShutdownGrace); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireRecovered(start())
+	requireRecovered(start())
+}
+
 func handedOffRestartSpec(t *testing.T, binary, root, backend string, store goldenStoreSelection, modelURL, secret string, cut handedOffRestartCut) releaseProcessSpec {
 	t.Helper()
 	source := filepath.Join(root, "ingress")
@@ -212,7 +319,7 @@ event_name: {literal: raw}
 		writeReleaseFile(t, filepath.Join(source, "schema.yaml"), "stages: []\ninputs: [poll.tick]\noutputs: [poll.tick]\n")
 		writeReleaseFile(t, filepath.Join(source, "events.yaml"), "poll.tick:\n")
 	}
-	if cut.kill {
+	if cut.kill || cut.pending {
 		writeReleaseFile(t, filepath.Join(source, "agents.yaml"), "worker:\n  role: worker\n  intent: prompts/worker.md\n  model: regular\n  subscriptions: [task.requested]\n")
 		writeReleaseFile(t, filepath.Join(source, "prompts/worker.md"), "Finish the test task.\n")
 	}
@@ -320,7 +427,7 @@ func requireRestartAgentAnswer(t *testing.T, ctx context.Context, p *releaseServ
 		}
 		delivery := event.Deliveries[0]
 		if delivery.RetryCount > wantCalls-1 || (delivery.Terminal && (delivery.Status != "delivered" || delivery.RetryCount != wantCalls-1)) {
-			return false, fmt.Errorf("waiting agent delivery did not settle once: %+v", delivery)
+			return false, fmt.Errorf("waiting agent delivery did not settle once: %+v, matching model calls=%d\n%s", delivery, modelRequests(marker), p.output.String())
 		}
 		if delivery.Status != "delivered" {
 			return false, nil

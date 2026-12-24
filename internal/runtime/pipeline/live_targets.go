@@ -50,6 +50,19 @@ func (pc *PipelineCoordinator) LoadLiveRun(ctx context.Context, scope runlifecyc
 	return owner.LoadLiveRun(ctx, scope)
 }
 
+func (pc *PipelineCoordinator) LoadOrdinaryStartupLiveRun(ctx context.Context, scope runlifecycle.LiveRunScope) (runlifecycle.LiveRun, bool, error) {
+	if pc == nil || pc.workflowStore == nil {
+		return runlifecycle.LiveRun{}, false, fmt.Errorf("ordinary live startup read requires workflow persistence")
+	}
+	owner, ok := pc.workflowStore.runLifecycle.(interface {
+		LoadOrdinaryStartupLiveRun(context.Context, runlifecycle.LiveRunScope) (runlifecycle.LiveRun, bool, error)
+	})
+	if !ok {
+		return runlifecycle.LiveRun{}, false, fmt.Errorf("ordinary live startup read requires its native run owner")
+	}
+	return owner.LoadOrdinaryStartupLiveRun(ctx, scope)
+}
+
 func (s *workflowInstanceStore) LoadRunLiveScope(ctx context.Context, runID string) (runlifecycle.LiveRunScope, error) {
 	owner, ok := s.runLifecycle.(runlifecycle.FlowScopeReader)
 	if !ok {
@@ -94,7 +107,7 @@ func (pc *PipelineCoordinator) prepareLiveTargets(ctx context.Context, req LiveT
 			return nil, nil, err
 		}
 		result := LiveTargetMutationResult{Reconciliation: reconciled}
-		if !reconciled.State.Active() || !reconciled.Source.Matches(source) {
+		if !ordinaryStandingTarget(reconciled, source) {
 			results = append(results, result)
 			continue
 		}
@@ -154,4 +167,8 @@ func (pc *PipelineCoordinator) prepareLiveTargets(ctx context.Context, req LiveT
 		}
 		return nil
 	}, nil
+}
+
+func ordinaryStandingTarget(run runlifecycle.FlowRunReconciliation, source correlation.SourceArtifactFact) bool {
+	return !run.PendingForkHandoff && run.State.Active() && run.Source.Matches(source)
 }

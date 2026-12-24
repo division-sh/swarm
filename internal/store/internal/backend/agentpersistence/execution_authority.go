@@ -405,21 +405,21 @@ func inspectRunExecutionOwnershipModeTx(ctx context.Context, tx *sql.Tx, evidenc
 		return 0, err
 	}
 	if evidence.SelectedFork == nil {
-		if bindingID.Valid && hash == evidence.BundleHash {
-			applicable, paused, err := sourceadmission.ObserveHandoffForInboundAttachment(ctx, tx, runID, hash, checkPaused)
-			if err != nil || !applicable {
-				return manager.RunExecutionForeign, err
-			}
-			if lock {
-				if err := generationauthority.RequireAdmittedOrdinaryGrantTx(ctx, tx, evidence, hash, sqlite); err != nil {
-					return 0, err
-				}
-			} else if evidence.State != startupownership.GrantAdmitted {
-				return manager.RunExecutionForeign, nil
-			}
-			return ordinaryHandoffOwnership(paused), nil
+		if !bindingID.Valid || hash != evidence.BundleHash {
+			return classifyOrdinaryRunSource(hash, bindingID, evidence.BundleHash), nil
 		}
-		return classifyOrdinaryRunSource(hash, bindingID, evidence.BundleHash), nil
+		applicable, paused, pending, err := sourceadmission.ObserveHandoffForInboundAttachment(ctx, tx, runID, hash, checkPaused)
+		if err != nil || (!applicable && !pending) {
+			return manager.RunExecutionForeign, err
+		}
+		if lock {
+			if err := generationauthority.RequireAdmittedOrdinaryGrantTx(ctx, tx, evidence, hash, sqlite); err != nil {
+				return 0, err
+			}
+		} else if evidence.State != startupownership.GrantAdmitted {
+			return manager.RunExecutionForeign, nil
+		}
+		return ordinaryHandoffOwnership(paused, pending), nil
 	}
 	if lock {
 		if err := ProveSelectedForkGenerationGrantTx(ctx, tx, evidence, sqlite); err != nil {
@@ -440,7 +440,10 @@ func inspectRunExecutionOwnershipModeTx(ctx context.Context, tx *sql.Tx, evidenc
 	return manager.RunExecutionOwned, nil
 }
 
-func ordinaryHandoffOwnership(paused bool) manager.RunExecutionOwnership {
+func ordinaryHandoffOwnership(paused, pending bool) manager.RunExecutionOwnership {
+	if pending {
+		return manager.RunExecutionPendingTakeover
+	}
 	if paused {
 		return manager.RunExecutionPaused
 	}
@@ -691,7 +694,12 @@ func loadSelectedForkGrantExecutionModeTx(ctx context.Context, tx *sql.Tx, bindi
 		AND (binding.mode = 'selected_contracts' OR (binding.mode = 'bundle_hash' AND binding.bundle_hash = run.bundle_hash))`
 	args := []any{binding.ExecutionID}
 	if !lock && !materialized {
-		query += ` AND run.status = 'running'`
+		query += ` AND (run.status = 'running' OR (run.status = 'live' AND EXISTS (
+			SELECT 1 FROM run_fork_operations AS operation
+			WHERE operation.selected_binding_id = binding.binding_id
+			AND operation.fork_run_id = execution.fork_run_id
+			AND operation.state = 'activated'
+			AND operation.result_json IS NOT NULL)))`
 	} else if !lock {
 		query += ` AND run.status = 'paused'`
 	}

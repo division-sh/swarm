@@ -4,7 +4,6 @@ package serveapp
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,8 +16,8 @@ import (
 	"github.com/division-sh/swarm/internal/operatorread"
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
+	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	"github.com/division-sh/swarm/internal/servedparity"
-	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/division-sh/swarm/internal/store/storetest"
 )
 
@@ -48,6 +47,7 @@ func TestIssue3214ChatDecisionSurvivesTakeoverBothStores(t *testing.T) {
 type issue3214Takeover struct {
 	entered       <-chan struct{}
 	release       func()
+	waitTransfer  func(string)
 	beforeRelease func()
 	restart       func(issue3214Card) string
 	crash         *channelOnboardingCrashServeProcess
@@ -58,20 +58,22 @@ func installIssue3214Takeover(t *testing.T) *issue3214Takeover {
 	entered, release := make(chan struct{}), make(chan struct{})
 	enter := sync.OnceFunc(func() { close(entered) })
 	unblock := sync.OnceFunc(func() { close(release) })
+	takeover := &issue3214Takeover{entered: entered, release: unblock}
 	prior := buildSelectedAPICapabilities
 	buildSelectedAPICapabilities = func(owner *selectedStoreOwner, req selectedAPICapabilityRequest) (selectedAPICapabilities, error) {
 		caps, err := prior(owner, req)
-		if executor, ok := caps.RunFork.(apiv1.SelectedContractRunForkExecutor); err == nil && ok && executor.AcquireLiveRuntime != nil {
-			acquire := executor.AcquireLiveRuntime
-			executor.AcquireLiveRuntime = func(ctx context.Context, root sourceartifact.RootAdmissionReference) (*runtimepkg.RuntimeContextUse, error) {
+		if executor, ok := caps.RunFork.(apiv1.SelectedContractRunForkExecutor); err == nil && ok {
+			takeover.waitTransfer = func(run string) { a9WaitForForkHandoff(t, owner.RuntimeDeps().EventStore, run) }
+			executor.AgentRuntime.AgentManagerOptions.TestLifecycleProbe = issue2564H2CompletionObserver(func(ctx context.Context, signal lifecycleprobe.Signal) {
+				if signal.Kind != lifecycleprobe.SelectedForkTransferReady {
+					return
+				}
 				enter()
 				select {
 				case <-release:
-					return acquire(ctx, root)
 				case <-ctx.Done():
-					return nil, ctx.Err()
 				}
-			}
+			})
 			caps.RunFork = executor
 		}
 		return caps, err
@@ -80,7 +82,7 @@ func installIssue3214Takeover(t *testing.T) *issue3214Takeover {
 		unblock()
 		buildSelectedAPICapabilities = prior
 	})
-	return &issue3214Takeover{entered: entered, release: unblock}
+	return takeover
 }
 
 type issue3214Card struct {
@@ -153,33 +155,18 @@ func awaitIssue3214NativeReceipt(t *testing.T, reader storetest.ChannelObservati
 
 func observeIssue3214Takeover(t *testing.T, takeover *issue3214Takeover, endpoint, original string, reader storetest.ChannelObservation, input func(issue3214Card) string) issue3214Card {
 	t.Helper()
-	// An explicitly parked source leaves the target-acquisition seam available
-	// even when the ordinary target uses the same admitted bundle.
+	// The fork answers at activation; hold only the later ordinary transfer.
 	requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": original, "idempotency_key": "issue3214-pause"})
 	requireServedRunStatus(t, endpoint, original, "paused")
-	forked := make(chan servedJSONRPCEnvelope, 1)
-	joined := make(chan struct{})
-	go func() {
-		defer close(joined)
-		defer close(forked)
-		if takeover.crash != nil {
-			if out, stderr, code := runServedCLICommand(t, endpoint, []string{"run", "fork", original, "--idempotency-key", "issue3214-fork"}); code == 0 || out != "" {
-				t.Errorf("fork answered before the crash: exit=%d out=%q err=%q", code, out, stderr)
-			}
-			return
-		}
-		forked <- requestServedJSONRPCWithTimeout(t, endpoint, "run.fork", map[string]any{
-			"source_run_id": original, "idempotency_key": "issue3214-fork",
-		}, 60*time.Second)
-	}()
-	defer func() {
-		takeover.release()
-		<-joined
-	}()
+	defer takeover.release()
+	result := requireSelectedForkExecutionRPCResult(t, endpoint, map[string]any{
+		"source_run_id": original, "idempotency_key": "issue3214-fork",
+	})
+	if result.ForkRunStatus != "live" || result.SourceRunStatus != "paused" {
+		t.Fatalf("fork did not acknowledge a live takeover: %+v", result)
+	}
 	select {
 	case <-takeover.entered:
-	case response := <-forked:
-		t.Fatalf("fork finished before the ordinary handoff barrier: %+v %s", response.Error, response.Result)
 	case <-time.After(25 * time.Second):
 		t.Fatal("fork did not reach ordinary handoff barrier")
 	}
@@ -193,7 +180,7 @@ func observeIssue3214Takeover(t *testing.T, takeover *issue3214Takeover, endpoin
 		cards.Items = nil
 		requireServedJSONRPCResult(t, endpoint, "mailbox.list", map[string]any{"status": "pending", "limit": 200}, &cards)
 		for _, item := range cards.Items {
-			if item.Card.RunID != "" && item.Card.RunID != original && item.Card.Status == "pending" {
+			if item.Card.RunID == result.ForkRunID && item.Card.Status == "pending" {
 				if selected.CardID != "" {
 					t.Fatalf("takeover fixture has ambiguous child cards: %+v", cards)
 				}
@@ -211,6 +198,9 @@ func observeIssue3214Takeover(t *testing.T, takeover *issue3214Takeover, endpoin
 		Card issue3214Card `json:"decision_card"`
 	}
 	during := input(selected)
+	if during != "pending" {
+		t.Fatalf("the original chat input was not held across transfer: %s", during)
+	}
 	requireServedJSONRPCResult(t, endpoint, "mailbox.get", map[string]any{"mailbox_id": selected.CardID}, &held)
 	if held.Card != selected {
 		t.Fatalf("card changed while ordinary handoff was held: before=%+v after=%+v", selected, held.Card)
@@ -219,15 +209,12 @@ func observeIssue3214Takeover(t *testing.T, takeover *issue3214Takeover, endpoin
 		takeover.beforeRelease()
 	}
 	takeover.release()
-	<-joined
-	if takeover.crash == nil {
-		response := <-forked
-		var result apiv1.RunForkExecutionResult
-		if response.Error != nil || json.Unmarshal(response.Result, &result) != nil || result.ForkRunID != selected.RunID {
-			t.Fatalf("ordinary handoff did not complete for the same child: %+v %s", response.Error, response.Result)
+	if takeover.crash != nil {
+		if err := takeover.crash.waitError(); err == nil || !strings.Contains(err.Error(), "signal: killed") {
+			t.Fatalf("serve did not end abruptly during takeover: %v", err)
 		}
-	} else if err := takeover.crash.waitError(); err == nil || !strings.Contains(err.Error(), "signal: killed") {
-		t.Fatalf("serve did not end abruptly during takeover: %v", err)
+	} else {
+		takeover.waitTransfer(selected.RunID)
 	}
 	if takeover.restart != nil {
 		endpoint = takeover.restart(selected)
@@ -238,7 +225,7 @@ func observeIssue3214Takeover(t *testing.T, takeover *issue3214Takeover, endpoin
 		if held.Card.Status == "decided" {
 			requireServedJSONRPCResult(t, endpoint, "event.list", map[string]any{"filter": map[string]any{"run_id": selected.RunID, "event_name": issue3214Handled}, "limit": 2}, &outcomes)
 		}
-		if during == "unsupported" || len(outcomes.Events) > 0 || time.Now().After(deadline) {
+		if len(outcomes.Events) > 0 || time.Now().After(deadline) {
 			break
 		}
 	}

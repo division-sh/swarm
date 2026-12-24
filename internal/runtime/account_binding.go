@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -88,6 +89,53 @@ func (rt *Runtime) AccountHolders(ctx context.Context, runID string, ref channel
 // runtime use. A stale loaded bundle is not an account holder.
 func (m *RuntimeContextManager) AccountHolders(ctx context.Context, ref channelonboarding.AccountReference) ([]channelonboarding.AccountHolder, error) {
 	return m.accountHolders(ctx, ref, false)
+}
+
+// FailedAccountLanding is status evidence, never a holder or an ingress grant.
+func (m *RuntimeContextManager) FailedAccountLanding(ctx context.Context, ref channelonboarding.AccountReference) (string, error) {
+	if m.landingRuns == nil {
+		return "", nil
+	}
+	var match string
+	for _, loaded := range m.LoadedContexts() {
+		for _, activation := range loaded.StandingActivations {
+			scope := runlifecycle.LiveRunScope{FlowPath: activation.FlowPath}
+			landing, exists, err := m.landingRuns.LoadLandingRun(ctx, scope)
+			if err != nil {
+				return "", err
+			}
+			if !exists || landing.State != runlifecycle.StateFailed || !landing.Source.Matches(loaded.SourceArtifactFact) {
+				continue
+			}
+			confirmed, err := m.confirmFailedLandingAccount(ctx, ref, landing)
+			if err != nil {
+				return "", err
+			}
+			if confirmed {
+				if match != "" && match != landing.RunID {
+					return "", nil
+				}
+				match = landing.RunID
+			}
+		}
+	}
+	return match, nil
+}
+
+func (m *RuntimeContextManager) confirmFailedLandingAccount(ctx context.Context, ref channelonboarding.AccountReference, landing runlifecycle.LandingRun) (bool, error) {
+	use, _, err := m.AcquireBundleHash(ctx, landing.Source.BundleHash())
+	if err != nil || use == nil {
+		return false, err
+	}
+	holders, err := use.Runtime().AccountHolders(use.WorkContext(), landing.RunID, ref)
+	if err = errors.Join(err, use.Done()); err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(holders, func(holder channelonboarding.AccountHolder) bool { return holder.Flow == landing.Scope.FlowPath }) {
+		return false, nil
+	}
+	current, exists, err := m.landingRuns.LoadLandingRun(ctx, landing.Scope)
+	return exists && current == landing, err
 }
 
 // RegistrationAccountHolders only reads the candidates for registration currentness.

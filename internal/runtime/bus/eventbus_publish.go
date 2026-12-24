@@ -188,6 +188,7 @@ func (eb *EventBus) logDispatchQueued(ctx context.Context, reason string, evt ev
 }
 
 func (eb *EventBus) Publish(ctx context.Context, evt events.Event) error {
+	park := eb.sweepPark(ctx)
 	ctx, lease, err := eb.beginRuntimeWork(ctx)
 	if err != nil {
 		return err
@@ -195,6 +196,7 @@ func (eb *EventBus) Publish(ctx context.Context, evt events.Event) error {
 	if lease != nil {
 		defer func() { _ = lease.Done() }()
 	}
+	ctx = withSelectedSweepPark(ctx, park)
 	ctx = WithCurrentRuntimeEpoch(ctx)
 	if err := ensurePublishEpoch(ctx); err != nil {
 		return err
@@ -507,6 +509,18 @@ func (eb *EventBus) commitPublish(ctx context.Context, plan eventBusCommitPublis
 	}
 	if err := committed.Validate(); err != nil {
 		return PreparedPublish{}, false, errors.Join(commitErr, err, prepared.publicationClaim.Release(publicationHandoffContext(preparedCtx, commitErr)))
+	}
+	if park := eb.sweepPark(ctx); commitErr == nil && command.Commit.Disposition == nil {
+		if park != nil && committed.AppendOutcome == EventAppendExactDuplicate && park.contains(prepared.Event.ID()) {
+			return PreparedPublish{}, false, prepared.publicationClaim.Release(context.WithoutCancel(preparedCtx))
+		}
+		if proof, ok := park.capture(prepared, committed); ok {
+			if err := prepared.publicationClaim.Release(context.WithoutCancel(preparedCtx)); err != nil {
+				return PreparedPublish{}, false, err
+			}
+			park.parked = append(park.parked, proof)
+			return PreparedPublish{}, false, nil
+		}
 	}
 	prepared, ready, err := eb.applyCommittedPublication(publicationHandoffContext(preparedCtx, commitErr), prepared, committed)
 	return prepared, ready, errors.Join(commitErr, err)
@@ -3087,7 +3101,7 @@ func (eb *EventBus) publishPersistedRecipientsWithScope(ctx context.Context, evt
 		return runtimepipelineobligation.Continue(), err
 	}
 	defer func() { err = errors.Join(err, closeReceiver()) }()
-	ctx = receiverCtx.Context
+	ctx = withSelectedSweepPark(receiverCtx.Context, eb.sweepPark(ctx))
 	if dispatchRecipients {
 		var closeDispatch func() error
 		ctx, _, closeDispatch, err = eb.beginDeliveryDispatch(ctx, evt, deliveryRoutes)

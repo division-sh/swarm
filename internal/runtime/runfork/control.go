@@ -10,11 +10,12 @@ import (
 )
 
 // SelectedControl names controls requiring an exact execution owner.
-// Stop has a separate terminal-disposition operation and is not in this set.
+// Stop uses this type only for its refusal, not for terminal admission.
 type SelectedControl string
 
 const (
 	ControlRunPause           SelectedControl = "run.pause"
+	ControlRunStop            SelectedControl = "run.stop"
 	ControlRunContinue        SelectedControl = "run.continue"
 	ControlAgentRestart       SelectedControl = "agent.restart"
 	ControlAgentDirective     SelectedControl = "agent.send_directive"
@@ -29,7 +30,7 @@ const (
 
 func (c SelectedControl) Validate() error {
 	switch c {
-	case ControlRunPause, ControlRunContinue, ControlAgentRestart, ControlAgentDirective,
+	case ControlRunPause, ControlRunStop, ControlRunContinue, ControlAgentRestart, ControlAgentDirective,
 		ControlAgentReplay, ControlEventReplay, ControlEventPublish, ControlMailboxDecide,
 		ControlMailboxDefer, ControlMailboxBeginInput, ControlMailboxCancelInput:
 		return nil
@@ -41,6 +42,15 @@ func (c SelectedControl) Validate() error {
 func (c SelectedControl) IsDecisionCardControl() bool {
 	switch c {
 	case ControlMailboxDecide, ControlMailboxDefer, ControlMailboxBeginInput, ControlMailboxCancelInput:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c SelectedControl) IsOrdinaryAgentOrReplayControl() bool {
+	switch c {
+	case ControlAgentDirective, ControlAgentRestart, ControlAgentReplay, ControlEventReplay:
 		return true
 	default:
 		return false
@@ -70,6 +80,7 @@ type SelectedForkControlUnsupported struct {
 	Operation SelectedControl
 	RunID     string
 	BindingID string
+	LiveOwed  bool
 }
 
 func (e *SelectedForkControlUnsupported) Error() string {

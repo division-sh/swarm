@@ -38,8 +38,12 @@ func (rt *Runtime) completeLiveFlowStartup(ctx context.Context, admitted *Startu
 		ctx = worklifetime.WithRuntimeOccurrence(ctx, rt.workOccurrence)
 	}
 	source := rt.Options.WorkflowModule.SemanticSource()
+	load := rt.Pipeline.LoadLiveRun
+	if admitted != nil {
+		load = rt.Pipeline.LoadOrdinaryStartupLiveRun
+	}
 	for _, flow := range source.FlowScopes() {
-		run, found, err := rt.Pipeline.LoadLiveRun(ctx, runlifecycle.LiveRunScope{FlowPath: flowidentity.ScopeKey(source, flow.ID)})
+		run, found, err := load(ctx, runlifecycle.LiveRunScope{FlowPath: flowidentity.ScopeKey(source, flow.ID)})
 		if err != nil {
 			return err
 		}

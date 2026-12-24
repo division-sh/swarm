@@ -15,6 +15,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 // Physical cardinality witnesses deliberately include every delivery status.
@@ -986,6 +987,31 @@ func (a *Adapter) ActiveCouplingSnapshotsForRun(ctx context.Context, q queryer, 
 
 func (a *Adapter) AgentSnapshotsForRun(ctx context.Context, q queryer, runID string) ([]Snapshot, error) {
 	return a.runSnapshotsByProjection(ctx, q, runID, runSnapshotProjectionAgent)
+}
+
+// SelectedOwedSnapshotsTx hydrates only receiver rows in the fork owner's cut.
+// Without a feed, the transfer check owns unstarted node continuations.
+// Terminal node failures must still be visible to the owed-work check.
+func (a *Adapter) SelectedOwedSnapshotsTx(ctx context.Context, tx *sql.Tx, runID string, eventIDs []string, includesFeed bool) ([]Snapshot, error) {
+	if len(eventIDs) == 0 {
+		return nil, nil
+	}
+	query := `SELECT delivery_id::text FROM event_deliveries
+		WHERE run_id=$1 AND event_id=ANY($2::uuid[])`
+	var ids any = pq.Array(eventIDs)
+	if a.dialect == DialectSQLite {
+		raw, err := json.Marshal(eventIDs)
+		if err != nil {
+			return nil, err
+		}
+		query = `SELECT delivery_id FROM event_deliveries
+			WHERE run_id=$1 AND event_id IN (SELECT value FROM json_each($2))`
+		ids = string(raw)
+	}
+	if !includesFeed {
+		query += ` AND (subscriber_type='agent' OR (subscriber_type='node' AND status='dead_letter'))`
+	}
+	return a.snapshotsByIDQuery(ctx, tx, query+` ORDER BY created_at, delivery_id`, runID, ids)
 }
 
 func (a *Adapter) RunHasDeliveryObligations(ctx context.Context, q queryer, runID string) (bool, error) {

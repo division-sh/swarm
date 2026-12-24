@@ -13,6 +13,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/runcontrol"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/google/uuid"
@@ -73,6 +74,7 @@ func (s *processLifecycleSupervisor) continueRunRuntime(ctx context.Context, req
 	s.mu.RLock()
 	manager, liveRuns := s.runtimeContexts, s.selectedRecoveryEnvironment.LiveRuns
 	owner, current, stopping := s.selectedProcess, s.currentRT, s.stopping
+	selected := s.selected
 	var processCtx context.Context
 	if len(s.resetRequests) > 0 {
 		processCtx = s.resetRequests[0].Ctx
@@ -104,6 +106,13 @@ func (s *processLifecycleSupervisor) continueRunRuntime(ctx context.Context, req
 	if !availability.Available() {
 		return runcontrol.TransitionResult{}, fmt.Errorf("continue requires its retained source artifact: %s", availability.DetailString())
 	}
+	var selectedContinuation runfork.SelectedForkRecoveryEntry
+	if selected != nil {
+		selectedContinuation, err = selected.PausedSelectedContinuation(ctx, req.RunID)
+		if err != nil {
+			return runcontrol.TransitionResult{}, err
+		}
+	}
 	currentSources, exists, err := s.processCapability.CurrentSourceSet(ctx)
 	if err != nil || !exists {
 		return runcontrol.TransitionResult{}, errors.Join(err, errors.New("continue requires its committed source set"))
@@ -129,7 +138,7 @@ func (s *processLifecycleSupervisor) continueRunRuntime(ctx context.Context, req
 	}
 	s.continuedRuns[req.RunID] = continuedRunLoad{id: id, phase: "starting"}
 	s.mu.Unlock()
-	go s.finishContinuedRun(lease, req.RunID, availability.RootReference, currentSources.Revision, id)
+	go s.finishContinuedRun(lease, req.RunID, availability.RootReference, currentSources.Revision, id, selectedContinuation)
 	return result, nil
 }
 
@@ -161,7 +170,7 @@ func (s *processLifecycleSupervisor) recheckPausedRunHandlersLocked(ctx context.
 	return use.Runtime().RunControl.RecheckPausedFanOut(workCtx, runID)
 }
 
-func (s *processLifecycleSupervisor) finishContinuedRun(lease *worklifetime.Lease, runID string, reference sourceartifact.RootAdmissionReference, revision, id string) {
+func (s *processLifecycleSupervisor) finishContinuedRun(lease *worklifetime.Lease, runID string, reference sourceartifact.RootAdmissionReference, revision, id string, continuation runfork.SelectedForkRecoveryEntry) {
 	var use *runtime.RuntimeContextUse
 	var err error
 	stage := "validate_target"
@@ -186,6 +195,17 @@ func (s *processLifecycleSupervisor) finishContinuedRun(lease *worklifetime.Leas
 	}()
 	s.operationMu.Lock()
 	err = s.validateContinuedRunTarget(lease.Context(), runID, reference, revision)
+	if err == nil && continuation.Binding.ForkRunID != "" {
+		selected, environment := s.selected, s.selectedRecoveryEnvironment
+		s.operationMu.Unlock()
+		stage = "recover_selected_work"
+		if selected == nil {
+			err = errors.New("continued fork lost its selected recovery owner")
+			return
+		}
+		err = selected.ResumeContinuedSelectedFork(lease.Context(), continuation, environment)
+		return
+	}
 	if err == nil {
 		stage = "load_target"
 		use, err = s.acquireLiveTargetRuntimeLocked(lease.Context(), reference)

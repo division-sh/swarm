@@ -138,11 +138,18 @@ func (a *Adapter) continuationWithMaterialization(ctx context.Context, q queryer
 	return disposition, wake, nil
 }
 
-// Selected deliveries have already passed the exact selected-execution fence;
-// their materialized paused lifecycle is not an ordinary operator pause.
+// A staged selected child can execute before its first activation, but an
+// activated child must not start another delivery once it has been paused.
 func (a *Adapter) normalDispatchParked(ctx context.Context, q queryer, record deliveryRecord) (bool, error) {
-	if record.Authority.Kind() != deliverylifecycle.ExecutionAuthorityNormalRuntime {
+	switch record.Authority.Kind() {
+	case deliverylifecycle.ExecutionAuthorityNormalRuntime:
+		return runstate.DeliveryDispatchParked(ctx, q, a.dialect == DialectPostgres, record.RunID)
+	case deliverylifecycle.ExecutionAuthoritySelectedContractFork:
+		var parked bool
+		err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM runs r JOIN run_fork_operations o ON o.fork_run_id=r.run_id
+			WHERE r.run_id=$1 AND r.status='paused' AND o.state='activated')`, record.RunID).Scan(&parked)
+		return parked, err
+	default:
 		return false, nil
 	}
-	return runstate.DispatchParked(ctx, q, a.dialect == DialectPostgres, record.RunID)
 }

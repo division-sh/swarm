@@ -3,6 +3,7 @@ package apiv1
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -15,6 +16,40 @@ type selectedControlRefusalFixture struct {
 	bindingID string
 	operation runfork.SelectedControl
 	calls     int
+}
+
+func TestSelectedForkLiveOwedRefusalPreservesApplicationCodeAndDetails(t *testing.T) {
+	runID, bindingID := uuid.NewString(), uuid.NewString()
+	h := &Handler{registry: testRegistry(t)}
+	for _, control := range []runfork.SelectedControl{runfork.ControlAgentDirective, runfork.ControlAgentRestart,
+		runfork.ControlAgentReplay, runfork.ControlEventReplay, runfork.ControlMailboxDefer, runfork.ControlRunPause, runfork.ControlRunStop, runfork.ControlRunContinue} {
+		for _, liveOwed := range []bool{false, true} {
+			refusal := &runfork.SelectedForkControlUnsupported{
+				RunID: runID, BindingID: bindingID, Operation: control, LiveOwed: liveOwed,
+			}
+			response := h.responseFromResult(Request{Method: string(control)}, nil, selectedForkControlAPIError(refusal)).Error
+			code, _ := h.registry.ApplicationErrorCode("SELECTED_FORK_CONTROL_UNSUPPORTED")
+			data := response.Data.(applicationErrorData)
+			wantMessage := "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED"
+			wantRetryable := liveOwed && (control.IsOrdinaryAgentOrReplayControl() || control == runfork.ControlRunPause)
+			wantCode := "SELECTED_FORK_CONTROL_UNSUPPORTED"
+			switch {
+			case liveOwed && control == runfork.ControlRunPause:
+				wantMessage = "This fork is still working through what it took over and can't be paused yet. Nothing was changed. Try again later. Stopping `swarm serve` halts it too, together with everything else that runs there. After the next start the fork goes on. It fails if the stop cut off a call that may not be repeated."
+			case liveOwed && control == runfork.ControlRunStop:
+				wantCode = RunNotPausedCode
+				code, _ = h.registry.ApplicationErrorCode(wantCode)
+				wantMessage = "This fork is still working through what it took over and can't be stopped yet. Nothing was changed. Try again later. Stopping `swarm serve` halts it too, together with everything else that runs there. After the next start the fork goes on. It fails if the stop cut off a call that may not be repeated."
+			case liveOwed && control.IsOrdinaryAgentOrReplayControl():
+				wantMessage = "This fork is still finishing the work it took over from its source run. Nothing was changed. Try again later."
+			}
+			details := map[string]any{"run_id": runID, "binding_id": bindingID, "operation": control, "required_capability": "selected_fork_deferred_execution"}
+			if response.Code != code || response.Message != wantMessage || data.Retryable != wantRetryable ||
+				data.Code != wantCode || !reflect.DeepEqual(data.Details, details) {
+				t.Fatalf("control %s/live_owed=%t: wrong refusal %+v", control, liveOwed, response)
+			}
+		}
+	}
 }
 
 func (s *selectedControlRefusalFixture) RequireNormalControl(_ context.Context, runID string, operation runfork.SelectedControl) error {

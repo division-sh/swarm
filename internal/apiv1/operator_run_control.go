@@ -28,7 +28,7 @@ type RunControlController interface {
 }
 
 type SelectedForkStopOwner interface {
-	StopSelectedFork(context.Context, runtimeruncontrol.TransitionRequest) (runtimeruncontrol.TransitionResult, bool, error)
+	StopSelectedFork(context.Context, runtimeruncontrol.TransitionRequest, ...*swruntime.RuntimeContextManager) (runtimeruncontrol.TransitionResult, bool, error)
 }
 
 type runControlRecoveryResult struct {
@@ -67,7 +67,11 @@ func executeRunControl(ctx context.Context, req Request, opts RunControlHandlerO
 	if err != nil {
 		return nil, err
 	}
-	if action == "pause" || action == "continue" {
+	selectedContinue, scopedContinue := opts.SelectedForkControls.(interface {
+		PausedSelectedContinuation(context.Context, string) (runfork.SelectedForkRecoveryEntry, error)
+	})
+	scopedContinue = scopedContinue && action == "continue" && opts.ContinueRunRuntime != nil
+	if action == "pause" || action == "continue" && !scopedContinue {
 		if err := requireNormalRunControl(ctx, opts.SelectedForkControls, runID, runfork.SelectedControl("run."+action)); err != nil {
 			return nil, err
 		}
@@ -85,6 +89,11 @@ func executeRunControl(ctx context.Context, req Request, opts RunControlHandlerO
 		TTL:            runControlIdempotencyTTL,
 		Now:            now,
 	}, func(ctx context.Context) (apiidempotency.Completion, error) {
+		if scopedContinue {
+			if _, err := selectedContinue.PausedSelectedContinuation(ctx, runID); err != nil {
+				return apiidempotency.Completion{}, selectedForkControlAPIError(err)
+			}
+		}
 		return completeRunControlTransition(ctx, opts, runID, now, action)
 	})
 	if err != nil {
@@ -108,15 +117,16 @@ func completeRunControlTransition(ctx context.Context, opts RunControlHandlerOpt
 	var err error
 	if action == "continue" && opts.ContinueRunRuntime != nil {
 		result, err = opts.ContinueRunRuntime(ctx, controlReq)
+		err = selectedForkControlAPIError(err)
 	} else {
 		var selectedStop bool
 		if action == "stop" && opts.SelectedForkStop != nil {
-			result, selectedStop, err = opts.SelectedForkStop.StopSelectedFork(ctx, controlReq)
+			result, selectedStop, err = opts.SelectedForkStop.StopSelectedFork(ctx, controlReq, opts.RuntimeContexts)
 			if errors.Is(err, runforkexecution.ErrHeldForkRecovery) {
 				return apiidempotency.Completion{}, &runForkReportedRefusal{error: err, remediation: fmt.Sprintf("Run %s was not stopped: Swarm was started while it was paused. If it is still paused, run swarm control continue --all. Then restart Swarm. To keep this run from going on after the restart, first run swarm control pause %s.", runID, runID)}
 			}
 			if err != nil {
-				return apiidempotency.Completion{}, runControlError(runID, err)
+				return apiidempotency.Completion{}, runControlError(runID, selectedForkControlAPIError(err))
 			}
 		}
 		controller := opts.Controller

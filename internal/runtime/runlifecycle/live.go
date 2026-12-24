@@ -63,6 +63,8 @@ type FlowRunReconciliation struct {
 	// RetainedForkHandoff identifies the landing for standing startup only.
 	// It does not admit execution, even when the landing is live.
 	RetainedForkHandoff bool
+	// PendingForkHandoff leaves ordinary attachment to the exact selected recovery.
+	PendingForkHandoff bool
 }
 
 type FlowRunOwner interface {

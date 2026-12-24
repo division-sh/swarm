@@ -31,6 +31,7 @@ import (
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
 	"github.com/division-sh/swarm/internal/runtime/genericschedule"
+	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	runtimellm "github.com/division-sh/swarm/internal/runtime/llm"
 	llmselection "github.com/division-sh/swarm/internal/runtime/llm/selection"
 	runtimemanager "github.com/division-sh/swarm/internal/runtime/manager"
@@ -85,19 +86,22 @@ type selectedContractForkLocalRuntimeContainer struct {
 	admission         managedexecution.Admission
 	runtimeInstanceID string
 	diagnostics       *selectedForkCommitDiagnostics
+	failureDiagnostic *SelectedForkFailureDiagnostic
 	attachment        *selectedContractRuntimeAttachment
 }
 
 type selectedContractRuntimeAttachment struct {
-	runtime           *selectedContractAgentRuntime
-	pipeline          *runtimepipeline.PipelineCoordinator
-	scheduler         *runtimepipeline.Scheduler
-	ctx               context.Context
-	cancel            context.CancelCauseFunc
-	sourceEvents      []runfork.RunForkSelectedContractSourceEvent
-	guard             *selectedContractRecipientPlanPublishGuard
-	deliveryAuthority runtimedelivery.ExecutionAuthority
-	payloadAdmitter   runtimebus.PayloadAdmitter
+	runtime                 *selectedContractAgentRuntime
+	pipeline                *runtimepipeline.PipelineCoordinator
+	scheduler               *runtimepipeline.Scheduler
+	ctx                     context.Context
+	cancel                  context.CancelCauseFunc
+	selectedForkEventInputs []runfork.RunForkSelectedContractSourceEvent
+	guard                   *selectedContractRecipientPlanPublishGuard
+	deliveryAuthority       runtimedelivery.ExecutionAuthority
+	payloadAdmitter         runtimebus.PayloadAdmitter
+	liveHandoff             *runtimepkg.RuntimeContextManager
+	initialFeedKeys         []fanoutobligation.IntentKey
 }
 
 func buildSelectedContractForkLocalRuntimeContainer(ctx context.Context, req publishSelectedContractForkEventsRequest) (out selectedContractForkLocalRuntimeContainer, finalErr error) {
@@ -458,7 +462,7 @@ func (c *selectedContractForkLocalRuntimeContainer) PrepareAttachment(ctx contex
 	}
 	bus.SetCommittedAgentReadinessFinalizer(runtimebus.CommittedAgentReadinessFinalizerFunc(lifecycleManager.FinalizeCommittedAgentReadiness))
 	c.attachment = &selectedContractRuntimeAttachment{
-		runtime: agentRuntime, pipeline: pipeline, scheduler: scheduler, ctx: runCtx, cancel: cancelRuntime, sourceEvents: sourceEvents, guard: guard,
+		runtime: agentRuntime, pipeline: pipeline, scheduler: scheduler, ctx: runCtx, cancel: cancelRuntime, selectedForkEventInputs: sourceEvents, guard: guard,
 		deliveryAuthority: deliveryAuthority, payloadAdmitter: payloadAdmitter,
 	}
 	attached = true
@@ -538,7 +542,11 @@ func (c selectedContractForkLocalRuntimeContainer) Serve() error {
 }
 
 func (c selectedContractForkLocalRuntimeContainer) serveRetained(done chan<- error) {
+	if c.req.AgentRuntime.Options.FailureDiagnostic != nil {
+		c.failureDiagnostic = &SelectedForkFailureDiagnostic{}
+	}
 	var err error
+	var transferred bool
 	defer func() {
 		if panicked := recover(); panicked != nil {
 			err = errors.Join(err, fmt.Errorf("selected execution panicked: %v", panicked))
@@ -547,7 +555,10 @@ func (c selectedContractForkLocalRuntimeContainer) serveRetained(done chan<- err
 		if cause != nil && !errors.Is(cause, worklifetime.ErrRetired) {
 			err = errors.Join(err, cause)
 		}
-		if errors.Is(cause, worklifetime.ErrRetired) {
+		if transferred {
+			// The ordinary owner now owns the run, including reconciliation failures.
+			c.diagnostics.add(err)
+		} else if errors.Is(cause, worklifetime.ErrRetired) {
 			err = nil
 			if selectedStopOwnsDisposition(c.attachment.ctx) {
 				c.req.Prepared.retainExecutionFailure(c, context.Canceled)
@@ -568,7 +579,7 @@ func (c selectedContractForkLocalRuntimeContainer) serveRetained(done chan<- err
 		close(stopHeartbeat)
 		err = errors.Join(err, <-heartbeatDone)
 	}()
-	err = c.serveCommittedAttachment()
+	err = c.serveCommittedAttachment(&transferred)
 }
 
 func (c selectedContractForkLocalRuntimeContainer) retireServedPreparation() {
@@ -623,36 +634,21 @@ func (c selectedContractForkLocalRuntimeContainer) heartbeatRetained(stop <-chan
 	}
 }
 
-func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment() (finalErr error) {
+func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment(transferred *bool) (finalErr error) {
 	req, attachment := c.req, c.attachment
 	runCtx, agentRuntime := attachment.ctx, attachment.runtime
+	if err := req.Operation.waitForRunContinue(runCtx); err != nil {
+		return err
+	}
 	if _, err := c.ports.busDurable.RunLifecycle.RequireActiveRunSource(runCtx, req.ForkRunID); err != nil {
 		return fmt.Errorf("admit activated selected execution: %w", err)
 	}
 	if err := agentRuntime.startExecution(runCtx, attachment.pipeline, c.diagnostics, req.Prepared.recoveryFromExecutionID != ""); err != nil {
 		return fmt.Errorf("start activated selected execution: %w", err)
 	}
-	bus, pipeline := agentRuntime.bus, attachment.pipeline
-	reconcile, err := c.selectedBarrierReconciler()
+	bus := agentRuntime.bus
+	continuations, continuationFailures, err := c.bindSelectedDeliveryContinuations()
 	if err != nil {
-		return err
-	}
-	continuationFailures := make(chan error, 1)
-	continuations, err := runtimedeliverycontinuation.NewSelected(
-		c.ports.busDurable.DeliveryLifecycle, attachment.deliveryAuthority, req.Operation.selected, bus,
-		func(_ context.Context, cause error) {
-			select {
-			case continuationFailures <- cause:
-			default:
-			}
-			attachment.cancel(cause)
-		},
-		reconcile,
-	)
-	if err != nil {
-		return fmt.Errorf("create selected delivery continuation owner: %w", err)
-	}
-	if err := bus.SetDeliveryContinuationOwner(continuations); err != nil {
 		return err
 	}
 	if err := c.admitSelectedDeploymentFeeds(runCtx); err != nil {
@@ -668,38 +664,163 @@ func (c selectedContractForkLocalRuntimeContainer) serveCommittedAttachment() (f
 			finalErr = errors.Join(finalErr, bus.AbandonPreparedPublish(context.WithoutCancel(input.ctx), input.prepared))
 		}
 	}()
+	parkedInputs, err := c.parkInitialSelectedInputs(runCtx, &inputs)
+	if err != nil {
+		return err
+	}
 	if err := continuations.Start(runCtx); err != nil {
 		return fmt.Errorf("start selected delivery continuations: %w", err)
 	}
+	retiredContinuations := false
 	defer func() {
-		finalErr = errors.Join(finalErr, continuations.Retire(context.WithoutCancel(runCtx)))
+		if !retiredContinuations {
+			finalErr = errors.Join(finalErr, continuations.Retire(context.WithoutCancel(runCtx)))
+		}
 	}()
-	if err := pipeline.RestoreWorkflowTimers(runCtx); err != nil {
-		return fmt.Errorf("restore selected child workflow timers: %w", err)
-	}
-	if err := c.reconcileRecoveredDeliveries(runCtx, continuations); err != nil {
-		return err
-	}
-	if err := agentRuntime.genericSchedules.ReconcileRunWakeups(runCtx, req.ForkRunID); err != nil {
-		return fmt.Errorf("restore selected child generic schedule wakeups: %w", err)
-	}
-	if err := c.startSelectedServing(runCtx); err != nil {
-		return err
-	}
-	if err := continuations.Synchronize(runCtx); err != nil {
-		return fmt.Errorf("synchronize selected delivery continuations: %w", err)
-	}
-	if err := agentRuntime.publishDecisionControlReadiness(runCtx); err != nil {
+	if err := c.restoreSelectedServing(runCtx, continuations); err != nil {
 		return err
 	}
 	for len(inputs) > 0 {
 		input := inputs[0]
 		inputs = inputs[1:]
+		if req.Operation.runPause() != nil {
+			// The append committed. Return publication custody before waiting so
+			// the paused run's in-flight cut does not wait on its own Continue.
+			if err := bus.AbandonPreparedPublish(context.WithoutCancel(input.ctx), input.prepared); err != nil {
+				return err
+			}
+			parkedInputs = true
+			continue
+		}
 		if err := c.dispatchCommittedInput(input); err != nil {
+			c.failureDiagnostic.capture(input.prepared.Event.ID(), string(input.prepared.Event.Type()))
 			return err
 		}
 	}
-	return c.awaitTerminalSettlement(runCtx, continuationFailures)
+	if parkedInputs {
+		if err := req.Operation.waitForRunContinue(runCtx); err != nil {
+			return err
+		}
+		if err := c.recoverSelectedPipeline(runCtx); err != nil {
+			return err
+		}
+	}
+	if attachment.liveHandoff == nil {
+		return c.awaitTerminalSettlement(runCtx, continuationFailures)
+	}
+	return c.transferSettledLiveAttachment(runCtx, continuations, continuationFailures, &retiredContinuations, transferred)
+}
+
+func (c selectedContractForkLocalRuntimeContainer) parkInitialSelectedInputs(ctx context.Context, inputs *[]committedSelectedInput) (bool, error) {
+	op := c.req.Operation
+	if op.runPause() == nil {
+		return false, nil
+	}
+	// These appends are durable. Return each claim before parking so neither
+	// Continue nor a replacement fork waits on an unstarted publication.
+	for _, input := range *inputs {
+		if err := c.attachment.runtime.bus.AbandonPreparedPublish(context.WithoutCancel(input.ctx), input.prepared); err != nil {
+			return false, err
+		}
+	}
+	parked := len(*inputs) != 0
+	*inputs = nil
+	return parked, op.waitForRunContinue(ctx)
+}
+
+func (c selectedContractForkLocalRuntimeContainer) bindSelectedDeliveryContinuations() (*runtimedeliverycontinuation.Coordinator, <-chan error, error) {
+	attachment, operation := c.attachment, c.req.Operation
+	bus := attachment.runtime.bus
+	reconcile, err := c.selectedBarrierReconciler()
+	if err != nil {
+		return nil, nil, err
+	}
+	failures := make(chan error, 1)
+	continuations, err := runtimedeliverycontinuation.NewSelected(
+		c.ports.busDurable.DeliveryLifecycle, attachment.deliveryAuthority, operation.selected, bus,
+		func(_ context.Context, cause error) {
+			select {
+			case failures <- cause:
+			default:
+			}
+			attachment.cancel(cause)
+		},
+		reconcile,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create selected delivery continuation owner: %w", err)
+	}
+	if err := bus.SetDeliveryContinuationOwner(continuations); err != nil {
+		return nil, nil, err
+	}
+	operation.mu.Lock()
+	operation.wakeDelivery = continuations.Signal
+	operation.mu.Unlock()
+	return continuations, failures, nil
+}
+
+func (c selectedContractForkLocalRuntimeContainer) restoreSelectedServing(ctx context.Context, continuations *runtimedeliverycontinuation.Coordinator) error {
+	attachment := c.attachment
+	if err := attachment.pipeline.RestoreWorkflowTimers(ctx); err != nil {
+		return fmt.Errorf("restore selected child workflow timers: %w", err)
+	}
+	if attachment.liveHandoff == nil {
+		if err := c.reconcileRecoveredDeliveries(ctx, continuations); err != nil {
+			return err
+		}
+	}
+	if err := attachment.runtime.genericSchedules.ReconcileRunWakeups(ctx, c.req.ForkRunID); err != nil {
+		return fmt.Errorf("restore selected child generic schedule wakeups: %w", err)
+	}
+	if err := c.startSelectedServing(ctx); err != nil {
+		return err
+	}
+	if attachment.liveHandoff != nil {
+		if err := c.reconcileRecoveredDeliveries(ctx, continuations); err != nil {
+			return err
+		}
+	}
+	if err := continuations.Synchronize(ctx); err != nil {
+		return fmt.Errorf("synchronize selected delivery continuations: %w", err)
+	}
+	return attachment.runtime.publishDecisionControlReadiness(ctx)
+}
+
+func (c selectedContractForkLocalRuntimeContainer) transferSettledLiveAttachment(runCtx context.Context, continuations *runtimedeliverycontinuation.Coordinator, continuationFailures <-chan error, retiredContinuations, transferred *bool) error {
+	if err := c.req.Operation.waitForRunContinue(runCtx); err != nil {
+		return err
+	}
+	if err := c.awaitInitialDeploymentFeeds(runCtx); err != nil {
+		return err
+	}
+	if err := c.joinLiveSelectedWork(continuations); err != nil {
+		return err
+	}
+	select {
+	case err := <-continuationFailures:
+		return err
+	default:
+	}
+	*retiredContinuations = true
+	if err := continuations.Retire(context.WithoutCancel(runCtx)); err != nil {
+		return err
+	}
+	if err := c.attachment.runtime.stopExecutionWork(); err != nil {
+		return err
+	}
+	cut := c.selectedLiveOwedCut()
+	owed, err := c.ports.fork.ReadSelectedOwedAnchors(runCtx, c.authority, cut)
+	if err != nil {
+		return err
+	}
+	cut.Parked, err = c.attachment.runtime.bus.ParkSelectedOwedPipeline(runCtx, c.req.ForkRunID, owed)
+	if err != nil {
+		return err
+	}
+	if probe := c.req.AgentRuntime.Options.AgentManagerOptions.TestLifecycleProbe; probe != nil {
+		probe.NotifyLifecycle(runCtx, lifecycleprobe.Signal{Kind: lifecycleprobe.SelectedForkTransferReady, EventID: c.req.ForkEventID, SubscriberID: c.req.ForkRunID})
+	}
+	return c.finishLiveSelectedWork(transferred, cut)
 }
 
 func (c selectedContractForkLocalRuntimeContainer) selectedBarrierReconciler() (func(context.Context) error, error) {
@@ -741,7 +862,9 @@ func (c selectedContractForkLocalRuntimeContainer) reconcileRecoveredDeliveries(
 	if c.req.Prepared.recoveryFromExecutionID == "" {
 		return nil
 	}
-	if err := c.attachment.runtime.bus.RecoverSelectedRunPipelineToExhaustion(ctx, c.req.ForkRunID); err != nil {
+	// An owed timer, join, or fan-out event can commit without an explicit
+	// recovered input. Finish its pipeline handoff before moving deliveries.
+	if err := c.recoverSelectedPipeline(ctx); err != nil {
 		return fmt.Errorf("recover selected child event pipeline: %w", err)
 	}
 	process := c.req.Prepared.processOwner
@@ -756,6 +879,18 @@ func (c selectedContractForkLocalRuntimeContainer) reconcileRecoveredDeliveries(
 		return fmt.Errorf("synchronize recovered selected child deliveries: %w", err)
 	}
 	return nil
+}
+
+func (c selectedContractForkLocalRuntimeContainer) recoverSelectedPipeline(ctx context.Context) error {
+	bus := c.attachment.runtime.bus
+	if c.attachment.liveHandoff == nil {
+		return bus.RecoverSelectedRunPipelineToExhaustion(ctx, c.req.ForkRunID)
+	}
+	owed, err := c.ports.fork.ReadSelectedOwedAnchors(ctx, c.authority, c.selectedLiveOwedCut())
+	if err != nil {
+		return err
+	}
+	return bus.RecoverSelectedOwedPipelineToExhaustion(ctx, c.req.ForkRunID, owed)
 }
 
 type committedSelectedInput struct {
@@ -775,7 +910,7 @@ func (c selectedContractForkLocalRuntimeContainer) commitSelectedInputs() (input
 			}
 		}
 	}()
-	for _, sourceEvent := range attachment.sourceEvents {
+	for _, sourceEvent := range attachment.selectedForkEventInputs {
 		input, err := selectedSourceInput(req.Prepared, sourceEvent)
 		if err != nil {
 			return inputs, err
@@ -818,13 +953,13 @@ func (c selectedContractForkLocalRuntimeContainer) commitSelectedInputs() (input
 				return inputs, fmt.Errorf("admit committed selected input recovery: %w", err)
 			}
 			if published {
-				// Its committed pipeline and receiver rows have already been handed
-				// to the canonical recovery owners, including unfinished delivery.
+				// The canonical recovery owners take up this committed event.
 				continue
 			}
 		}
 		prepared, err := bus.PrepareSelectedForkPublish(eventCtx, evt, input)
 		if err != nil {
+			c.failureDiagnostic.capture(forkEventID, sourceEvent.EventName)
 			return inputs, fmt.Errorf("%s execute selected-contract fork event %s as %s: %w",
 				runfork.RunForkSelectedContractForkLocalRuntimeContainerOwner,
 				sourceEvent.SourceEventID,
@@ -843,6 +978,7 @@ func (c selectedContractForkLocalRuntimeContainer) commitSelectedInputs() (input
 		}
 		committed, commitErr := c.ports.replay.CommitSelectedForkEvent(eventCtx, prepared.SelectedForkCommitRequest(lineage))
 		if committed.AppendOutcome == 0 && commitErr != nil {
+			c.failureDiagnostic.capture(forkEventID, sourceEvent.EventName)
 			return inputs, errors.Join(commitErr, bus.AbandonPreparedPublish(eventCtx, prepared))
 		}
 		if err := committed.Validate(); err != nil {
@@ -865,6 +1001,9 @@ func (c selectedContractForkLocalRuntimeContainer) dispatchCommittedInput(input 
 		return errors.Join(input.cleanup, fmt.Errorf("%s dispatch committed selected-contract fork event %s as %s: %w",
 			runfork.RunForkSelectedContractForkLocalRuntimeContainerOwner, input.sourceEventID, input.prepared.Event.ID(), err))
 	}
+	if err := c.checkDispatchedNodes(input); err != nil {
+		return errors.Join(input.cleanup, err)
+	}
 	if err := runtimepkg.NewRuntimeLogger(c.ports.logs, c.req.AgentRuntime.Options.ExecutionPosture, c.attachment.payloadAdmitter).Log(input.ctx, runtimepkg.RuntimeLogEntry{
 		Level:     diaglog.LevelInfo,
 		Message:   "Selected-contract fork event completed local dispatch",
@@ -883,6 +1022,34 @@ func (c selectedContractForkLocalRuntimeContainer) dispatchCommittedInput(input 
 			input.prepared.Event.ID(),
 			err,
 		)
+	}
+	return nil
+}
+
+// A terminal pipeline receipt can hide a node failure from dispatch's return
+// value. Check only this input's node routes before dispatching the next input.
+func (c selectedContractForkLocalRuntimeContainer) checkDispatchedNodes(input committedSelectedInput) error {
+	for _, route := range input.prepared.DeliveryRoutes() {
+		if !route.Recipient.IsNode() {
+			continue
+		}
+		id, err := runtimedelivery.DeliveryID(input.prepared.Event.ID(), route)
+		if err != nil {
+			return err
+		}
+		row, err := c.ports.busDurable.DeliveryLifecycle.Snapshot(input.ctx, id)
+		if err != nil {
+			return err
+		}
+		if row.EventID != input.prepared.Event.ID() || row.RunID != c.req.ForkRunID || !row.Authority.Equal(c.attachment.deliveryAuthority) {
+			return fmt.Errorf("selected input has foreign node delivery %s", id)
+		}
+		if row.Status == runtimedelivery.StatusDeadLetter {
+			if row.Failure == nil {
+				return fmt.Errorf("owed node delivery %s lacks its terminal failure", id)
+			}
+			return runtimefailures.FromEnvelope(*row.Failure)
+		}
 	}
 	return nil
 }
@@ -1026,7 +1193,90 @@ func (c selectedContractForkLocalRuntimeContainer) admitSelectedDeploymentFeeds(
 	if err := validateSelectedDeploymentFeedAgreement(c.req.SourcePlan, selectedDeploymentFeedRequests(feeds), pins, c.req.ForkRunID, c.req.LoadedSource.SourceArtifactFact.BundleHash()); err != nil {
 		return err
 	}
+	for _, feed := range feeds {
+		c.attachment.initialFeedKeys = append(c.attachment.initialFeedKeys, feed.Request.Key)
+	}
 	return nil
+}
+
+func (c selectedContractForkLocalRuntimeContainer) selectedLiveOwedCut() runfork.SelectedLiveOwedCut {
+	cut := runfork.SelectedLiveOwedCut{SourceEventIDs: c.req.SourceEvents, PredecessorID: c.req.Prepared.recoveryFromExecutionID, Source: c.req.LoadedSource.Source}
+	for _, key := range c.attachment.initialFeedKeys {
+		cut.FeedIDs = append(cut.FeedIDs, key.DeploymentFeedID)
+	}
+	return cut
+}
+
+func (c selectedContractForkLocalRuntimeContainer) awaitInitialDeploymentFeeds(ctx context.Context) error {
+	if len(c.attachment.initialFeedKeys) == 0 {
+		return nil
+	}
+	grant, err := c.attachment.runtime.generationGrant.Evidence()
+	if err != nil {
+		return err
+	}
+	timeout := c.req.AgentRuntime.Options.QuiescenceTimeout
+	if timeout <= 0 {
+		timeout = selectedContractAgentRuntimeDefaultQuiescenceTimeout
+	}
+	wait, cancel := context.WithTimeout(ctx, timeout)
+	defer func() { cancel() }()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	op := c.req.Operation
+	for {
+		if op.runPause() != nil {
+			cancel()
+			if err := op.waitForRunContinue(ctx); err != nil {
+				return err
+			}
+			wait, cancel = context.WithTimeout(ctx, timeout)
+		}
+		feeds, err := c.ports.deploymentFanOut.ListSelectedDeploymentFeeds(wait, grant)
+		if err != nil {
+			return err
+		}
+		pending, err := countOpenInitialDeploymentFeeds(c.attachment.initialFeedKeys, feeds)
+		if err != nil {
+			return err
+		}
+		if pending == 0 {
+			return nil
+		}
+		select {
+		case <-wait.Done():
+			if wait.Err() == context.DeadlineExceeded && op.runPause() != nil {
+				continue
+			}
+			return fmt.Errorf("selected deployment feed handoff still owes %d initial feeds: %w", pending, wait.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func countOpenInitialDeploymentFeeds(keys []fanoutobligation.IntentKey, feeds []fanoutobligation.Intent) (int, error) {
+	states := make(map[fanoutobligation.IntentKey]fanoutobligation.Intent, len(feeds))
+	for _, feed := range feeds {
+		states[feed.Request.Key] = feed
+	}
+	pending := 0
+	for _, key := range keys {
+		feed, found := states[key]
+		if !found {
+			return 0, errors.New("selected deployment feed disappeared before handoff")
+		}
+		switch feed.Status {
+		case fanoutobligation.StatusClosed:
+			if feed.Cursor != feed.Request.Cardinality {
+				return 0, errors.New("selected deployment feed closed before its exact cardinality")
+			}
+		case fanoutobligation.StatusOpen:
+			pending++
+		default:
+			return 0, fmt.Errorf("selected deployment feed cannot hand off in state %s", feed.Status)
+		}
+	}
+	return pending, nil
 }
 
 func (c selectedContractForkLocalRuntimeContainer) selectedDeploymentPinnedSources(ctx context.Context, feeds []fanoutobligation.Intent) ([]durabledata.PinnedSource, error) {
@@ -1268,13 +1518,14 @@ func (c selectedContractForkLocalRuntimeContainer) failJoined(ctx context.Contex
 	return c.closeAcknowledged(ctx)
 }
 
-func (c selectedContractForkLocalRuntimeContainer) FailActivated(ctx context.Context, cause error) (bool, error) {
+func (c selectedContractForkLocalRuntimeContainer) FailActivated(ctx context.Context, cause error) (acknowledged, unclassified bool, err error) {
 	failure := runtimefailures.FromError(cause, runfork.RunForkSelectedContractForkLocalRuntimeContainerOwner, "execute")
 	raw, err := json.Marshal(failure.Failure)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return c.settleAcknowledged(context.WithoutCancel(ctx), startupownership.PreparedForkFailActivated, raw, 0)
+	acknowledged, err = c.settleAcknowledged(context.WithoutCancel(ctx), startupownership.PreparedForkFailActivated, raw, 0)
+	return acknowledged, failure.Failure.Class == runtimefailures.ClassInternalFailure && failure.Failure.Detail.Code == "unclassified_runtime_error", err
 }
 
 func (c selectedContractForkLocalRuntimeContainer) failureDispositionContext(ctx context.Context) context.Context {

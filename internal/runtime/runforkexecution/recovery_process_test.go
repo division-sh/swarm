@@ -33,8 +33,11 @@ import (
 type selectedForkCrashCheckpoint struct {
 	SourceRun, ForkRun string
 	ScheduleID         string                                `json:"schedule_id,omitempty"`
+	PublicationID      string                                `json:"publication_id,omitempty"`
 	Activity           *selectedActivityCrashCheckpoint      `json:"activity,omitempty"`
 	FanOut             *selectedHandlerFanOutCrashCheckpoint `json:"fan_out,omitempty"`
+	Paused             *selectedPausedCrashCheckpoint        `json:"paused,omitempty"`
+	Parked             *runfork.ParkedSelectedPublication    `json:"parked,omitempty"`
 }
 
 func killSelectedForkAtObservedActivationCheckpoint(t *testing.T, backend, dsn, cut string) selectedForkCrashCheckpoint {
@@ -67,7 +70,7 @@ func killSelectedForkAtCheckpointWithObservation(t *testing.T, backend, dsn, cut
 		observe = "1"
 	}
 	cmd.Env = append(cmd.Env, "SWARM_SELECTED_CRASH_OBSERVE_ACTIVATION="+observe)
-	if strings.HasPrefix(cut, "retained_timer_") || strings.HasPrefix(cut, "retained_join_") || strings.HasPrefix(cut, "retained_pending_join_") || strings.HasPrefix(cut, "retained_armed_join_") || strings.HasPrefix(cut, "retained_activity_") || strings.HasPrefix(cut, "retained_handler_fan_out_") {
+	if strings.HasPrefix(cut, "retained_timer_") || strings.HasPrefix(cut, "retained_join_") || strings.HasPrefix(cut, "retained_pending_join_") || strings.HasPrefix(cut, "retained_armed_join_") || strings.HasPrefix(cut, "retained_activity_") || strings.HasPrefix(cut, "retained_handler_fan_out_") || cut == selectedControlReopenCut || cut == pausedSupersededCrashCut || cut == selectedSweepBeforeCommit || cut == selectedSweepAfterCommit {
 		// The killed child cannot release its sealed source projections. Keep
 		// every private scratch root under the parent's exact cleanup ownership.
 		root := t.TempDir()
@@ -198,8 +201,16 @@ func TestSelectedForkCrashProcessHelper(t *testing.T) {
 	ctx := runForkTestContext(t)
 	capability := selectedContractTestProcessCapability(t, ctx, capabilityStore)
 	ctx = originalSelectedFixtureContext(t, ctx, capabilityStore)
-	if os.Getenv("SWARM_SELECTED_CRASH_CUT") == pendingReplyBeforeJournalCrashCut {
+	if cut := os.Getenv("SWARM_SELECTED_CRASH_CUT"); cut == selectedSweepBeforeCommit || cut == selectedSweepAfterCommit {
+		proveSelectedSweepFollowOn(t, ctx, activityForkFixture{owner: owner}, cut)
+		return
+	}
+	if cut := os.Getenv("SWARM_SELECTED_CRASH_CUT"); cut == pendingReplyBeforeJournalCrashCut || cut == selectedControlReopenCut {
 		runPendingEffectReplyCrashHelper(t, ctx, selected, owner, capability)
+		return
+	}
+	if os.Getenv("SWARM_SELECTED_CRASH_CUT") == pausedSupersededCrashCut {
+		runPausedSelectedCrashHelper(t, ctx, capabilityStore, owner, capability)
 		return
 	}
 	if strings.HasPrefix(os.Getenv("SWARM_SELECTED_CRASH_CUT"), "retained_pending_join_") {
@@ -228,6 +239,10 @@ func TestSelectedForkCrashProcessHelper(t *testing.T) {
 		loader.SourceRoot = armedArrivalFixture(t)
 	}
 	options := SelectedContractAgentRuntimeOptions{ExecutionPosture: executionposture.MockOnly, ProcessCapability: capability}
+	failure := make(chan SelectedForkFailureDiagnostic, 1)
+	if cut == timerFanOutCommitCut {
+		options.FailureDiagnostic = func(d SelectedForkFailureDiagnostic) { failure <- d }
+	}
 	var sourceLoader SelectedContractSourceLoader = loader
 	loaded, err := sourceLoader.LoadRunForkSelectedContractSourceForRequest(ctx, SelectedContractSourceLoadRequest{Selection: runfork.RunForkContractSelection{Mode: "selected_contracts"}})
 	if err != nil {
@@ -236,7 +251,11 @@ func TestSelectedForkCrashProcessHelper(t *testing.T) {
 	sourceRun, eventID := uuid.NewString(), uuid.NewString()
 	checkpointWithSchedule := func(forkRun, scheduleID string) {
 		pipe := os.NewFile(3, "selected-checkpoint")
-		if err := json.NewEncoder(pipe).Encode(selectedForkCrashCheckpoint{SourceRun: sourceRun, ForkRun: forkRun, ScheduleID: scheduleID}); err != nil {
+		result := selectedForkCrashCheckpoint{SourceRun: sourceRun, ForkRun: forkRun, ScheduleID: scheduleID}
+		if cut == timerFanOutCommitCut {
+			result.ScheduleID, result.PublicationID = "", scheduleID
+		}
+		if err := json.NewEncoder(pipe).Encode(result); err != nil {
 			t.Fatal(err)
 		}
 		pipe.Close()
@@ -262,6 +281,13 @@ func TestSelectedForkCrashProcessHelper(t *testing.T) {
 		owner.ports.genericSchedules = newArmedArrivalCrashScheduleStore(t, owner.ports.genericSchedules, checkpointWithSchedule)
 	} else if cut == "retained_timer_occurrence_committed" {
 		owner.ports.workflow = newIssue642TimerCrashPersistence(t, selected, checkpoint)
+	} else if cut == timerFanOutCommitCut {
+		owner, err = WithFanOutExecutorForTest(owner, func(executor startupownership.FanOutExecutor) startupownership.FanOutExecutor {
+			return crashAfterFanOutChunk{executor, checkpointWithSchedule}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	} else if cut == "before_activation" {
 		var discards int
 		owner.ports.fork = &selectedOperationActivationProbe{SelectedContractForkLifecycle: owner.ports.fork, discards: &discards, before: func(ctx context.Context) {
@@ -299,7 +325,8 @@ func TestSelectedForkCrashProcessHelper(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if clock.Status == "fired" && summary.Total > 0 && summary.Total == summary.Delivered {
+			completeFanOut := cut != timerFanOutCommitCut || summary.Delivered == 2
+			if completeFanOut && clock.Status == "fired" && summary.Total > 0 && summary.Total == summary.Delivered {
 				break
 			}
 			select {
@@ -318,6 +345,10 @@ func TestSelectedForkCrashProcessHelper(t *testing.T) {
 		}
 		joinLiveForkFixtureClock(t, ctx, liveRuntime, selected, sourceRun, plan.JoinSchedules[0].ID)
 	}
+	if cut == timerFanOutCommitCut {
+		// Hold the transfer scan before SQL, after startup enumeration.
+		owner.ports.busDurable.DeliveryLifecycle = &holdFanOutCrashTransfer{Store: owner.ports.busDurable.DeliveryLifecycle}
+	}
 	request := SelectedContractExecutionRequest{SourceRunID: sourceRun, At: eventID, Owner: owner, SourceLoader: sourceLoader,
 		LiveRuntime: liveRuntime, LiveContexts: liveContexts, LiveRuns: selected.(runlifecycle.LiveRunReader),
 		SourceArtifactFact: loaded.SourceArtifactFact,
@@ -335,6 +366,17 @@ func TestSelectedForkCrashProcessHelper(t *testing.T) {
 			logPostgresForkActivationFailure(t, backend, capability)
 		}
 		t.Fatal(err)
+	}
+	if cut == timerFanOutCommitCut {
+		select {
+		case diagnostic := <-failure:
+			t.Fatalf("retained execution failed before its publication checkpoint: %+v", diagnostic)
+		case <-ctx.Done():
+			t.Fatal("retained execution stopped before its publication checkpoint")
+		case <-time.After(20 * time.Second):
+			state, err := storetest.ReadServedRunDebugSummary(ctx, selected, result.Materialization.ForkRunID)
+			t.Fatalf("retained execution missed its publication checkpoint: %s read_error=%v", state, err)
+		}
 	}
 	if cut == "retained_event_committed" || cut == "retained_timer_occurrence_committed" || cut == "retained_join_event_committed" || cut == "retained_armed_join_occurrence_committed" {
 		<-ctx.Done()
