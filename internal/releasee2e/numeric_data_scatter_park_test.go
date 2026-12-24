@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/google/uuid"
 )
 
@@ -332,18 +331,6 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 			}
 			t.Logf("post-settlement readback completed in %s under %s bound", time.Since(readbackStarted), numericPostSettlementReadbackDeadline)
 		})
-	}
-}
-
-// Inject a transient blocked revision only while the real server is down.
-func blockStoppedNumericFeed(t *testing.T, store goldenStoreSelection, checkpoint numericFeedReadback) {
-	t.Helper()
-	location := store.inspectionSQLitePath
-	if store.name == "postgres" {
-		location = store.inspectionPostgresDSN
-	}
-	if err := storetest.BlockStoppedNumericFeed(t.Context(), store.name, location, checkpoint.Key.RunID, checkpoint.Key.FeedID, checkpoint.Cursor); err != nil {
-		t.Fatal(err)
 	}
 }
 
