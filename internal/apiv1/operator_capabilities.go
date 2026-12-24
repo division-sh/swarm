@@ -44,6 +44,7 @@ type RuntimePublicationReader interface {
 // declared methods. Runtime selection remains explicit on the families that
 // can target a loaded bundle context.
 type HealthHandlerOptions struct {
+	IngressStatus    func(context.Context) (string, bool, error)
 	ExecutionPosture executionposture.Posture
 	Now              func() time.Time
 	Ready            func() bool
@@ -206,6 +207,7 @@ type TestSetupHandlerOptions struct {
 }
 
 type SubscriptionOptions struct {
+	IngressStatus    func(context.Context) (string, bool, error)
 	ExecutionPosture executionposture.Posture
 	Now              func() time.Time
 	Ready            func() bool

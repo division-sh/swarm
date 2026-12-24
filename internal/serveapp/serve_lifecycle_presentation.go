@@ -19,6 +19,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime"
 	runtimebootverify "github.com/division-sh/swarm/internal/runtime/bootverify"
 	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
+	"github.com/division-sh/swarm/internal/runtime/ingress"
 	runtimepublicingress "github.com/division-sh/swarm/internal/runtime/publicingress"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	runtimestartupownership "github.com/division-sh/swarm/internal/runtime/startupownership"
@@ -49,6 +50,7 @@ type serveLifecyclePackFact struct {
 }
 
 type serveLifecycleReadyFacts struct {
+	PauseReason                string
 	ProjectName                string
 	BundleCount                int
 	FlowCount                  int
@@ -461,6 +463,9 @@ func (p *serveLifecyclePresenter) commitReady(facts serveLifecycleReadyFacts, pu
 	} else {
 		p.writeBootEventsLocked(p.out, runtime.BootProgressTotalSteps)
 		p.writeResolvedFactsLocked(facts)
+	}
+	if facts.PauseReason != "" {
+		fmt.Fprintln(p.out, ingress.PauseNotice(facts.PauseReason))
 	}
 	p.writeWarningsLocked()
 	return true
