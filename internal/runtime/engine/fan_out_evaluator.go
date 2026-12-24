@@ -54,11 +54,10 @@ type fanOutFieldKey struct {
 // PrepareFanOutEvaluation resolves immutable frame/schema/route and expression
 // semantics once. Item failures still surface from EvaluateOrdinal, through the
 // same shaping and failure classification path as single-ordinal execution.
-func (e *Executor) PrepareFanOutEvaluation(ctx context.Context, intent fanoutobligation.Intent, trigger events.Event) (*FanOutEvaluation, error) {
-	return e.PrepareFanOutEvaluationWithCarry(ctx, intent, trigger, events.DeliveryPayloadProjection{})
-}
-
-func (e *Executor) PrepareFanOutEvaluationWithCarry(ctx context.Context, intent fanoutobligation.Intent, trigger events.Event, carry events.DeliveryPayloadProjection) (*FanOutEvaluation, error) {
+func (e *Executor) PrepareFanOutEvaluation(ctx context.Context, intent fanoutobligation.Intent, trigger events.Event, carries ...events.DeliveryPayloadProjection) (*FanOutEvaluation, error) {
+	if len(carries) > 1 {
+		return nil, fmt.Errorf("fan-out evaluation accepts at most one delivery carry")
+	}
 	if e == nil || e.deps.Source == nil {
 		return nil, ErrMissingSemanticSource
 	}
@@ -145,8 +144,8 @@ func (e *Executor) PrepareFanOutEvaluationWithCarry(ctx context.Context, intent 
 	options.ItemType = &itemType
 	resolution := semanticview.ResolveEventSchema(e.deps.Source, frame.req.ExecutionFlowID.String(), strings.TrimSpace(eventType))
 	prepared := &FanOutEvaluation{executor: e, intent: intent, frame: *frame, emit: emitSpec, fields: make(map[fanOutFieldKey]preparedFanOutField), schema: resolution}
-	if !carry.Empty() {
-		local, err := events.NewDeliveryEvent(trigger, events.DeliveryRoute{PayloadProjection: carry})
+	if len(carries) == 1 && !carries[0].Empty() {
+		local, err := events.NewDeliveryEvent(trigger, events.DeliveryRoute{PayloadProjection: carries[0]})
 		if err != nil {
 			return nil, err
 		}
