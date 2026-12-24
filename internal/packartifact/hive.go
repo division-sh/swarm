@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	HiveAddress = "https://github.com/division-sh/hive"
-	hiveRefs    = HiveAddress + ".git/info/refs?service=git-upload-pack"
-	hiveRaw     = "https://raw.githubusercontent.com/division-sh/hive/"
-	hiveMain    = "refs/heads/main"
+	HiveAddress    = "https://github.com/division-sh/hive"
+	hiveRefs       = HiveAddress + ".git/info/refs?service=git-upload-pack"
+	hiveRaw        = "https://raw.githubusercontent.com/division-sh/hive/"
+	hiveMain       = "refs/heads/main"
+	hiveIndexLimit = 2 << 20
 )
 
 type HiveFetchError struct {
@@ -45,6 +46,7 @@ type HiveEntry struct {
 	Path        string   `yaml:"path"`
 	Description string   `yaml:"description"`
 	Files       []string `yaml:"files"`
+	metadata    *yaml.Node
 }
 
 // HiveCatalog retains the index and its published commit without reading any
@@ -72,7 +74,7 @@ func ReadHiveCatalog(ctx context.Context) (HiveCatalog, error) {
 	if err != nil {
 		return HiveCatalog{}, &HiveFetchError{cause: "invalid published branch advertisement", page: HiveAddress}
 	}
-	rawIndex, err := readHiveObject(ctx, client, hiveRaw+commit+"/index.yaml", HiveAddress, 2<<20)
+	rawIndex, err := readHiveObject(ctx, client, hiveRaw+commit+"/index.yaml", HiveAddress, hiveIndexLimit)
 	if err != nil {
 		return HiveCatalog{}, err
 	}
@@ -86,13 +88,35 @@ func ReadHiveCatalog(ctx context.Context) (HiveCatalog, error) {
 func (c HiveCatalog) Entries() ([]HiveEntry, error) {
 	entries := make([]HiveEntry, 0, len(c.entries))
 	for _, entry := range c.entries {
-		if entry.supported() {
+		if entry.supported() && sourceartifact.ValidateFlowSegment(entry.Name) == nil {
 			if err := validateHiveMembers(entry); err != nil {
 				return nil, err
 			}
 			entry.Files = slices.Clone(entry.Files)
 			entries = append(entries, entry)
 		}
+	}
+	return entries, nil
+}
+
+func (c HiveCatalog) BrowseEntries() ([]HiveBrowseEntry, error) {
+	entries := make([]HiveBrowseEntry, 0, len(c.entries))
+	for _, entry := range c.entries {
+		if !hiveDisplayValue(entry.Type) || sourceartifact.ValidateFlowSegment(entry.Name) != nil {
+			return nil, fmt.Errorf("invalid Hive entry name or type")
+		}
+		if !entry.supported() {
+			continue
+		}
+		row := HiveBrowseEntry{HiveEntry: entry}
+		if entry.metadata == nil || entry.metadata.Decode(&row.PackageFacts) != nil {
+			return nil, fmt.Errorf("invalid generated metadata for Hive entry %q", entry.Name)
+		}
+		if err := row.Validate(); err != nil {
+			return nil, err
+		}
+		row.Files = slices.Clone(entry.Files)
+		entries = append(entries, row)
 	}
 	return entries, nil
 }
@@ -150,15 +174,22 @@ func (c HiveCatalog) FetchPackage(ctx context.Context, name, platformVersion str
 
 func readHiveIndex(raw []byte) ([]HiveEntry, error) {
 	var index struct {
-		Entries []HiveEntry `yaml:"entries"`
+		Entries []yaml.Node `yaml:"entries"`
 	}
 	snapshot, err := yamlsource.Load(raw)
 	if err != nil || snapshot.Decode(&index) != nil || index.Entries == nil || len(index.Entries) > sourceartifact.MaxMembers {
 		return nil, fmt.Errorf("invalid Hive index")
 	}
-	entries := index.Entries[:0]
 	seen := make(map[string]bool, len(index.Entries))
-	for _, entry := range index.Entries {
+	entries := make([]HiveEntry, len(index.Entries))
+	for i := range index.Entries {
+		entry, node := &entries[i], &index.Entries[i]
+		if err := node.Decode(entry); err != nil {
+			return nil, fmt.Errorf("invalid Hive index")
+		}
+		// Import reads only the acquisition fields; browse uses generated facts
+		// from this same snapshot without loading any package files.
+		entry.metadata = node
 		if err := sourceartifact.ValidateFlowSegment(entry.Name); err != nil {
 			continue
 		}
@@ -166,7 +197,6 @@ func readHiveIndex(raw []byte) ([]HiveEntry, error) {
 			return nil, fmt.Errorf("Hive entry %q is listed more than once", entry.Name)
 		}
 		seen[entry.Name] = true
-		entries = append(entries, entry)
 	}
 	return entries, nil
 }
@@ -174,6 +204,9 @@ func readHiveIndex(raw []byte) ([]HiveEntry, error) {
 func (c HiveCatalog) entry(name string) (HiveEntry, error) {
 	var names []string
 	for _, entry := range c.entries {
+		if sourceartifact.ValidateFlowSegment(entry.Name) != nil {
+			continue
+		}
 		if entry.Name == name {
 			if !entry.supported() {
 				return HiveEntry{}, fmt.Errorf("Hive entry %q has an unsupported type", name)
