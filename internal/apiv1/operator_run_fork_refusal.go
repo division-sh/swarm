@@ -121,11 +121,7 @@ func reportRunForkRefusal(ctx context.Context, req Request, opts RunForkHandlerO
 	if app == nil || app.Code != RunNotFoundCode || !beforePause {
 		state = forkRefusalState(ctx, req.Params, opts, beforePause, slices.Contains(names, runfork.RefusalSourceNoLongerPaused))
 	}
-	sentence := runForkRefusalSentence(req.Params, names, original)
-	var addition *runbundle.ForkSubFlowAdded
-	if len(names) == 1 && errors.As(evidence, &addition) {
-		sentence = addition.Error()
-	}
+	sentence := runForkRefusalSentence(req.Params, names, original, evidence)
 	if fields, ok := details.(map[string]any); ok && !strings.HasPrefix(sentence, forkRecordsLead) {
 		if reason, _ := fields["reason"].(string); strings.Contains(reason, "recreate the store and retry") {
 			name := original
@@ -249,7 +245,11 @@ func listedForkRefusalName(err error) string {
 	return name
 }
 
-func runForkRefusalSentence(params map[string]any, names []string, original string) string {
+func runForkRefusalSentence(params map[string]any, names []string, original string, evidence error) string {
+	var addition *runbundle.ForkSubFlowAdded
+	if len(names) == 1 && errors.As(evidence, &addition) {
+		return addition.Error()
+	}
 	groups := make(map[string][]string)
 	for _, raw := range names {
 		name := strings.TrimSpace(raw)
