@@ -20,12 +20,15 @@ const (
 	cliAPICommandClassTargetDiagnostic cliAPICommandClass = "target_diagnostic"
 )
 
+const cliAPISelectedContextSource = "selected context"
+
 type cliAPITargetResolution struct {
-	rpcEndpoint string
-	source      string
-	contextName string
-	projectRoot string
-	descriptor  *localContextDescriptor
+	rpcEndpoint       string
+	source            string
+	contextName       string
+	projectRoot       string
+	invocationProject string
+	descriptor        *localContextDescriptor
 }
 
 type cliProjectResolution struct {
@@ -50,7 +53,7 @@ func resolveCLIAPITarget(opts rootCommandOptions, cfg cliCommandConfig) (cliAPIT
 	if contextName := strings.TrimSpace(opts.contextName); contextName != "" {
 		return resolveCLIAPIExplicitContextTarget(opts, cfg, contextName)
 	}
-	return resolveCLIAPISelectedConfigOrDefaultTarget(opts, cfg)
+	return resolveCLIAPIImplicitTarget(opts, cfg)
 }
 
 func resolveCLIAPIExplicitContextTarget(opts rootCommandOptions, cfg cliCommandConfig, contextName string) (cliAPITargetResolution, error) {
@@ -69,12 +72,28 @@ func resolveCLIAPIExplicitContextTarget(opts rootCommandOptions, cfg cliCommandC
 	return cliAPITargetFromDescriptor(entry, "--context")
 }
 
-func resolveCLIAPISelectedConfigOrDefaultTarget(opts rootCommandOptions, cfg cliCommandConfig) (cliAPITargetResolution, error) {
+func resolveCLIAPIImplicitTarget(opts rootCommandOptions, cfg cliCommandConfig) (cliAPITargetResolution, error) {
 	registry, err := cliAPILocalContextRegistry(opts, cfg)
 	if err != nil {
 		return cliAPITargetResolution{}, err
 	}
-	report, err := registry.Inspect(context.Background(), cliRuntimeIdentityCaller{httpClient: opts.httpClient})
+	ctx := context.Background()
+	caller := cliRuntimeIdentityCaller{httpClient: opts.httpClient}
+	entries, listErr := registry.ListDescriptors()
+	var project cliAPITargetProject
+	if !opts.disableLocalTargeting && listErr == nil {
+		project, err = locateCLITargetProject(opts.invocationRoot, entries)
+		if err != nil {
+			return cliAPITargetResolution{}, &cliAPIValidationError{message: fmt.Sprintf("inspect project targeting: %v", err)}
+		}
+		if project.registered {
+			return resolveCLIAPIProjectTarget(project.root, projectContextEntries(ctx, project.root, caller, entries))
+		}
+		if project.root != "" && (opts.apiCommandClass == cliAPICommandClassMutating || opts.apiCommandClass == cliAPICommandClassControl) {
+			return resolveCLIAPIProjectFallback(ctx, cfg, project.root, caller, entries)
+		}
+	}
+	report, err := registry.inspectEntries(ctx, caller, entries, listErr)
 	if err != nil {
 		return cliAPITargetResolution{}, err
 	}
@@ -82,11 +101,43 @@ func resolveCLIAPISelectedConfigOrDefaultTarget(opts rootCommandOptions, cfg cli
 		if report.Current.Status != localContextStatusOK {
 			return cliAPITargetResolution{}, cliAPIContextResolutionError("selected context", *report.Current)
 		}
-		return cliAPITargetFromDescriptor(*report.Current, "selected context")
+		target, err := cliAPITargetFromDescriptor(*report.Current, cliAPISelectedContextSource)
+		target.invocationProject = project.root
+		return target, err
 	}
 	if report.Status != "" && report.Status != "empty" && report.Status != "no_current" && report.Status != localContextStatusOK {
 		return cliAPITargetResolution{}, &cliAPIValidationError{message: fmt.Sprintf("local context registry is %s: %s", report.Status, report.Detail)}
 	}
+	return resolveCLIAPIConfigOrDefaultTarget(cfg)
+}
+
+func resolveCLIAPIProjectTarget(root string, entries []localContextEntry) (cliAPITargetResolution, error) {
+	var selected localContextEntry
+	var live []string
+	var findings []string
+	for _, entry := range entries {
+		if !filepath.IsAbs(entry.Descriptor.ProjectRoot) {
+			continue
+		}
+		name := entry.Descriptor.Name
+		findings = append(findings, fmt.Sprintf("%q=%s", name, entry.Status))
+		if entry.Status == localContextStatusOK {
+			selected = entry
+			live = append(live, fmt.Sprintf("%q", name))
+		}
+	}
+	if len(live) > 1 {
+		return cliAPITargetResolution{}, &cliAPIValidationError{message: fmt.Sprintf(
+			"multiple live project contexts for %q: %s; pass --context to choose one", root, strings.Join(live, ", "))}
+	}
+	if len(live) == 1 && len(findings) == 1 {
+		return cliAPITargetFromDescriptor(selected, "project context")
+	}
+	return cliAPITargetResolution{}, &cliAPIValidationError{message: fmt.Sprintf(
+		"project context for %q is not usable (%s); start this project's server, run swarm context prune, or pass --context/--api-server explicitly", root, strings.Join(findings, ", "))}
+}
+
+func resolveCLIAPIConfigOrDefaultTarget(cfg cliCommandConfig) (cliAPITargetResolution, error) {
 	if server := strings.TrimSpace(cfg.Connection.APIServer); server != "" {
 		rpc, err := cliAPIRPCEndpointFromServer(server, cliAPIConfigServerSource)
 		return cliAPITargetResolution{rpcEndpoint: rpc, source: cliAPIConfigServerSource}, err

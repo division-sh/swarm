@@ -28732,6 +28732,8 @@ cli_specification:
       source_free_rule: >
         Receiving the invocation root to resolve config or an explicit file/output operand does not authorize contracts
         discovery. Help, version, completion, remote/API, and other source-free forms remain source-free.
+        For API target selection only, the CLI may check for the presence of manifest.yaml in the invocation directory
+        or its ancestors to tell inside from outside a project, without reading any source or changing the invocation root.
     local_target_resolution_authority:
       implementation_status: implemented_first_slice
       implementation_owner: internal/cliapp local target diagnostic resolver

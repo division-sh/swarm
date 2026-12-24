@@ -79,6 +79,7 @@ type rootCommandOptions struct {
 	invocationRoot         InvocationRoot
 	apiCommandClass        cliAPICommandClass
 	apiCommandName         string
+	apiTargetNotice        func(cliAPITargetResolution)
 	disableLocalTargeting  bool
 	httpClient             *http.Client
 	input                  io.Reader
@@ -150,6 +151,9 @@ func newCLIAPIClient(opts rootCommandOptions) (*cliAPIClient, error) {
 	settings, err := resolveCLIAPISettings(opts)
 	if err != nil {
 		return nil, err
+	}
+	if opts.apiTargetNotice != nil {
+		opts.apiTargetNotice(settings.target)
 	}
 	client := opts.httpClient
 	if client == nil {
