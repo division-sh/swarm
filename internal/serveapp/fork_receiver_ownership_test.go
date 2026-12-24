@@ -728,6 +728,7 @@ func runForkReceiverOwnershipJourney(t *testing.T, backend servedparity.Backend,
 			t.Fatal("missing actual fork executor")
 		}
 		beforeRefusal := snapshotForkReceiverApplication(t, rt)
+		const want = "This fork can't be made with these flow files: `missing` at missing/schema.yaml:2:1 is new, and a fork can't add a sub-flow yet. Fork with files that don't add it."
 		for attempt := 0; attempt < 2; attempt++ {
 			result, err := family.Execute(selectedCtx, runforkexecution.SelectedContractExecutionRequest{
 				SourceRunID: seed.RunID, At: frontier, ExpectedBundleHash: selectedHash,
@@ -735,7 +736,7 @@ func runForkReceiverOwnershipJourney(t *testing.T, backend servedparity.Backend,
 				ContractSelection: runfork.RunForkContractSelection{Mode: runfork.RunForkContractSelectionModeBundleHash, BundleHash: selectedHash},
 				AgentRuntime:      rt.ForkRuntime,
 			})
-			if err == nil || err.Error() != "selected static receiver lacks its exact captured constructor" || result.ExecutedEventCount != 0 || result.Materialization.ForkRunID != "" {
+			if err == nil || err.Error() != want || result.ExecutedEventCount != 0 || result.Materialization.ForkRunID != "" {
 				t.Fatalf("required missing receiver must reject before materialization: executions=%d child=%q err=%v", result.ExecutedEventCount, result.Materialization.ForkRunID, err)
 			}
 			if after := snapshotForkReceiverApplication(t, rt); !reflect.DeepEqual(beforeRefusal, after) {
