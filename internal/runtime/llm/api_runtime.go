@@ -296,7 +296,7 @@ func (r *AnthropicAPIRuntime) continueSession(ctx context.Context, s *Session, m
 		reqJSON = payload
 	}
 	latency := time.Since(start)
-	completionUsage := apiCompletionUsageFromRaw(rawResp, "input_tokens", "output_tokens")
+	completionUsage := anthropicMessagesUsageFromRaw(rawResp)
 
 	if lastErr != nil {
 		turn := enrichTurnRecord(ctx, s, AgentTurnRecord{

@@ -141,6 +141,14 @@ func completionObservationDecode(raw []byte, target any) error {
 // Response parsing may fail on one field while other dimensions remain valid.
 // This projection preserves those facts without changing the execution verdict.
 func apiCompletionUsageFromRaw(raw []byte, inputField, outputField string) runtimeeffects.CompletionUsage {
+	return decodeAPICompletionUsage(raw, inputField, outputField, false)
+}
+
+func anthropicMessagesUsageFromRaw(raw []byte) runtimeeffects.CompletionUsage {
+	return decodeAPICompletionUsage(raw, "input_tokens", "output_tokens", true)
+}
+
+func decodeAPICompletionUsage(raw []byte, inputField, outputField string, anthropic bool) runtimeeffects.CompletionUsage {
 	usage := unavailableCompletionUsage()
 	if len(raw) == 0 {
 		return usage
@@ -174,9 +182,45 @@ func apiCompletionUsageFromRaw(raw []byte, inputField, outputField string) runti
 		completionObservationProblem(&usage.Evidence, "response.usage", "tokens", "invalid")
 		return usage
 	}
+	if anthropic {
+		total, read, written, ok := anthropicMessagesInput(tokens, *input)
+		if !ok {
+			completionObservationProblem(&usage.Evidence, "response.usage", "tokens", "invalid")
+			return usage
+		}
+		input = &total
+		usage.CacheReadInputTokens, usage.CacheCreationInputTokens = read, written
+		if len(usage.Evidence.Models) == 1 {
+			usage.Evidence.Models[0].CacheReadInputTokens = read
+			usage.Evidence.Models[0].CacheCreationInputTokens = written
+		}
+	}
 	usage.Exactness, usage.InputTokens, usage.OutputTokens = runtimeeffects.CompletionUsageExact, input, output
 	usage.ResolvedModel = usage.Evidence.ResolvedModel()
 	return usage.Clone()
+}
+
+// Anthropic separates cache tokens from input_tokens on the wire. Settlement
+// and its price boundary use total processed input.
+func anthropicMessagesInput(tokens map[string]json.RawMessage, total int64) (int64, *int64, *int64, bool) {
+	var read, written *int64
+	for _, field := range []struct {
+		key string
+		dst **int64
+	}{{"cache_read_input_tokens", &read}, {"cache_creation_input_tokens", &written}} {
+		if raw := tokens[field.key]; len(raw) != 0 {
+			if err := completionObservationDecode(raw, field.dst); err != nil {
+				return 0, nil, nil, false
+			}
+			if count := *field.dst; count != nil {
+				if *count < 0 || *count > math.MaxInt64-total {
+					return 0, nil, nil, false
+				}
+				total += *count
+			}
+		}
+	}
+	return total, read, written, true
 }
 
 func completionDuplicateFields(raw []byte) (map[string]bool, error) {
