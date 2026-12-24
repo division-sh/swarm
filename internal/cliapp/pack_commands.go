@@ -151,7 +151,7 @@ func newImportPackCommand(invocationRoot InvocationRoot, root rootCommandOptions
 		Use: "import <name>", Short: "Copy a flow or provider into the selected flow.", Args: argcount.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 0 {
-				return returnCLIValidationError(cmd.ErrOrStderr(), fmt.Errorf("name a flow or provider to import. Browse the Hive at %s", packartifact.HiveAddress))
+				return returnCLIValidationError(cmd.ErrOrStderr(), fmt.Errorf("Name what to copy: swarm import <name>. See what exists: swarm hive"))
 			}
 			result, err := runPackageImport(cmd.Context(), opts, args[0])
 			if err != nil {
