@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -290,6 +291,49 @@ func TestUnifiedConfigAllowsProviderLimitsDynamicProfilesAndModels(t *testing.T)
 	}
 	if _, ok := got.Config.LLM.ProviderLimits["anthropic"].Models["gpt-4.1"]; !ok {
 		t.Fatalf("provider limit model key gpt-4.1 missing: %#v", got.Config.LLM.ProviderLimits["anthropic"].Models)
+	}
+}
+
+func TestUnifiedConfigModelPrices(t *testing.T) {
+	isolateCLIAPIConfigEnv(t)
+	const prefix = "budget:\n  model_prices:\n    anthropic:\n      test-model.1:\n"
+	for _, row := range []struct {
+		name, body, refusal string
+	}{
+		{"configured", prefix + "        input: 0\n        output: 1.25\n", ""},
+		{"extra field", prefix + "        input: 0\n        output: 1\n        cached_input: 0\n", "unknown config key"},
+		{"quoted rate", prefix + "        input: '0'\n        output: 1\n", "must be a YAML number"},
+		{"missing output", prefix + "        input: 0\n", "output must be a finite nonnegative number"},
+		{"not a model mapping", "budget: {model_prices: {anthropic: []}}\n", "must be a YAML mapping"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "swarm.yaml")
+			writeRuntimeConfigText(t, path, row.body)
+			got, err := loadUnifiedConfigForTest(t, unifiedConfigLoadOptions{ExplicitPath: path})
+			if row.refusal == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				price, known := got.Config.Budget().ConfiguredModelPrice("anthropic", "test-model.1")
+				if !known || price.Input != 0 || price.Output != 1.25 {
+					t.Fatalf("configured price = %+v, known = %v", price, known)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("config error = %v, want %q", err, row.refusal)
+			}
+			if row.name == "extra field" {
+				if len(got.Diagnostics) != 1 {
+					t.Fatalf("diagnostics = %+v", got.Diagnostics)
+				}
+				diagnostic := got.Diagnostics[0]
+				if diagnostic.Kind != unifiedConfigDiagnosticUnknownKey || diagnostic.Key != "budget.model_prices.anthropic.test-model.1.cached_input" ||
+					diagnostic.Path != path || diagnostic.Line != 7 || diagnostic.Column == 0 || !slices.Equal(diagnostic.ValidOptions, []string{"input", "output"}) {
+					t.Fatalf("price field diagnostic lost its location or options: %+v", diagnostic)
+				}
+			}
+		})
 	}
 }
 
