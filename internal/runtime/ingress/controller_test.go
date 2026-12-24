@@ -41,6 +41,40 @@ func (p *transitionFailurePublisher) ReleaseRuntimeIngressQueue(context.Context,
 	return p.release, p.releaseErr
 }
 
+func TestRestartHoldDistinguishesBootFromReplacement(t *testing.T) {
+	defer syncRuntimeBus(StatusRunning)
+	ctx := t.Context()
+	for _, cause := range []string{"ordinary", "boot", "safety"} {
+		t.Run(cause, func(t *testing.T) {
+			opts := Options{RestartHold: &RestartHold{}, ExecutionPosture: executionposture.Live}
+			start := func(state Status) *Controller {
+				c := NewController(nil, nil, opts)
+				c.memory, c.memoryInit = State{Status: state}, true
+				if err := c.SyncState(ctx); err != nil {
+					t.Fatal(err)
+				}
+				return c
+			}
+			initial := StatusRunning
+			if cause == "boot" {
+				initial = StatusPaused
+			}
+			c := start(initial)
+			if cause == "safety" {
+				if _, err := c.SafetyPause(ctx, TransitionRequest{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replacement := start(StatusPaused)
+			result, err := replacement.Resume(ctx, TransitionRequest{})
+			want := cause != "ordinary"
+			if err != nil || result.RestartRequired != want || c.RestartRequired() != want || start(StatusRunning).RestartRequired() != want {
+				t.Fatalf("resume: %+v, want restart=%v, err=%v", result, want, err)
+			}
+		})
+	}
+}
+
 func TestSafetyPauseAndResumePreserveInboundLineage(t *testing.T) {
 	runID, parentID := uuid.NewString(), uuid.NewString()
 	inbound := eventtest.RunCreatingRootIngressWithMode(
