@@ -16,7 +16,6 @@ import (
 
 type flowRunMutation interface {
 	Create(context.Context, runtimerunlifecycle.CreateRequest) (runtimerunlifecycle.MutationDisposition, error)
-	ReviseSource(context.Context, runtimerunlifecycle.SourceRevisionRequest) (runtimerunlifecycle.MutationDisposition, error)
 }
 
 func (s *RunLifecyclePostgresOwner) ReconcileFlowRun(ctx context.Context, scope runtimerunlifecycle.LiveRunScope, source runtimecorrelation.SourceArtifactFact) (runtimerunlifecycle.FlowRunReconciliation, error) {
@@ -47,21 +46,7 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 	}
 	if found {
 		if !current.Source.Matches(source) && current.State.Active() {
-			prior, err := LoadRunRootedSourceTx(ctx, tx, current.RunID, postgres)
-			if err != nil {
-				return runtimerunlifecycle.FlowRunReconciliation{}, err
-			}
-			if prior.Admission().BundleHash() != current.Source.BundleHash() {
-				return runtimerunlifecycle.FlowRunReconciliation{}, fmt.Errorf("live flow source changed before its rooted revision")
-			}
-			// The mutation admits the retained prior root before installing the
-			// independently admitted incoming root carried by the request.
-			priorContext := runtimecorrelation.WithRootAdmission(runtimecorrelation.WithSourceArtifactFact(ctx, current.Source), prior.Admission())
-			out.CommittedMutation, err = mutation.ReviseSource(priorContext, runtimerunlifecycle.SourceRevisionRequest{RunID: current.RunID, Source: source, RootAdmission: root})
-			if err != nil {
-				return runtimerunlifecycle.FlowRunReconciliation{}, err
-			}
-			out.Source = source
+			return out, fmt.Errorf("landing run %s has not completed its bundle upgrade", current.RunID)
 		}
 		if current.State == runtimerunlifecycle.StateLive {
 			if err := storedata.BindLiveRunHeadsTx(ctx, tx, current.RunID, source.BundleHash(), postgres, time.Now().UTC()); err != nil {

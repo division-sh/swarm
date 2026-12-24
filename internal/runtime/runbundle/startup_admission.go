@@ -57,6 +57,10 @@ func AdmitPinnedSources(ctx context.Context, reader UpgradeReader, candidate sem
 	}
 	hash := root.BundleHash
 	plan := &UpgradePlan{BundleHash: hash, Runs: map[string]string{}, Sources: map[string]semanticview.Source{hash: candidate}}
+	landingScopes := make(map[string]bool)
+	for _, flow := range candidate.FlowScopes() {
+		landingScopes[flowidentity.ScopeKey(candidate, flow.ID)] = true
+	}
 	availabilities, err := reader.ActiveNonStandingRunBundleAvailabilities(ctx)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -69,7 +73,8 @@ func AdmitPinnedSources(ctx context.Context, reader UpgradeReader, candidate sem
 		if !available.Available() {
 			return nil, fmt.Errorf("bundle upgrade source unavailable: %s", available.DetailString())
 		}
-		if available.Status == string(runlifecycle.StatePaused) {
+		// Serve moves a paused run only when the candidate serves its landing scope.
+		if available.Status == string(runlifecycle.StatePaused) && (available.LandingFlowPath == "" || !landingScopes[available.LandingFlowPath]) {
 			continue
 		}
 		current := plan.Sources[available.BundleHash]

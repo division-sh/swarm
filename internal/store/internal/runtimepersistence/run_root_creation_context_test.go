@@ -173,13 +173,18 @@ func TestS1RunCreationChecksSuppliedRootContextBothStores(t *testing.T) {
 			if _, err := selected.EnsureRootedSource(incomingContext, incoming); err != nil {
 				t.Fatal(err)
 			}
-			upgraded, err := live.ReconcileFlowRun(incomingContext, runlifecycle.LiveRunScope{FlowPath: "."}, incomingFact)
-			if err != nil || upgraded.Created || upgraded.RunID != reconciled.RunID || upgraded.CommittedMutation != runlifecycle.MutationApplied {
-				t.Fatalf("incoming root could not revise its exact retained landing: %+v, %v", upgraded, err)
+			if result, err := live.ReconcileFlowRun(incomingContext, runlifecycle.LiveRunScope{FlowPath: "."}, incomingFact); err == nil || result.CommittedMutation == runlifecycle.MutationApplied {
+				t.Fatalf("reconciliation bypassed the ordinary upgrade: %+v, %v", result, err)
+			}
+			requireRunRoot(t, correct, selected, reconciled.RunID, sourceB)
+			if disposition, err := selected.ReviseRunSource(correct, runlifecycle.SourceRevisionRequest{
+				RunID: reconciled.RunID, Source: incomingFact, RootAdmission: incoming.Admission(),
+			}); err != nil || disposition != runlifecycle.MutationApplied {
+				t.Fatalf("could not install the new root through its explicit owner: %s, %v", disposition, err)
 			}
 			requireRunRoot(t, incomingContext, selected, reconciled.RunID, incoming)
 			replayed, err := live.ReconcileFlowRun(incomingContext, runlifecycle.LiveRunScope{FlowPath: "."}, incomingFact)
-			if err != nil || replayed.RunID != upgraded.RunID || replayed.Created || replayed.CommittedMutation != runlifecycle.MutationExactNoop {
+			if err != nil || replayed.RunID != reconciled.RunID || replayed.Created || replayed.CommittedMutation != runlifecycle.MutationExactNoop {
 				t.Fatalf("exact incoming-root replay mutated the landing: %+v, %v", replayed, err)
 			}
 		})

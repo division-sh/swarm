@@ -140,7 +140,8 @@ func listActiveNonStanding(ctx context.Context, q interface {
 	query := `
 		SELECT run_id::text, status, bundle_hash, source_root_directory,
 		       EXISTS (SELECT 1 FROM source_artifacts a WHERE a.bundle_hash = runs.bundle_hash),
-		       EXISTS (SELECT 1 FROM source_root_admissions a WHERE a.bundle_hash = runs.bundle_hash AND a.root_directory = runs.source_root_directory)
+		       EXISTS (SELECT 1 FROM source_root_admissions a WHERE a.bundle_hash = runs.bundle_hash AND a.root_directory = runs.source_root_directory),
+		       COALESCE(CASE WHEN landing_run THEN flow_path END, '')
 		FROM runs
 		WHERE status IN ($1, $2, $3)
 		ORDER BY run_id
@@ -161,6 +162,7 @@ type availabilityRow struct {
 	Status                string
 	BundleHash            string
 	RootDirectory         string
+	LandingFlowPath       string
 	RootAdmissionPresent  bool
 	SourceArtifactPresent bool
 }
@@ -175,7 +177,7 @@ func scanAvailabilities(rows rowIterator) ([]runtimerunbundle.Availability, erro
 	var result []runtimerunbundle.Availability
 	for rows.Next() {
 		var row availabilityRow
-		if err := rows.Scan(&row.RunID, &row.Status, &row.BundleHash, &row.RootDirectory, &row.SourceArtifactPresent, &row.RootAdmissionPresent); err != nil {
+		if err := rows.Scan(&row.RunID, &row.Status, &row.BundleHash, &row.RootDirectory, &row.SourceArtifactPresent, &row.RootAdmissionPresent, &row.LandingFlowPath); err != nil {
 			return nil, fmt.Errorf("scan active non-standing run bundle availability: %w", err)
 		}
 		availability, err := classify(row)
@@ -194,6 +196,7 @@ func classify(row availabilityRow) (runtimerunbundle.Availability, error) {
 	availability := runtimerunbundle.Availability{
 		RunID:                 strings.TrimSpace(row.RunID),
 		Status:                strings.TrimSpace(row.Status),
+		LandingFlowPath:       row.LandingFlowPath,
 		BundleHash:            row.BundleHash,
 		RootReference:         sourceartifact.RootAdmissionReference{BundleHash: row.BundleHash, RootDirectory: row.RootDirectory},
 		RootAdmissionPresent:  row.RootAdmissionPresent,
