@@ -1138,7 +1138,7 @@ func executePreparedActivityHTTPTool(ctx context.Context, prepared preparedActiv
 		parsed = runtimemanagedcredentials.RedactValue(parsed, prepared.secrets...)
 		if prepared.managedAuth != nil && resp.StatusCode == http.StatusUnauthorized && !refreshedAfterUnauthorized {
 			refreshedAfterUnauthorized = true
-			token, record, refreshErr := prepared.managedAuth.TokenSource.Refresh(ctx, prepared.managedAuth.StoreKey, prepared.managedAuth.Token)
+			token, record, refreshErr := prepared.managedAuth.TokenSource.Refresh(ctx, prepared.managedAuth.Request, prepared.managedAuth.Token)
 			if failure := runtimemanagedcredentials.InterruptedRenewalFailure(refreshErr, "activity-runtime", "refresh_managed_credential", prepared.toolName, append(prepared.secrets, record.SecretValues()...)...); failure != nil {
 				return nil, failure
 			}
@@ -1237,6 +1237,7 @@ type activityManagedHTTPAuth struct {
 	Header      string
 	Prefix      string
 	TokenSource *runtimemanagedcredentials.TokenSource
+	Request     runtimemanagedcredentials.AccessTokenRequest
 }
 
 func (a *activityManagedHTTPAuth) SecretValues() []string {
@@ -1288,14 +1289,15 @@ func (d pipelineActivityDispatcher) resolveActivityManagedCredential(ctx context
 		HTTPClient:     client,
 		DifferentOwner: runtimeeffects.OwnerPipelineActivity,
 	}
-	token, record, err := tokenSource.AccessToken(ctx, runtimemanagedcredentials.AccessTokenRequest{
+	request := runtimemanagedcredentials.AccessTokenRequest{
 		Key:            storeKey,
 		GrantType:      ref.GrantType(),
 		Scopes:         ref.Scopes(),
 		GrantModel:     ref.GrantModel(),
 		TokenRequest:   ref.TokenRequest(),
 		InstallationID: activityManagedCredentialInputValue(intent.Input, ref.InstallationIDInput()),
-	})
+	}
+	token, record, err := tokenSource.AccessToken(ctx, request)
 	if failure := runtimemanagedcredentials.InterruptedRenewalFailure(err, "activity-runtime", "access_managed_credential", intent.Tool, record.SecretValues()...); failure != nil {
 		return nil, failure
 	}
@@ -1310,6 +1312,7 @@ func (d pipelineActivityDispatcher) resolveActivityManagedCredential(ctx context
 		Header:      ref.Header(),
 		Prefix:      ref.Prefix(),
 		TokenSource: tokenSource,
+		Request:     request,
 	}, nil
 }
 

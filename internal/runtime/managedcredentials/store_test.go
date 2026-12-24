@@ -686,6 +686,13 @@ func TestTokenSourceRefreshUsesBasicJSONTokenRequestProfileAndRotatesRefreshToke
 	}))
 	defer server.Close()
 
+	profile := managedcredentialmodel.TokenRequestProfile{
+		ClientAuth: managedcredentialmodel.TokenClientAuthBasic,
+		Body:       managedcredentialmodel.TokenBodyJSON,
+		StaticHeaders: map[string]string{
+			"Notion-Version": "2026-03-11",
+		},
+	}
 	store := NewMemoryStore(Record{
 		Key:          "notion_oauth",
 		Provider:     "notion",
@@ -694,19 +701,13 @@ func TestTokenSourceRefreshUsesBasicJSONTokenRequestProfileAndRotatesRefreshToke
 		ClientID:     "notion-client",
 		ClientSecret: "notion-secret",
 		GrantModel:   managedcredentialmodel.GrantModelWorkspace,
-		TokenRequest: managedcredentialmodel.TokenRequestProfile{
-			ClientAuth: managedcredentialmodel.TokenClientAuthBasic,
-			Body:       managedcredentialmodel.TokenBodyJSON,
-			StaticHeaders: map[string]string{
-				"Notion-Version": "2026-03-11",
-			},
-		},
+		TokenRequest: profile,
 		AccessToken:  "expired-access",
 		RefreshToken: "old-refresh",
 		Status:       StatusConnected,
 	})
 	source := TokenSource{Store: store}
-	token, record, err := source.Refresh(ctx, "notion_oauth", "expired-access")
+	token, record, err := source.Refresh(ctx, AccessTokenRequest{Key: "notion_oauth", TokenRequest: profile}, "expired-access")
 	if err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
@@ -925,7 +926,7 @@ func TestTokenSourceRefreshFailureFailsClosedAndRedactsSecrets(t *testing.T) {
 		Status:       StatusConnected,
 	})
 	source := TokenSource{Store: store}
-	_, record, err := source.Refresh(ctx, "github", "access-secret")
+	_, record, err := source.Refresh(ctx, AccessTokenRequest{Key: "github"}, "access-secret")
 	if err == nil {
 		t.Fatal("Refresh error = nil, want fail-closed error")
 	}
@@ -973,7 +974,7 @@ func TestTokenSourceRefreshFailurePropagatesFailureStatePersistenceError(t *test
 		err:   errors.New("database locked while writing client-secret and refresh-secret"),
 	}
 	source := TokenSource{Store: store}
-	_, record, err := source.Refresh(ctx, "github", "access-secret")
+	_, record, err := source.Refresh(ctx, AccessTokenRequest{Key: "github"}, "access-secret")
 	if err == nil {
 		t.Fatal("Refresh error = nil, want persistence failure surfaced")
 	}
