@@ -87,8 +87,15 @@ func TestClaudeContinuationCharacterization(t *testing.T) {
 			actor, _ := actors.ActorFromContext(ctx)
 			actor.NativeTools.FileIO = tc.native
 			ctx = actors.WithActor(ctx, actor)
+			if _, bounded := ctx.Deadline(); bounded || actor.EffectiveEntityID() != "" {
+				t.Fatal("the turn needs an agent without an entity and no deadline of its caller")
+			}
+			started := time.Now()
 			response, err := conv.RunManaged(ctx, agentframe.TurnDraft{Kind: agentframe.TurnInitial, Event: testManagedEvent(actor.ID)})
 			settlements := base.CompletionSettlementsForAdapter("claude_cli")
+			if took := time.Since(started); tc.mode == "timeout" && took > 15*time.Second {
+				t.Fatalf("the set 500ms ended the call only after %s", took)
+			}
 			if tc.mode != "success" {
 				if response != nil || err == nil || engine.FailureDispositionFor(err) != engine.FailureDispositionTerminal || len(settlements) != 1 || settlements[0].Settlement.State != effects.StateOutcomeUncertain {
 					t.Fatalf("failure response=%+v err=%v settlements=%+v", response, err, settlements)
