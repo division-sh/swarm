@@ -9,10 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/division-sh/swarm/internal/packartifact"
-	"github.com/division-sh/swarm/internal/sourceartifact"
-	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
 )
 
 func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
@@ -33,7 +29,7 @@ func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
 	source := filepath.Join(base, "source")
 	copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "examples/routing/root-ingress"), source)
 	verifyArgs := []string{"verify", source, "--portable", "--json"}
-	readInventory := func(t *testing.T, cwd string, env, selector []string) inventory {
+	readVerification := func(t *testing.T, cwd string, env, selector []string) (inventory, string) {
 		t.Helper()
 		args := append(append([]string(nil), verifyArgs...), selector...)
 		result := runReleaseCommand(t, goldenStartupTimeout, cwd, env, "", binary, args...)
@@ -42,11 +38,12 @@ func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
 			ValidationScope string    `json:"validation_scope"`
 			LiveReadiness   string    `json:"live_readiness"`
 			PackInventory   inventory `json:"pack_inventory"`
+			BundleHash      string    `json:"bundle_hash"`
 		}
 		if err := json.Unmarshal([]byte(result.output), &report); err != nil || result.err != nil || !report.OK || report.ValidationScope != "structural" || report.LiveReadiness != "not_evaluated" {
 			t.Fatalf("compiled portable verification: command=%v json=%v\n%s", result.err, err, result.output)
 		}
-		return report.PackInventory
+		return report.PackInventory, report.BundleHash
 	}
 	initial := runReleaseCommand(t, goldenStartupTimeout, base, goldenProcessEnv(t, base, "", 1), "", binary, "describe", "pack", "--json")
 	var embedded inventory
@@ -86,12 +83,13 @@ func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
 				want.Packs = append(want.Packs, pack)
 			}
 			writeReleaseFile(t, configPath, strings.Join(lines, "\n")+"\n")
-			selected, err := packartifact.LoadDevelopmentPlatformPackInventory(packfixture.PlatformVersion, want.BaseDirectories, packfixture.EmbeddedBase(t))
-			if err != nil {
-				t.Fatal(err)
+			result := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, append([]string{"describe", "pack", "--json"}, selector...)...)
+			var selected inventory
+			if err := json.Unmarshal([]byte(result.output), &selected); err != nil || result.err != nil || selected.BaseDigest == "" || selected.EffectiveDigest != selected.BaseDigest {
+				t.Fatalf("compiled selected inventory: command=%v json=%v\n%s", result.err, err, result.output)
 			}
-			want.BaseDigest, want.EffectiveDigest = selected.Digest(), selected.Digest()
-			if actual := readInventory(t, root, env, selector); !reflect.DeepEqual(actual, want) || actual.BaseDigest == embedded.BaseDigest {
+			want.BaseDigest, want.EffectiveDigest = selected.BaseDigest, selected.EffectiveDigest
+			if actual, _ := readVerification(t, root, env, selector); !reflect.DeepEqual(actual, want) || actual.BaseDigest == embedded.BaseDigest || actual.EffectiveDigest == embedded.EffectiveDigest {
 				t.Fatalf("selected-file relative pack identity and inventory: got %+v, want %+v", actual, want)
 			}
 			writeReleaseFile(t, configPath, "platform:\n  packs:\n    platform_dirs: [./missing-pack]\n")
@@ -114,7 +112,7 @@ func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
 			}
 			t.Run("replacement", func(t *testing.T) {
 				writeReleaseFile(t, configPath, "runtime:\n  recovery_on_startup: false\n")
-				if actual := readInventory(t, root, env, selector); !reflect.DeepEqual(actual, embedded) {
+				if actual, _ := readVerification(t, root, env, selector); !reflect.DeepEqual(actual, embedded) {
 					t.Fatalf("omitted override retained another document's packs: %+v", actual)
 				}
 			})
@@ -152,15 +150,12 @@ event_name: {literal: raw}
 			Providers  []provider
 			SourceHash string `json:"source_hash"`
 		}
-		captured, err := sourceartifact.AdmitDirectory(source)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal([]byte(got.output), &view); err != nil || got.err != nil || view.SourceHash != captured.BundleHash() ||
+		actual, bundleHash := readVerification(t, base, env, nil)
+		if err := json.Unmarshal([]byte(got.output), &view); err != nil || got.err != nil || bundleHash == "" || view.SourceHash != bundleHash ||
 			!reflect.DeepEqual(view.Providers, []provider{{"acme-crm", "acme-crm", "1.0.0"}, {"telegram", "telegram", "0.1.9"}}) {
-			t.Fatalf("project paths and admitted bytes: command=%v json=%v\n%s", got.err, err, got.output)
+			t.Fatalf("project paths and admitted bytes: command=%v json=%v verify bundle=%q\n%s", got.err, err, bundleHash, got.output)
 		}
-		if actual := readInventory(t, base, env, nil); !reflect.DeepEqual(actual, embedded) {
+		if !reflect.DeepEqual(actual, embedded) {
 			t.Fatalf("project providers changed the installed inventory: %+v", actual)
 		}
 		writeReleaseFile(t, manifestPath, "not a pack manifest\n")
