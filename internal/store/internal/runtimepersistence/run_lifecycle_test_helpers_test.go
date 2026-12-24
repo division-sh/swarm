@@ -407,9 +407,9 @@ func requireRunningPostgresRunForTest(
 	db *sql.DB,
 	runID string,
 	startedAt time.Time,
-) {
+) context.Context {
 	t.Helper()
-	ctx = requireRunningRunForTest(t, ctx, admitTestPostgresStore(t, db), runID, startedAt)
+	return requireRunningRunForTest(t, ctx, admitTestPostgresStore(t, db), runID, startedAt)
 }
 
 func requireRunningSQLiteRunForTest(
@@ -418,13 +418,13 @@ func requireRunningSQLiteRunForTest(
 	db *sql.DB,
 	runID string,
 	startedAt time.Time,
-) {
+) context.Context {
 	t.Helper()
 	selected := NewSQLiteRuntimeStoreForTest(db)
 	if err := selected.BootstrapSchema(context.Background(), canonicalSchemaBootstrapTestRequest(t)); err != nil {
 		t.Fatalf("BootstrapSchema: %v", err)
 	}
-	ctx = requireRunningRunForTest(t, ctx, selected, runID, startedAt)
+	return requireRunningRunForTest(t, ctx, selected, runID, startedAt)
 }
 
 func ensureEphemeralRunForTest(

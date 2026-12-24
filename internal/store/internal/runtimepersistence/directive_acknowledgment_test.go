@@ -528,14 +528,13 @@ func newDirectiveAmbiguityHarness(t *testing.T, backend directiveAmbiguityBacken
 
 func newDirectiveAmbiguityHarnessInFlow(t *testing.T, backend directiveAmbiguityBackend, agent *directiveAmbiguityAgent, flowInstance string) *directiveAmbiguityHarness {
 	t.Helper()
-	h := &directiveAmbiguityHarness{original: originalStoreFixtureContext(t, testAuthorActivityContext(), backend.store)}
 	runID := uuid.NewString()
 	identity := mustTestAgentIdentityForRun(runID, agent.id, flowInstance)
 	flowID := "."
 	if flowInstance == "global" {
 		flowID = "global"
 	}
-	seedDirectiveAmbiguityRun(t, backend, runID)
+	h := &directiveAmbiguityHarness{original: seedDirectiveAmbiguityRun(t, backend, runID)}
 	faults := &faultingDirectiveIntegrationStore{directiveIntegrationStore: backend.store}
 	bus, err := newStoreTestEventBus(t, faults, runtimebus.EventBusOptions{
 		PipelineObligations: pipelineObligationOwnerForFixture(backend.store),
@@ -696,9 +695,9 @@ func (h *directiveAmbiguityHarness) reserveKeylessPrepared(t *testing.T) runtime
 	return reserved.Operation
 }
 
-func seedDirectiveAmbiguityRun(t *testing.T, backend directiveAmbiguityBackend, runID string) {
+func seedDirectiveAmbiguityRun(t *testing.T, backend directiveAmbiguityBackend, runID string) context.Context {
 	t.Helper()
-	requireRunFixtureForTest(t, originalStoreFixtureContext(t, testAuthorActivityContext(), backend.store), backend.store, semanticRunFixture{Origin: semanticScenarioSetupRunOriginForTest(), RunID: runID})
+	return requireRunFixtureForTest(t, originalStoreFixtureContext(t, testAuthorActivityContext(), backend.store), backend.store, semanticRunFixture{Origin: semanticScenarioSetupRunOriginForTest(), RunID: runID})
 }
 
 func installDirectiveRejectStateTrigger(t *testing.T, backend directiveAmbiguityBackend, state runtimeagentcontrol.DirectiveOperationState) func() {
