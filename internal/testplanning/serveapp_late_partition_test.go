@@ -65,9 +65,10 @@ func serveappLateSplitEnvelopes() map[string]UnitPolicy {
 			CountMode: "count-1", EnvironmentIDs: managedEnvironmentIDs(), BudgetClass: "full",
 		},
 		otherLateLifecycle: {
-			Packages:  []string{"github.com/division-sh/swarm/internal/serveapp"},
-			Run:       `^Test([J-LNOQ].*|Issue2394(Held.*|Served(F.*|S.*)|Stop.*|Selected.*)|Issue2564(DecisionCard.*|Served(H3.*|M33.*))|Inbound.*)$`,
-			CountMode: "count-1", EnvironmentIDs: managedEnvironmentIDs(), BudgetClass: "full",
+			Packages:         []string{"github.com/division-sh/swarm/internal/serveapp"},
+			Run:              `^Test([J-LNOQ].*|Issue2394(Held.*|Served(F.*|S.*)|Stop.*|Selected.*)|Issue2564(DecisionCard.*|Served(H3.*|M33.*))|Inbound.*)$`,
+			RequiredChildren: map[string][]string{"TestLifecycleBundleTreeUpgradeAdmissionBothStores": {"default_sqlite", "explicit_postgres"}},
+			CountMode:        "count-1", EnvironmentIDs: managedEnvironmentIDs(), BudgetClass: "full",
 		},
 		"serveapp-delayed-commit-preservation": {
 			Packages:         []string{"github.com/division-sh/swarm/internal/serveapp"},
