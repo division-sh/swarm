@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/division-sh/swarm/internal/store/storetest"
 )
 
 func TestPausedLandingRemovedStageRefusesSourceUpgradeBothStores(t *testing.T) {
@@ -103,24 +101,7 @@ inputs: [probe.seed, probe.review]
 			refused(verify.err, verify.output)
 			next := startReleaseServe(t, spec)
 			refused(next.waitReady(ctx), next.output.String())
-			inspection, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rows, err := storetest.DecodeSelectedForkSnapshotRows(providerCrashFullRows(t, inspection)["runs"])
-			if closeErr := inspection.Close(); err != nil || closeErr != nil {
-				t.Fatalf("inspect refused run: %v / %v", err, closeErr)
-			}
-			var intact bool
-			for _, row := range rows {
-				id, _ := row["run_id"].Text()
-				stored, _ := row["bundle_hash"].Text()
-				status, _ := row["status"].Text()
-				intact = intact || (id == run && stored == hash && status == "paused")
-			}
-			if !intact {
-				t.Fatal("refusal changed the paused landing run or its source")
-			}
+			requirePausedLandingRunUnchanged(t, backend, location, run, hash)
 			writeStage("pending", "done", "accepted")
 			restored := ready()
 			if err := restored.rpc.call(ctx, "run.continue", map[string]any{"run_id": run, "idempotency_key": "continue-stage"}, new(map[string]any)); err != nil {
