@@ -144,13 +144,13 @@ func (a *Adapter) adoptRunDeliveries(ctx context.Context, tx *sql.Tx, attempt *m
 		if !runbundle.AwaitingAdoption(record.Snapshot) {
 			continue
 		}
-		event, reason, err := adoptionEligibility(ctx, tx, sqlite, source, record, runID)
+		eventType, reason, err := adoptionEligibility(ctx, tx, sqlite, source, record, runID)
 		if err != nil {
 			return nil, err
 		}
 		if reason != "" {
 			if count == 0 {
-				first = fmt.Sprintf("%s for %s: %s", event.Type(), record.Route.Recipient.LocalID(), reason)
+				first = fmt.Sprintf("%s for %s: %s", eventType, record.Route.Recipient.LocalID(), reason)
 			}
 			count++
 			continue
@@ -183,7 +183,7 @@ func (a *Adapter) adoptDelivery(ctx context.Context, tx *sql.Tx, authority deliv
 	return err
 }
 
-func adoptionEligibility(ctx context.Context, tx *sql.Tx, sqlite bool, source semanticview.Source, record deliveryRecord, runID string) (events.Event, string, error) {
+func adoptionEligibility(ctx context.Context, tx *sql.Tx, sqlite bool, source semanticview.Source, record deliveryRecord, runID string) (events.EventType, string, error) {
 	var stored events.AdmittedEvent
 	var found bool
 	var err error
@@ -193,10 +193,10 @@ func adoptionEligibility(ctx context.Context, tx *sql.Tx, sqlite bool, source se
 		stored, _, found, err = eventpostgres.LoadAdmitted(ctx, tx, record.EventID)
 	}
 	if err != nil || !found || stored.Event().RunID() != runID || record.RunID != runID {
-		return events.Event{}, "", errors.Join(err, errors.New("retained delivery lacks its exact same-run event"))
+		return "", "", errors.Join(err, errors.New("retained delivery lacks its exact same-run event"))
 	}
 	reason, err := runbundle.DeliveryAdoptionReason(source, record.Snapshot, stored.Event())
-	return stored.Event(), reason, err
+	return stored.Event().Type(), reason, err
 }
 
 func adoptionNotices(ctx context.Context, tx *sql.Tx, grant startupownership.GrantEvidence, runID string, count int, first string) ([]string, error) {
