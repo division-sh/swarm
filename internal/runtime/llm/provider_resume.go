@@ -122,6 +122,10 @@ func (c *Conversation) recoverInterruptedProviderCall(ctx context.Context, previ
 			return nil, true, err
 		}
 		draft = continuation.Draft(*c.causalEvent)
+	} else if c.Session.Memory.Enabled {
+		// The stored history gains a staged result only with the turn's first
+		// settled call.
+		c.Session.pendingAsync = c.pendingAsync
 	}
 	response, err := c.continueManagedProviderCall(ctx, draft, previous, &recovery)
 	return response, true, err
