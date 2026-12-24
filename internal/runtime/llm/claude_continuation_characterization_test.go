@@ -59,6 +59,9 @@ func TestClaudeContinuationCharacterization(t *testing.T) {
 			register := turns.registerSurface
 			turns.registerSurface = func(ctx context.Context, ttl time.Duration, surface managedcapabilities.Surface) string {
 				registered++
+				if ttl < 10_000*time.Hour {
+					t.Errorf("tool access ends after %s, want with the call", ttl)
+				}
 				return register(ctx, ttl, surface)
 			}
 			turns.unregister = func(string) { unregistered++ }

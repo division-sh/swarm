@@ -18,6 +18,10 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   deleted. Ask `swarm describe pack` for the provider's declared and enforced
   capabilities.
 - Taking a sub-flow out of a run that still has instances of it is refused before the run moves. Put the sub-flow back and start again until parking is supported.
+- An agent's model call has no built-in time limit any more. Until now it was cut
+  off after 120 seconds with `anthropic`, `openai_compatible` and
+  `openai_responses`, and after one hour with `claude_cli`. Now only the agent's
+  `turn_timeout`, or a value you set in `llm.claude_cli.timeout`, limits it.
 
 ## [Unreleased]
 

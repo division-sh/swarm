@@ -50,8 +50,8 @@ func NewAnthropicAPIRuntimeWithProviderCredentials(cfg *config.Config, sessions 
 		liveSessions:  newTransientLiveSessionAcquirer(sessions),
 		conversations: conversations,
 		lockOwner:     lockOwner,
-		httpClient: &http.Client{
-			Timeout: 120 * time.Second,
+		httpClient:    &http.Client{
+			// No Timeout: only the agent's turn_timeout ends its call.
 		},
 		apiURL:            "https://api.anthropic.com/v1/messages",
 		events:            publisher,
@@ -584,7 +584,7 @@ func (r *AnthropicAPIRuntime) sendRequest(ctx context.Context, payload []byte, m
 		dispatch.state = runtimeeffects.StateTerminalFailure
 		return nil, anthropicResponse{}, dispatch, err
 	}
-	providerCtx, stopProvider := completionProviderContext(ctx, heartbeatCtx)
+	providerCtx, stopProvider := completionHTTPContext(ctx, heartbeatCtx, attempt.Attempt())
 	defer stopProvider()
 	req = req.WithContext(providerCtx)
 	if err := attempt.MarkLaunched(heartbeatCtx); !dispatch.retainCommittedMutation(err, runtimeeffects.MutationLaunch) {

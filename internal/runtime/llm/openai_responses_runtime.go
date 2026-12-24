@@ -52,8 +52,8 @@ func NewOpenAIResponsesRuntimeWithProviderCredentials(cfg *config.Config, sessio
 		liveSessions:  newTransientLiveSessionAcquirer(sessions),
 		conversations: conversations,
 		lockOwner:     lockOwner,
-		httpClient: &http.Client{
-			Timeout: 120 * time.Second,
+		httpClient:    &http.Client{
+			// No Timeout: only the agent's turn_timeout ends its call.
 		},
 		baseURL:           baseURL,
 		events:            publisher,
@@ -560,7 +560,7 @@ func (r *OpenAIResponsesRuntime) sendRequest(ctx context.Context, payload []byte
 		dispatch.state = runtimeeffects.StateTerminalFailure
 		return nil, openAIResponsesResponse{}, dispatch, err
 	}
-	providerCtx, stopProvider := completionProviderContext(ctx, heartbeatCtx)
+	providerCtx, stopProvider := completionHTTPContext(ctx, heartbeatCtx, attempt.Attempt())
 	defer stopProvider()
 	req = req.WithContext(providerCtx)
 	if err := attempt.MarkLaunched(heartbeatCtx); !dispatch.retainCommittedMutation(err, runtimeeffects.MutationLaunch) {

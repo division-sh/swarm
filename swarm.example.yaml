@@ -35,7 +35,7 @@
 #   claude_cli:
 #     command: claude # Claude CLI executable path/name.
 #     output_format: stream-json # Claude CLI output format.
-#     timeout: 1h # Claude CLI request timeout.
+#     timeout: 1h # Optional limit for one Claude CLI call; unset, only turn_timeout ends an agent's call.
 #   models:
 #     regular:
 #       anthropic: claude-sonnet-5-6 # Anthropic model to use for the regular alias.
