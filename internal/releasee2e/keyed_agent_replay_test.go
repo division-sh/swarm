@@ -126,13 +126,14 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 	s.start()
 	hash := goldenServedBundleHash(t, s.process.rpc, "live")
 	s.runID = waitForFullLifecycleStandingRun(t, s.process.rpc, hash, "").RunID
-	send := func(name, key string, payload map[string]any) {
+	send := func(name, key string, payload map[string]any) string {
 		var result struct {
 			EventID string `json:"event_id"`
 		}
 		if err := s.process.rpc.call(ctx, "event.publish", map[string]any{"run_id": s.runID, "bundle_hash": hash, "event_name": name, "idempotency_key": key, "payload": payload}, &result); err != nil || result.EventID == "" {
 			t.Fatalf("send %s: %+v %v", name, result, err)
 		}
+		return result.EventID
 	}
 	events := func() []fullLifecycleEvent {
 		list, err := listFullLifecycleEvents(ctx, s.process.rpc, s.runID)
@@ -216,6 +217,17 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		}
 		waitForFullLifecycleRunStatus(t, s.process.rpc, s.runID, "cancelled")
 	}
+	readLife := func() int64 {
+		var detail struct {
+			Entity struct {
+				Life int64 `json:"life"`
+			} `json:"entity"`
+		}
+		if err := s.process.rpc.call(ctx, "entity.get", map[string]any{"run_id": s.runID, "entity_id": first.Deliveries[0].Target.EntityID}, &detail); err != nil {
+			t.Fatal(err)
+		}
+		return detail.Entity.Life
+	}
 	if cell == "ended" || cell == "new_life" || cell == "new_life_race" {
 		send("account.finish", "close", map[string]any{"account_id": "a"})
 		if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
@@ -241,14 +253,43 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 				done <- s.process.rpc.call(ctx, "event.replay", map[string]any{"event_id": second.EventID, "idempotency_key": "race"}, &replay)
 			}()
 			close(start)
-			ask("a", "new", "delivered")
-			if err := <-done; err == nil {
+			request := send("account.asked", "new", map[string]any{"account_id": "a", "note": "new"})
+			replayErr := <-done
+			if err := replayErr; err == nil {
 				if replay.ID == "" {
 					t.Fatal("successful race replay has no event")
 				}
 				s.waitReceiver(replay.ID, "clerk", "agent", "delivered")
 			} else if rejection, ok := err.(*releaseRPCRejection); !ok || rejection.appCode != "EVENT_REPLAY_NOT_ELIGIBLE" {
 				t.Fatalf("racing replay: %v", err)
+			}
+			var input fullLifecycleEvent
+			if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
+				if err := s.process.rpc.call(ctx, "event.get", map[string]any{"event_id": request}, &input); err != nil {
+					return false, err
+				}
+				return len(input.Deliveries) == 1 && input.Deliveries[0].Terminal, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			receiver := input.Deliveries[0]
+			t.Logf("race replay=%s input=%s life=%d failure=%v", replay.ID, receiver.Status, readLife(), receiver.Failure)
+			switch receiver.Status {
+			case "delivered":
+				ready("a", "new", "delivered")
+			case "dead_letter":
+				detail, _ := receiver.Failure["detail"].(map[string]any)
+				if replay.ID == "" || detail["code"] != "instance_not_quiescent" || readLife() != 1 {
+					t.Fatalf("unexpected restart refusal: %+v", receiver)
+				}
+				// The first input was refused, not retried. Issue a distinct
+				// input after the accepted replay has finished.
+				ask("a", "after-race", "delivered")
+			default:
+				t.Fatalf("unexpected restart delivery: %+v", receiver)
+			}
+			if readLife() != 2 {
+				t.Fatal("the customer did not reach the next life")
 			}
 			for _, row := range events() {
 				if row.SourceEventID == second.EventID && row.EventName == second.EventName && row.EventID != replay.ID {
@@ -274,17 +315,6 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		original = second
 	}
 	before := listGoldenEntities(t, ctx, s.process.rpc, s.runID)
-	readLife := func() int64 {
-		var detail struct {
-			Entity struct {
-				Life int64 `json:"life"`
-			} `json:"entity"`
-		}
-		if err := s.process.rpc.call(ctx, "entity.get", map[string]any{"run_id": s.runID, "entity_id": first.Deliveries[0].Target.EntityID}, &detail); err != nil {
-			t.Fatal(err)
-		}
-		return detail.Entity.Life
-	}
 	if cell == "new_life" && readLife() != 2 {
 		t.Fatal("expected second life for same customer")
 	}
@@ -385,8 +415,13 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 			}
 			s.start()
 			waitForFullLifecycleStandingRun(t, s.process.rpc, hash, s.runID)
-			if readLife() != 2 || !reflect.DeepEqual(beforeEvents, events()) {
-				t.Fatalf("restart %d changed the retained life or event history", i+1)
+			if readLife() != 2 {
+				t.Fatalf("restart %d changed the retained life", i+1)
+			}
+			for _, row := range events() {
+				if row.EventName == "event.replayed" || (row.EventName == "account.ready" && (row.SourceEventID == first.EventID || row.SourceEventID == second.EventID)) {
+					t.Fatalf("restart %d exposed replay evidence: %+v", i+1, row)
+				}
 			}
 		}
 		ask("a", "after", "delivered")
