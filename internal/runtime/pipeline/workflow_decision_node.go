@@ -51,6 +51,16 @@ func (pc *PipelineCoordinator) executeClaimedPlatformNode(ctx context.Context, e
 	}, outcome, err
 }
 
+func platformNodeFailure(outcome runtimepipelineobligation.ExecutionOutcome) *runtimefailures.Envelope {
+	if retry, ok := outcome.RetryRelease(); ok {
+		return retry.Failure()
+	}
+	if disposition, ok := outcome.Disposition(); ok && !disposition.Successful() {
+		return disposition.Failure()
+	}
+	return nil
+}
+
 func commitPlatformNodeRoute[T any](
 	ctx context.Context, eventID string,
 	write func(*WorkflowEngineDeliverySuccess) (T, error),

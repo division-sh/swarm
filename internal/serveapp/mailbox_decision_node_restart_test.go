@@ -242,32 +242,55 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 						t.Fatalf("expected the exact node receiver, found %+v", input.Deliveries)
 					}
 					delivery := input.Deliveries[0]
+					reason := "decision_card_bundle_unavailable"
+					if cut == "retry_activity" {
+						reason = "activity_contract_pin_unavailable"
+					}
 					attempts, err := storetest.ReadDeliveryAttemptDiagnosticRows(t.Context(), reader, delivery.DeliveryID)
 					if result.Err != nil || result.Envelope.Error != nil || delivery.Status != "failed" || !delivery.RetryScheduled || delivery.RetryCount != 1 || calls.Load() != 0 ||
-						len(attempts) != 1 || attempts[0].Version != 1 || attempts[0].Closure != "settled" || attempts[0].Outcome != "retry_scheduled" || err != nil {
+						len(attempts) != 1 || attempts[0].Version != 1 || attempts[0].Closure != "settled" || attempts[0].Outcome != "retry_scheduled" || attempts[0].Reason != reason || err != nil {
 						t.Fatalf("unavailable node was not acknowledged as a retry: delivery=%+v attempts=%+v response=%+v err=%v", delivery, attempts, result, err)
 					}
 					if err := first.kill(); err != nil || first.waitError() == nil {
 						t.Fatalf("kill with durable retry waiting: %v", err)
 					}
-					_, endpoint = start(false)
+					second, endpoint := start(false)
 					deadline := time.Now().Add(20 * time.Second)
 					for time.Now().Before(deadline) {
 						restored := decisionNodeEvent(t, endpoint, seed.RunID, receiver)
 						if len(restored.Deliveries) == 1 && restored.Deliveries[0].Status == "delivered" {
 							outcome := decisionNodeEvent(t, endpoint, seed.RunID, product)
-							attempts, err := storetest.ReadDeliveryAttemptDiagnosticRows(t.Context(), reader, delivery.DeliveryID)
-							count, receiptErr := storetest.CountPipelineEventReceiptStorage(t.Context(), reader, outcome.EventID)
-							if restored.EventID != input.EventID || restored.Deliveries[0].DeliveryID != delivery.DeliveryID ||
-								len(attempts) != 2 || attempts[1].Version != 2 || attempts[1].Closure != "settled" || attempts[1].Outcome != "delivered" ||
-								count != 1 || calls.Load() != wantCalls || errors.Join(err, receiptErr) != nil {
-								t.Fatalf("retry after process death: attempts=%+v receipts=%d calls=%d err=%v", attempts, count, calls.Load(), errors.Join(err, receiptErr))
+							if restored.EventID != input.EventID || restored.Deliveries[0].DeliveryID != delivery.DeliveryID || calls.Load() != wantCalls {
+								t.Fatalf("retry changed identity or call count: input=%+v calls=%d", restored, calls.Load())
 							}
-							return
+							var received bool
+							err = reader.InspectSnapshot(t.Context(), func(ctx context.Context) error {
+								attempts, err := storetest.ReadDeliveryAttemptDiagnosticRows(ctx, reader, delivery.DeliveryID)
+								count, receiptErr := storetest.CountPipelineEventReceiptStorage(ctx, reader, outcome.EventID)
+								if err == nil && receiptErr == nil && count == 0 {
+									return nil
+								}
+								if len(attempts) != 2 || attempts[1].Version != 2 || attempts[1].Closure != "settled" || attempts[1].Outcome != "delivered" ||
+									count != 1 || errors.Join(err, receiptErr) != nil {
+									return fmt.Errorf("retry after process death: attempts=%+v receipts=%d err=%v", attempts, count, errors.Join(err, receiptErr))
+								}
+								receipt, err := storetest.ReadExactPipelineReceiptOutcomeReason(ctx, reader, outcome.EventID)
+								received = receipt.Outcome == "success"
+								return err
+							})
+							if err != nil {
+								t.Fatal(err)
+							}
+							if received {
+								if err := second.stop(); err != nil {
+									t.Fatal(err)
+								}
+								return
+							}
 						}
 						time.Sleep(50 * time.Millisecond)
 					}
-					t.Fatal("the same node was not delivered after restart")
+					t.Fatal("the same node and its outcome did not settle after restart")
 				}
 				wait := make(chan error, 1)
 				go func() { var b [1]byte; _, err := io.ReadFull(reached, b[:]); wait <- err }()
