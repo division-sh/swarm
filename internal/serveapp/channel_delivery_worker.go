@@ -259,6 +259,9 @@ func (d *serveChannelDeliveryDispatcher) processPendingChannelAction(ctx context
 	if held.waitForTakeover(cardID, actionErr) {
 		return ackErr
 	}
+	if resolved.Action.Kind == "verdict" && cardID != "" && obsoleteCardAnswer(actionErr) {
+		_, actionErr = d.store.PlanChannelActionResponse(ctx, intent.Fact, resolved, "")
+	}
 	if resolved.Parent.Kind == runtimechannelnative.TransportDeploymentRegistration &&
 		(errors.Is(actionErr, errChannelCardSourceUnloaded) || failures.OnlyBranches(actionErr, func(branch error) bool { return branch == pipeline.ErrGateOfferChanged })) {
 		actionErr = errors.Join(actionErr, d.store.SettleUnappliedChannelAction(ctx, intent.Fact, runtimechanneldelivery.ActionRejected))
@@ -268,6 +271,21 @@ func (d *serveChannelDeliveryDispatcher) processPendingChannelAction(ctx context
 		actionErr = d.store.SettleUnappliedChannelAction(ctx, intent.Fact, runtimechanneldelivery.ActionUnsupported)
 	}
 	return errors.Join(ackErr, actionErr)
+}
+
+func obsoleteCardAnswer(err error) bool {
+	return failures.OnlyBranches(err, func(branch error) bool {
+		if branch == decisioncard.ErrSuperseded {
+			return true
+		}
+		failure, ok := branch.(*failures.Error)
+		if !ok || failure.Failure.Class != failures.ClassStaleArrival || failure.Failure.Detail.Code != "instance_restarted" {
+			return false
+		}
+		life, old := failure.Failure.Detail.Attributes["life"].(int64)
+		current, found := failure.Failure.Detail.Attributes["current_life"].(int64)
+		return old && found && life > 0 && current > life
+	})
 }
 
 func (d *serveChannelDeliveryDispatcher) processResolvedChannelAction(ctx context.Context, intent runtimechanneldelivery.PendingAction, resolved runtimechanneldelivery.ResolvedAction) error {
@@ -324,6 +342,9 @@ func (d *serveChannelDeliveryDispatcher) processResolvedChannelAction(ctx contex
 
 func (d *serveChannelDeliveryDispatcher) processCurrentCardAction(ctx context.Context, intent runtimechanneldelivery.PendingAction, resolved runtimechanneldelivery.ResolvedAction) error {
 	card, err := d.cards.GetDecisionCard(ctx, resolved.TargetCardID())
+	if err == nil && card.Status == decisioncard.StatusSuperseded && resolved.Action.Kind == "verdict" {
+		return decisioncard.ErrSuperseded
+	}
 	if errors.Is(err, decisioncard.ErrNotFound) || err == nil && card.Status != decisioncard.StatusPending {
 		return d.store.SettleUnappliedChannelAction(ctx, intent.Fact, runtimechanneldelivery.ActionStale)
 	}
@@ -509,7 +530,11 @@ func (d *serveChannelDeliveryDispatcher) processPendingInputText(ctx context.Con
 		return err
 	}
 	if progress.Complete {
-		return d.processFinalCardText(ctx, intent, selected, progress, principalID, nil)
+		err := d.processFinalCardText(ctx, intent, selected, progress, principalID, nil)
+		if obsoleteCardAnswer(err) {
+			_, err = d.store.PlanChannelTextResponse(ctx, intent.Fact, decisioncard.SupersededMessage(""), "teaching")
+		}
+		return err
 	}
 	_, err = d.store.AdvancePartialChannelInputDraftText(ctx, intent.Fact, intent.ReceivedAt, selected.DraftID)
 	return err

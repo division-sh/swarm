@@ -157,6 +157,10 @@ func buildWorkflowDecisionCard(source semanticview.Source, cadence decisioncard.
 	if err != nil {
 		return decisioncard.Card{}, fmt.Errorf("admit stage-gate owner source: %w", err)
 	}
+	anchorSource, err = anchorSource.WithLife(instance.Life)
+	if err != nil {
+		return decisioncard.Card{}, err
+	}
 	anchor, err := decisioncard.NewStageGateAnchor(decisioncard.StageGateAnchor{
 		Route:  route,
 		FlowID: anchorFlowID, EntityID: entityID.String(), Source: anchorSource, Stage: plan.Stage,
