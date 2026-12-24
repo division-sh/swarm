@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/llm"
 	"github.com/division-sh/swarm/internal/runtime/llm/selection"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runforkrevision"
 	"github.com/google/uuid"
@@ -53,7 +54,11 @@ func copyForkMemoryTx(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol
 	if err != nil || sourceID == "" {
 		return err
 	}
-	if status != "paused" && status != "cancelled" {
+	stateAtEntry, err := runlifecycle.ParseState(status)
+	if err != nil {
+		return err
+	}
+	if stateAtEntry.Active() && stateAtEntry != runlifecycle.StatePaused {
 		return &runfork.RefusalError{Name: runfork.RefusalSourceResumedDuringCopy}
 	}
 	// Only the session ended by stopping this run counts, not a prior
