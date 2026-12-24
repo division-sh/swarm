@@ -106,6 +106,31 @@ func TestServiceRegistryProvisionAdmitsLocalPostgresImage(t *testing.T) {
 
 type imageDockerFunc func(context.Context, ...string) ([]byte, error)
 
+func TestPostgresImageRetriesDockerHubTokenRefusalOnlyAtPull(t *testing.T) {
+	registry, _ := testRegistryRecord(t, ServicePrepared)
+	imageID := "sha256:" + strings.Repeat("a", 64)
+	var calls []string
+	registry.docker = imageDockerFunc(func(_ context.Context, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch len(calls) {
+		case 1, 3:
+			return nil, nil
+		case 2:
+			return []byte("failed to fetch oauth token: unexpected status from GET request to https://auth.docker.io/token: 403 Forbidden\n"), errors.New("exit status 1")
+		case 4:
+			return []byte(imageID), nil
+		default:
+			t.Fatalf("unexpected Docker call: %v", calls)
+			return nil, nil
+		}
+	})
+	got, err := registry.postgresImageID(context.Background())
+	if err != nil || got != imageID || len(calls) != 4 || calls[1] != "pull postgres:16" || calls[2] != calls[1] ||
+		!strings.HasPrefix(calls[0], "image ls ") || !strings.HasPrefix(calls[3], "image inspect ") {
+		t.Fatalf("image=%q error=%v calls=%v", got, err, calls)
+	}
+}
+
 func (f imageDockerFunc) CombinedOutput(ctx context.Context, args ...string) ([]byte, error) {
 	return f(ctx, args...)
 }

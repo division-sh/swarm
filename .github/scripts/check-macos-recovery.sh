@@ -68,6 +68,12 @@ done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg ex
   def timestamp: type == "string" and ((try (fromdateiso8601 | todateiso8601) catch null) == .);
   def skipped_without_execution: complete("skipped") and has("runner_id") and .runner_id == null and
     .steps == [] and (.started_at | timestamp) and (.completed_at | timestamp);
+  def cancelled_nightly_without_execution: .name == "Master nightly proof" and complete("cancelled") and
+    has("runner_id") and has("runner_name") and has("runner_group_id") and has("runner_group_name") and
+    ([.runner_id, .runner_name, .runner_group_id, .runner_group_name] | all(. == null)) and
+    .steps == [] and (.started_at | timestamp) and .started_at == .completed_at;
+  def absent_producer_skip: skipped_without_execution and .completed_at >= .started_at and
+    ([.runner_name, .runner_group_id, .runner_group_name] | all(. == null));
   def execution:
     if .status == "completed" and (.conclusion | type == "string" and length > 0) and
        (.started_at | timestamp) and (.completed_at | timestamp) and .completed_at >= .started_at and
@@ -80,7 +86,8 @@ done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg ex
     "Independently measured complexity ratchet", "Static checks", "SQLite local smoke", "Semantic smoke proofs"]
     + [$plan[0].batches[].id | "Go proof " + .]) as $required |
   ["Native Linux unused analysis", "Native Darwin unused analysis", "Native union unused checks"] as $skips |
-  ($skips + ["Private workspace base setup (not qualification)", "Publish generated timing model", "Publish protected-master immutable debt analysis", "Master nightly proof"]) as $nonexecution_names |
+  ["Publish generated timing model", "Publish protected-master immutable debt analysis", "Master nightly proof"] as $pr_only_skips |
+  ($skips + ["Private workspace base setup (not qualification)"] + $pr_only_skips) as $nonexecution_names |
   if length != $current then blocker("missing attempt history") else . end |
   [to_entries[] | (.key + 1) as $a | .value |
     if type != "array" or length == 0 or any(.[]; (.jobs | type) != "array") then blocker("missing jobs pages for attempt \($a)") else . end |
@@ -95,8 +102,10 @@ done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg ex
   ($source | map({key: .name, value: .}) | from_entries) as $original |
   [$jobs[] | select(.run_attempt > $producer and .name != $mac and .name != "Required test summary" and .name != $check) |
    .name as $name | $original[$name] as $prior |
-   select(if ($nonexecution_names | index($name)) != null and (.conclusion == "skipped" or $prior.conclusion == "skipped")
-          then (skipped_without_execution and ($prior | skipped_without_execution)) | not
+   select(if $prior == null and ($pr_only_skips | index($name)) != null
+          then absent_producer_skip | not
+          elif ($nonexecution_names | index($name)) != null and (.conclusion == "skipped" or $prior.conclusion == "skipped")
+          then (skipped_without_execution and ($prior | skipped_without_execution or cancelled_nightly_without_execution)) | not
           else execution as $observed | $observed == null or ($prior | execution) != $observed end)] as $rerun |
   if ($rerun|length) != 0 then blocker("not a successful macOS-only retry; jobs without matching producer execution: \($rerun | job_refs)") else . end |
   if ([$now[] | select(.name == $mac and complete("success") and .runner_id > 0 and

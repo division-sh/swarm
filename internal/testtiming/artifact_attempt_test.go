@@ -124,7 +124,8 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, fault := range []string{"", "third", "runner", "step", "null", "omitted", "mac_red", "prior_red", "missing", "foreign", "duplicate", "other_rerun", "third_rerun", "copy_null", "copy_empty", "copy_invalid_timestamp", "third_mistyped", "producer", "wrong_report", "incomplete_page", "retry_page", "exhaust_page", "bad_second_count",
-		"skip_rewritten", "skip_required", "skip_unknown", "skip_executed", "skip_failed", "skip_runner", "skip_no_runner", "skip_steps", "skip_no_steps", "skip_bad_time"} {
+		"skip_rewritten", "skip_required", "skip_unknown", "skip_executed", "skip_failed", "skip_runner", "skip_no_runner", "skip_steps", "skip_no_steps", "skip_bad_time",
+		"nightly_cancelled", "absent_producer", "absent_producer_runner"} {
 		t.Run(fault, func(t *testing.T) {
 			dir := t.TempDir()
 			write := func(name string, raw []byte) {
@@ -138,6 +139,11 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 			}
 			write("test-results/plan/proof-plan.json", []byte(`{"head_sha":"execution","digest":"plan","profile":"lifecycle","batches":[{"id":"batch"}]}`))
 			report := map[string]any{"version": 1, "execution_sha": "execution", "plan_digest": "plan", "selection_digest": "report", "check_name": "tier", "tier": "lifecycle", "extra_units": []any{}, "workflow_run_id": 42, "workflow_attempt": 1}
+			producer := 1
+			if strings.HasPrefix(fault, "absent_producer") {
+				producer = 2
+				report["workflow_attempt"] = producer
+			}
 			if fault == "wrong_report" {
 				report["workflow_attempt"] = 2
 			}
@@ -162,7 +168,16 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 					prior[len(prior)-1]["runner_id"], prior[len(prior)-1]["steps"] = nil, []any{}
 				}
 			}
-			budget, attempt := "1", 2
+			if fault == "nightly_cancelled" {
+				nightly := job(29, 1, "Master nightly proof", "cancelled")
+				nightly["runner_id"], nightly["runner_name"], nightly["runner_group_id"], nightly["runner_group_name"] = nil, nil, nil, nil
+				nightly["steps"], nightly["completed_at"] = []any{}, nightly["started_at"]
+				prior = append(prior, nightly)
+			}
+			budget, attempt := fmt.Sprint(producer), 2
+			if producer == 2 {
+				attempt = 4
+			}
 			switch fault {
 			case "runner":
 				old["runner_id"] = 7
@@ -213,7 +228,7 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 				mac := now
 				if n < attempt {
 					mac = maps.Clone(old)
-					mac["id"] = 201
+					mac["id"] = 100*n + 1
 				}
 				mac["run_attempt"] = n
 				rows := []map[string]any{mac}
@@ -223,6 +238,9 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 					}
 					copy := maps.Clone(row)
 					copy["id"], copy["run_attempt"] = 100*n+row["id"].(int), n
+					if fault == "nightly_cancelled" && row["id"] == 29 {
+						copy["conclusion"] = "skipped"
+					}
 					if strings.HasPrefix(fault, "skip_") && row["conclusion"] == "skipped" {
 						copy["started_at"], copy["completed_at"] = "2026-12-13T11:42:22Z", "2026-12-13T11:10:56Z"
 						if n == 2 && row["name"] == "Native Linux unused analysis" {
@@ -244,7 +262,20 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 					}
 					rows = append(rows, copy)
 				}
+				if producer == 2 && n > producer {
+					for i, name := range []string{"Publish generated timing model", "Publish protected-master immutable debt analysis", "Master nightly proof"} {
+						skipped := job(100*n+30+i, n, name, "skipped")
+						skipped["runner_id"], skipped["steps"] = nil, []any{}
+						if fault == "absent_producer_runner" && n == 3 && i == 0 {
+							skipped["runner_name"] = "unexpected runner"
+						}
+						rows = append(rows, skipped)
+					}
+				}
 				attempts = append(attempts, rows)
+			}
+			if producer == 2 {
+				attempts[0] = prior[:1]
 			}
 			for i, rows := range attempts {
 				for start := 0; start < len(rows); start += 30 {
@@ -257,7 +288,7 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 				}
 			}
 			write("gh", []byte(`#!/bin/bash
-[[ $* =~ attempts/([123])/jobs\?per_page=30\&page=([0-9]+)$ ]] || exit 2
+[[ $* =~ attempts/([1234])/jobs\?per_page=30\&page=([0-9]+)$ ]] || exit 2
 page="attempt-${BASH_REMATCH[1]}-page-${BASH_REMATCH[2]}"
 cat "$page.json" || exit 2
 if [[ $page == attempt-2-page-2 && -n $MOCK_PAGE_FAILURES ]]; then
@@ -273,8 +304,12 @@ fi
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "GITHUB_REPOSITORY=division-sh/swarm", "GITHUB_RUN_ID=42", fmt.Sprintf("GITHUB_RUN_ATTEMPT=%d", attempt), "PLAN_ATTEMPT=1", "BUDGET_ATTEMPT="+budget, "EXECUTION_SHA=execution", "WORKFLOW_HEAD_SHA=head", "PLAN_DIGEST=plan", "SELECTION_CHECK=tier", "SELECTION_DIGEST=report", "GITHUB_STEP_SUMMARY=summary")
 			cmd.Env = append(cmd.Env, "MOCK_PAGE_FAILURES="+failures)
+			if producer == 2 {
+				cmd.Env = append(cmd.Env, "PLAN_ATTEMPT=2")
+			}
 			output, err := cmd.CombinedOutput()
-			if (err == nil) != (fault == "" || fault == "third" || fault == "retry_page" || fault == "skip_rewritten") || (err == nil && !strings.Contains(string(output), fmt.Sprintf("macOS proof and summary: attempt %d. CI plan, selection, proof jobs and timing budget: attempt 1.", attempt))) {
+			success := fault == "" || fault == "third" || fault == "retry_page" || fault == "skip_rewritten" || fault == "nightly_cancelled" || fault == "absent_producer"
+			if (err == nil) != success || (err == nil && !strings.Contains(string(output), fmt.Sprintf("macOS proof and summary: attempt %d. CI plan, selection, proof jobs and timing budget: attempt %d.", attempt, producer))) {
 				t.Fatalf("unexpected recovery result: %v\n%s", err, output)
 			}
 			if failures != "" {
@@ -295,7 +330,7 @@ fi
 			switch fault {
 			case "other_rerun", "third_rerun", "copy_null", "copy_empty", "copy_invalid_timestamp", "third_mistyped":
 				want = "Go proof batch (job 202, attempt 2, completed/success)"
-			case "skip_required", "skip_unknown":
+			case "skip_required", "skip_unknown", "absent_producer_runner":
 				want = "jobs without matching producer execution"
 			case "bad_second_count":
 				want = "invalid, duplicate or incomplete jobs for attempt 2"
