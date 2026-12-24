@@ -37,7 +37,7 @@ func TestAgentRemovalAndRecoveryBothStores(t *testing.T) {
 		return
 	}
 	for _, backend := range []string{"sqlite", "postgres"} {
-		cells := []string{"idle", "unused", "rename", "only", "two", "paused", "waiting", "interrupted", "question", "plan", "partial", "third", "retiring", "keyed", "fork_remove", "fork_add"}
+		cells := []string{"idle", "unused", "rename", "only", "two", "paused", "waiting", "interrupted", "question", "plan", "partial", "third", "retiring", "retiring_forward", "keyed", "fork_remove", "fork_add"}
 		if os.Getenv("SWARM_TEST_3233_MASTER_BINARY") != "" {
 			cells = append(cells, "locked_removal", "locked_previous", "locked_child", "locked_agent_child", "locked_pack", "locked_fork_old", "locked_fork_new", "locked_fork_cross", "fork_source")
 		}
@@ -391,7 +391,7 @@ func (h *agentMoveFixture) exercise(cell string) {
 		h.locked(cell, before, after, old)
 		return
 	}
-	if cell == "plan" || cell == "partial" || cell == "third" || cell == "retiring" {
+	if cell == "plan" || cell == "partial" || cell == "third" || cell == "retiring" || cell == "retiring_forward" {
 		h.interruptMove(cell, before, after)
 		return
 	}
@@ -719,11 +719,16 @@ func (h *agentMoveFixture) interruptMove(cell string, before, after []string) {
 	}
 	oldFiles := h.agents(before...)
 	versions := []string{oldFiles, newFiles, oldFiles}
-	if cell == "third" {
+	switch cell {
+	case "third":
 		versions = []string{oldFiles + "# third source\n", oldFiles}
+	case "retiring_forward":
+		versions = []string{newFiles, oldFiles}
 	}
 	for i, files := range versions {
-		h.put("agents.yaml", files)
+		if i != 0 || cell != "retiring_forward" {
+			h.put("agents.yaml", files)
+		}
 		p, endpoint := h.start()
 		want := before
 		if files == newFiles {
