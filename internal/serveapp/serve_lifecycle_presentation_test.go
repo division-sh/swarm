@@ -28,7 +28,7 @@ import (
 	storebackend "github.com/division-sh/swarm/internal/store/backendselection"
 )
 
-func TestServeLifecyclePresenterMasksProofReuseFallbackPresentation(t *testing.T) {
+func TestServeLifecyclePresenterUsesFullProofReuseFallbackPresentation(t *testing.T) {
 	presenter := newServeLifecyclePresenter(cliapp.ServeOptions{})
 	presenter.recordOperatorChannelProofReuse(operatorchannel.Binding{
 		Interface:          operatorchannel.InterfaceIdentity{ChannelPackID: "provider.telegram.hitl_channel"},
@@ -39,8 +39,8 @@ func TestServeLifecyclePresenterMasksProofReuseFallbackPresentation(t *testing.T
 		t.Fatalf("operator warnings = %#v", presenter.operatorWarnings)
 	}
 	warning := presenter.operatorWarnings[0]
-	if strings.Contains(warning, "123456789") || !strings.Contains(warning, operatorchannel.MaskPresentation("123456789")) {
-		t.Fatalf("proof reuse warning did not use masked claimant fallback: %q", warning)
+	if !strings.Contains(warning, "123456789") {
+		t.Fatalf("proof reuse warning did not use the full claimant fallback: %q", warning)
 	}
 }
 

@@ -645,13 +645,18 @@ func runDeploymentChannelList(ctx context.Context, out, errOut io.Writer, opts r
 		for _, row := range accounts {
 			if row.Status != nil {
 				writeDeploymentAccountStatus(w, *row.Status, deploymentAccountReceiveHint)
-				continue
+			} else {
+				state := "pending"
+				if row.Operation.AccountConfirmed && row.Operation.Phase == channelonboarding.PhaseSucceeded {
+					state = "registered"
+				}
+				fmt.Fprintf(w, "%s %s · %s\n", row.Operation.Provider, row.Operation.DeploymentAccount(), state)
 			}
-			state := "pending"
-			if row.Operation.AccountConfirmed && row.Operation.Phase == channelonboarding.PhaseSucceeded {
-				state = "registered"
+			if identity := row.IdentityOperation; identity != nil {
+				if refs := channelListReferences(identity.ExternalAccountRef, identity.ConversationRef); refs != "" {
+					fmt.Fprintln(w, refs)
+				}
 			}
-			fmt.Fprintf(w, "%s %s · %s\n", row.Operation.Provider, row.Operation.DeploymentAccount(), state)
 		}
 		if len(accounts) == 0 {
 			fmt.Fprintln(w, "No registered accounts. Run swarm channel connect <provider>.")

@@ -276,6 +276,16 @@ func TestWhatsAppPublicSittingEarlyFlowBothStores(t *testing.T) {
 				t.Fatal("public account readback failed", code, listErr.String())
 			}
 			registered := listing.Accounts[0]
+			if registered.IdentityOperation == nil || registered.IdentityOperation.ExternalAccountRef != "15551234568@s.whatsapp.net" ||
+				registered.IdentityOperation.ConversationRef != "15551234568@s.whatsapp.net" || registered.Operation.AccountReference != "+15551234567" {
+				t.Fatal("JSON list changed the WhatsApp numbers")
+			}
+			listed.Reset()
+			listErr.Reset()
+			if code := cliapp.Execute(ctx, []string{"--config", opts.ConfigPath, "channel", "list"}, &listed, &listErr, nil, nil, OpenChannelRegistration); code != 0 ||
+				!strings.Contains(listed.String(), "whatsapp +15551234567 ") || !strings.Contains(listed.String(), "Account reference: 15551234568@s.whatsapp.net · Chat ID: 15551234568@s.whatsapp.net") {
+				t.Fatalf("plain WhatsApp list: %d %q %q", code, listed.String(), listErr.String())
+			}
 			if registered.Operation.OperationID != pairing.Operation.OperationID || registered.Operation.Phase != channelonboarding.PhaseSucceeded || !registered.Operation.AccountConfirmed || registered.Operation.IdentityOperationID == "" || registered.Binding == nil || registered.Binding.ExternalAccountRef != "15551234568@s.whatsapp.net" {
 				t.Fatal("public enrollment lost the original account or exact operator")
 			}

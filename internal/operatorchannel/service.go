@@ -613,7 +613,7 @@ func (s *Service) ResolveRetainedInterface(ctx context.Context, selector string)
 }
 
 // GetOperation returns one exact durable identity operation for trusted
-// lifecycle composition. Public API readback continues to use masked rows.
+// lifecycle composition. Public API readback projects the claimant label.
 func (s *Service) GetOperation(ctx context.Context, operationID string) (Operation, error) {
 	principal, err := s.Principal()
 	if err != nil {
@@ -750,8 +750,8 @@ func (s *Service) Readback(ctx context.Context) ([]Readback, error) {
 }
 
 func projectBindingReadback(read *Readback, binding Binding) {
-	read.BindingRevision, read.ExternalAccountRef, read.ConversationRef = binding.Revision, MaskPresentation(binding.ExternalAccountRef), MaskPresentation(binding.ConversationRef)
-	read.ConversationScope, read.AccountPresentation, read.Source = binding.ConversationScope, MaskClaimantPresentation(binding.AccountPresentation, binding.ExternalAccountRef), binding.Source
+	read.BindingRevision, read.ExternalAccountRef, read.ConversationRef = binding.Revision, binding.ExternalAccountRef, binding.ConversationRef
+	read.ConversationScope, read.AccountPresentation, read.Source = binding.ConversationScope, ClaimantPresentation(binding.AccountPresentation, binding.ExternalAccountRef), binding.Source
 	if strings.TrimSpace(binding.ProofID) != "" {
 		read.ProofID, read.ProofRevision = binding.ProofID, binding.ProofRevision
 	}

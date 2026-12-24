@@ -207,7 +207,7 @@ func testRunServeWhatsAppSignedPairing(t *testing.T, proof servedNativeJourneyPr
 			if result.Operation.Phase != channelonboarding.PhaseAwaitingOperatorConfirmation || result.IdentityOperation == nil ||
 				result.IdentityOperation.OperationID != identityID ||
 				result.IdentityOperation.State != operatorchannel.StateAwaitingConfirmation ||
-				result.IdentityOperation.ExternalAccountRef != operatorchannel.MaskPresentation(from.String()) || result.Operation.Coordinate.ValidateContext() != nil ||
+				result.IdentityOperation.ExternalAccountRef != from.String() || result.IdentityOperation.ConversationRef != from.String() || result.Operation.Coordinate.ValidateContext() != nil ||
 				result.Operation.Coordinate.RuntimeInstanceID == previous.RuntimeInstanceID || result.Operation.Coordinate.BundleHash != previous.BundleHash {
 				t.Fatal("encrypted claim did not reach authenticated confirmation without a business target", result.Operation, result.IdentityOperation, "want sender", from.String())
 			}

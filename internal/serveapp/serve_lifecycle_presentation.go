@@ -399,7 +399,7 @@ func (p *serveLifecyclePresenter) recordOperatorChannelProofReuse(binding operat
 	p.operatorWarnings = append(p.operatorWarnings, fmt.Sprintf(
 		"operator channel %s restored from machine-local verified proof for %s (%s)",
 		binding.Interface.ChannelPackID,
-		operatorchannel.MaskClaimantPresentation(binding.AccountPresentation, binding.ExternalAccountRef),
+		operatorchannel.ClaimantPresentation(binding.AccountPresentation, binding.ExternalAccountRef),
 		binding.ConversationScope,
 	))
 	p.mu.Unlock()
