@@ -210,6 +210,40 @@ func TestCallsAtTheSameMomentRenewOnce(t *testing.T) {
 	}
 }
 
+func TestDisconnectDuringARenewalEndsDisconnected(t *testing.T) {
+	arrived, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(arrived)
+		<-release
+		answerRenewal(w)
+	}))
+	defer server.Close()
+	store, err := NewFileStore(filepath.Join(t.TempDir(), "logins.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := renewalLogins(t, server.URL)["notion"]
+	if err := store.Put(t.Context(), login); err != nil {
+		t.Fatal(err)
+	}
+	renewed, disconnected := make(chan error, 1), make(chan error, 1)
+	go func() {
+		source := TokenSource{Store: store}
+		_, _, err := source.AccessToken(managedCredentialTestContext(), renewalRequest(login))
+		renewed <- err
+	}()
+	<-arrived
+	go func() { disconnected <- store.Delete(context.Background(), "login") }()
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+	if err := errors.Join(<-renewed, <-disconnected); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := store.Get(t.Context(), "login"); err != nil || found {
+		t.Fatalf("login after disconnect: found=%t err=%v", found, err)
+	}
+}
+
 func TestWaitingForARenewalHasATimeLimit(t *testing.T) {
 	previous := lockWait
 	lockWait = 100 * time.Millisecond
