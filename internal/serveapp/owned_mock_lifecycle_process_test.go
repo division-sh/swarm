@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -102,6 +103,9 @@ func runOwnedMockLifecycleProcessEntry(t *testing.T, observer lifecycleprobe.Obs
 	opts.NoColor, opts.SelfCheck = true, true
 	opts.ShutdownGrace = request.ShutdownGrace
 	opts.TestLifecycleProbe = observer
+	if os.Getenv(startupAdoptionCutEnv) != "" {
+		opts.TestAPIListenerBound = func(addr net.Addr) { fmt.Fprintln(os.Stdout, "api_listener="+addr.String()) }
+	}
 	opts.PublicWebhookBaseURL, opts.PublicWebhookListen = request.PublicWebhookBaseURL, request.PublicWebhookListen
 	if request.PublicWebhookFD != 0 {
 		if request.PublicWebhookFD != 3 || !request.Live || request.PublicWebhookListen == "" {

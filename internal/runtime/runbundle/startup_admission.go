@@ -13,6 +13,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/actors"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
+	"github.com/division-sh/swarm/internal/runtime/core/pinrouting"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
@@ -143,6 +144,13 @@ type UpgradeState struct {
 	CommittedGateCards []decisioncard.Card
 	Barriers           []fanoutbarrier.Barrier
 	Events             []events.Event
+	PublicationEvents  map[string]bool
+	OpenFeeds          []UpgradeFeed
+}
+
+type UpgradeFeed struct {
+	ID, BundleHash string
+	Cursor, Total  int
 }
 
 func (p *UpgradePlan) inspectRun(ctx context.Context, reader UpgradeReader, candidate semanticview.Source, load func(context.Context, sourceartifact.RootAdmissionReference) (semanticview.Source, error), available Availability, servesLanding, observeOpen bool) ([]UpgradeBlocker, error) {
@@ -209,6 +217,10 @@ func (e *UpgradeConflictError) Error() string {
 			details = append(details, blocker.treeMessage)
 			continue
 		}
+		if blocker.Kind == "feed_open" {
+			details = append(details, blocker.Detail)
+			continue
+		}
 		details = append(details, fmt.Sprintf("run %s instance %s entity %s: %s (%s) at %s",
 			blocker.RunID, blocker.FlowInstance, blocker.EntityID, blocker.Kind, blocker.Detail, blocker.Location))
 	}
@@ -237,28 +249,14 @@ func CheckUpgrade(ctx context.Context, current, candidate semanticview.Source, s
 		return nil, nil
 	}
 	check := upgradeCheck{current: current, candidate: candidate, runID: state.RunID}
+	if before.SourceArtifact != nil {
+		check.openFeeds(state.OpenFeeds, before.SourceArtifact.BundleHash())
+	}
 	if err := check.instances(ctx, state.Instances, state.CommittedGateCards); err != nil {
 		return nil, err
 	}
-	byEvent := make(map[string]events.Event, len(state.Events))
-	for _, event := range state.Events {
-		if event.RunID() != state.RunID || event.ID() == "" {
-			return nil, errors.New("bundle upgrade event belongs to another run or lacks identity")
-		}
-		byEvent[event.ID()] = event
-		changed, err := upgradeEventSchemaChanged(current, candidate, event)
-		if err != nil {
-			return nil, err
-		}
-		if changed {
-			route := event.RoutingSource().Route()
-			check.add(route.FlowInstance, event.EntityID(), route.FlowID, "queued_event_schema_changed", string(event.Type()), "events", string(event.Type()))
-		}
-	}
-	for _, delivery := range state.Deliveries {
-		if err := check.delivery(delivery, byEvent); err != nil {
-			return nil, err
-		}
+	if err := check.waitingWork(state); err != nil {
+		return nil, err
 	}
 	for _, card := range state.Cards {
 		if err := check.card(card); err != nil {
@@ -271,6 +269,33 @@ func CheckUpgrade(ctx context.Context, current, candidate semanticview.Source, s
 		}
 	}
 	return check.blockers, ctx.Err()
+}
+
+func (check *upgradeCheck) waitingWork(state UpgradeState) error {
+	byEvent := make(map[string]events.Event, len(state.Events))
+	for _, event := range state.Events {
+		if event.RunID() != state.RunID || event.ID() == "" {
+			return errors.New("bundle upgrade event belongs to another run or lacks identity")
+		}
+		byEvent[event.ID()] = event
+		if !state.PublicationEvents[event.ID()] {
+			continue
+		}
+		changed, err := upgradeEventSchemaChanged(check.current, check.candidate, event)
+		if err != nil {
+			return err
+		}
+		if changed {
+			route := event.RoutingSource().Route()
+			check.add(route.FlowInstance, event.EntityID(), route.FlowID, "queued_event_schema_changed", string(event.Type()), "events", string(event.Type()))
+		}
+	}
+	for _, delivery := range state.Deliveries {
+		if err := check.delivery(delivery, byEvent); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *upgradeCheck) instances(ctx context.Context, instances []UpgradeInstance, cards []decisioncard.Card) error {
@@ -403,11 +428,50 @@ func (c *upgradeCheck) delivery(delivery deliverylifecycle.Snapshot, byEvent map
 	if !found {
 		return errors.New("bundle upgrade delivery lacks its exact event readback")
 	}
+	if reason, err := DeliveryAdoptionReason(c.current, delivery, event); err != nil || reason != "" {
+		return err
+	}
+	route := delivery.Route.Target.Route()
 	if !upgradeDeliveryTargetPresent(c.candidate, delivery, event) {
-		route := delivery.Route.Target.Route()
+		if delivery.Route.Recipient.IsAgent() {
+			detail := fmt.Sprintf("agent %s has a %s delivery for %s. Put the previous files back, start and let it finish before taking the agent out.", delivery.SubscriberID, delivery.Status, event.Type())
+			c.blockers = append(c.blockers, UpgradeBlocker{RunID: c.runID, FlowInstance: route.FlowInstance, EntityID: route.EntityID,
+				Kind: "delivery_target_removed", Detail: detail, Location: upgradeLocation(c.current, route.FlowID, "agents", "["+strconv.Quote(delivery.SubscriberID)+"]")})
+			return nil
+		}
 		c.add(route.FlowInstance, route.EntityID, route.FlowID, "delivery_target_removed", delivery.SubscriberID+"/"+string(event.Type()), "nodes", "")
+		return nil
+	}
+	if reason, err := DeliveryAdoptionReason(c.candidate, delivery, event); err != nil {
+		return err
+	} else if reason != "" {
+		c.add(route.FlowInstance, route.EntityID, route.FlowID, "queued_event_schema_changed", delivery.SubscriberID+"/"+string(event.Type()), "events", string(event.Type()))
 	}
 	return nil
+}
+
+func (c *upgradeCheck) openFeeds(feeds []UpgradeFeed, currentHash string) {
+	var first UpgradeFeed
+	count := 0
+	for _, feed := range feeds {
+		if feed.BundleHash == currentHash {
+			if count == 0 {
+				first = feed
+			}
+			count++
+		}
+	}
+	if count == 0 {
+		return
+	}
+	text := fmt.Sprintf("Run %s is still sending feed %s (%d of %d).", c.runID, first.ID, first.Cursor, first.Total)
+	if count == 2 {
+		text += " There is 1 more open feed."
+	} else if count > 2 {
+		text += fmt.Sprintf(" There are %d more open feeds.", count-1)
+	}
+	text += fmt.Sprintf(" Swarm can't finish it with changed files yet. Put the previous files back and start again. If the run is paused, continue it with `swarm control continue %s`. When `swarm run fan-out list %s --status open` shows no feed any more, change the files.", c.runID, c.runID)
+	c.blockers = append(c.blockers, UpgradeBlocker{RunID: c.runID, Kind: "feed_open", Detail: text})
 }
 
 func (c *upgradeCheck) card(card decisioncard.ListItem) error {
@@ -467,18 +531,68 @@ func checkUpgradeFields(candidate semanticview.Source, instance UpgradeInstance)
 func upgradeDeliveryTargetPresent(candidate semanticview.Source, delivery deliverylifecycle.Snapshot, event events.Event) bool {
 	if node, isNode := delivery.Route.Recipient.Node(); isNode {
 		handlerEvent := event.Type()
-		if selected, found := delivery.Route.ConnectClaim.NodeHandlerEvent(node); found {
-			handlerEvent = selected
+		if !delivery.Route.ConnectClaim.Empty() {
+			selected, found := delivery.Route.ConnectClaim.NodeHandlerEvent(node)
+			return found && semanticview.ResolveExecutableNodeSubscriptionHandler(candidate, node, string(selected)).Matched
 		}
 		_, exists := candidate.ExecutableNodeEventHandler(node, string(handlerEvent))
-		return exists
+		return exists || semanticview.ResolveExecutableNodeDirectDeliveryHandler(candidate, node, string(handlerEvent), delivery.Route.Target.Route()).Matched
 	}
 	if delivery.Route.Recipient.IsAgent() {
 		flow := delivery.Route.Target.Route().FlowID
-		_, _, exists := semanticview.ResolveAgentRegistryEntry(candidate, actors.AgentConfig{ID: delivery.SubscriberID, FlowID: flow})
+		_, _, exists := semanticview.ResolveAgentRegistryEntry(candidate, actors.AgentConfig{ID: delivery.SubscriberID, FlowID: flow, Identity: delivery.Route.AgentIdentity})
 		return exists
 	}
 	return false
+}
+
+// DeliveryAdoptionReason judges retained delivery facts against one source. A
+// nonempty reason means this source cannot execute the exact delivery.
+func DeliveryAdoptionReason(source semanticview.Source, delivery deliverylifecycle.Snapshot, event events.Event) (string, error) {
+	if !upgradeDeliveryTargetPresent(source, delivery, event) {
+		return "receiver or handler is missing", nil
+	}
+	admission, ok := event.PayloadAdmission()
+	if !ok {
+		return "", errors.New("queued delivery lacks its admitted payload")
+	}
+	binding := admission.Binding()
+	producer := binding.Producer()
+	if producer.IsAuthored() {
+		if _, present := source.FlowScopeByID(binding.FlowID()); !present {
+			return "event producer is missing", nil
+		}
+	}
+	resolved, err := semanticview.ResolveProducerEventSchema(source, producer, event)
+	if err != nil {
+		return "", err
+	}
+	if err := resolved.UnresolvedTypeError(); err != nil {
+		return "", err
+	}
+	key, class := string(event.Type()), events.PayloadSchemaSchemaLess
+	digest := canonicaljson.HashBytes([]byte("{}"))
+	if resolved.HasSchema {
+		key, class = resolved.EventKey, events.PayloadSchemaClass(resolved.Classification)
+		if resolved.HasCompiled {
+			digest = resolved.CompiledSchema.AcceptanceSchemaDigest()
+		} else {
+			raw, err := canonicaljson.Bytes(eventschema.CanonicalAcceptanceSchema(resolved.Schema.Schema))
+			if err != nil {
+				return "", err
+			}
+			digest = canonicaljson.HashBytes(raw)
+		}
+	} else if resolved.Reference.Digest() != "" {
+		class, digest = events.PayloadSchemaPlatform, resolved.Reference.Digest()
+	}
+	if key != binding.EventKey() || class != binding.SchemaClass() || digest != binding.SchemaDigest() {
+		return "event shape has changed", nil
+	}
+	if !pinrouting.StoredConnectReceiverPresent(source, delivery.Route) {
+		return "connection receiver or its input shape has changed", nil
+	}
+	return "", nil
 }
 
 func upgradeEventSchemaChanged(current, candidate semanticview.Source, event events.Event) (bool, error) {
@@ -525,7 +639,7 @@ func upgradeLocation(source semanticview.Source, flow, family, member string) st
 	if !found {
 		flow, declaration, member = ".", bundle.FlowSources["."], ""
 	}
-	file := map[string]string{"schema": declaration.Schema, "state": declaration.State, "events": declaration.Events, "nodes": declaration.Nodes, "tools": declaration.Tools}[family]
+	file := map[string]string{"schema": declaration.Schema, "state": declaration.State, "events": declaration.Events, "nodes": declaration.Nodes, "tools": declaration.Tools, "agents": declaration.Agents}[family]
 	if file == "" {
 		file, member = declaration.Schema, ""
 	}

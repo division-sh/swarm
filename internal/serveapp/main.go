@@ -2590,6 +2590,7 @@ func prepareServeRuntimeContextSet(ctx context.Context, contexts []serveRuntimeB
 		}
 	}
 	releases := make([]func() error, 0, len(contexts))
+	admissions := make([]*runtime.PreparedStartup, 0, len(contexts))
 	resetContexts := make([]runtime.BundleContext, 0, len(contexts))
 	for i, contextDef := range contexts {
 		if contextDef.runtime == nil {
@@ -2608,6 +2609,7 @@ func prepareServeRuntimeContextSet(ctx context.Context, contexts []serveRuntimeB
 		if err != nil {
 			return nil, err
 		}
+		admissions = append(admissions, release)
 		releases = append(releases, func() error {
 			if err := release.Start(func() error {
 				if err := source.CompleteLiveFlowStartup(); err != nil {
@@ -2673,6 +2675,11 @@ func prepareServeRuntimeContextSet(ctx context.Context, contexts []serveRuntimeB
 				releaseErr = errors.Join(releaseErr, rollback())
 			}
 		}()
+		for _, prepared := range admissions {
+			if err := prepared.AdmitDeliveries(); err != nil {
+				return err
+			}
+		}
 		for _, release := range releases {
 			if err := release(); err != nil {
 				return err

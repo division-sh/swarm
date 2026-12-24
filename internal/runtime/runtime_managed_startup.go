@@ -11,9 +11,12 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/managedexecution"
 	runtimedeliverycontinuation "github.com/division-sh/swarm/internal/runtime/deliverycontinuation"
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
+	"github.com/division-sh/swarm/internal/runtime/diaglog"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	runtimemanager "github.com/division-sh/swarm/internal/runtime/manager"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	runtimestartupownership "github.com/division-sh/swarm/internal/runtime/startupownership"
 )
 
@@ -114,6 +117,18 @@ func (rt *Runtime) admitManagedExecution(ctx context.Context, authority runtimes
 		return managedExecutionActivation{}, err
 	}
 	if rt.deliveryStore != nil {
+		if adopter, ok := rt.deliveryStore.(interface {
+			AdoptBundleDeliveries(context.Context, semanticview.Source, runtimedelivery.ExecutionAuthority, lifecycleprobe.Observer) ([]string, error)
+		}); ok {
+			adoptionCtx := runtimestartupownership.WithGenerationGrantEvidence(ctx, authority)
+			notices, err := adopter.AdoptBundleDeliveries(adoptionCtx, rt.Options.WorkflowModule.SemanticSource(), deliveryAuthority, rt.Options.TestLifecycleProbe)
+			if err != nil {
+				return managedExecutionActivation{}, fmt.Errorf("adopt retained deliveries: %w", err)
+			}
+			for _, notice := range notices {
+				diaglog.ProcessLog(diaglog.LevelWarn, "startup-recovery", notice)
+			}
+		}
 		commit, activationErr := rt.deliveryStore.ActivateDeliveryAuthorityOutcome(ctx, deliveryAuthority)
 		if !commit.Acknowledged {
 			if activationErr == nil {
