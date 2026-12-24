@@ -17,11 +17,28 @@ import (
 	runtimechanneldelivery "github.com/division-sh/swarm/internal/runtime/channeldelivery"
 	"github.com/division-sh/swarm/internal/runtime/channelnative"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/publicingress"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/google/uuid"
 )
+
+func TestObsoleteCardAnswerDoesNotHideIndependentErrors(t *testing.T) {
+	stale := failures.New(failures.ClassStaleArrival, "instance_restarted", "flow-instance", "admit",
+		map[string]any{"life": int64(1), "current_life": int64(2)})
+	if !obsoleteCardAnswer(stale) || !obsoleteCardAnswer(fmt.Errorf("decision: %w", decisioncard.ErrSuperseded)) {
+		t.Fatal("obsolete decision was not recognized")
+	}
+	for _, err := range []error{nil, errors.Join(stale, errors.New("database busy")), context.Canceled,
+		decisioncard.ErrAlreadyTerminal, &runfork.SelectedForkDecisionTakeoverPending{},
+		failures.New(failures.ClassStaleArrival, "instance_restarted", "flow-instance", "admit",
+			map[string]any{"life": int64(2), "current_life": int64(1)})} {
+		if obsoleteCardAnswer(err) {
+			t.Fatalf("unexpected obsolete decision: %v", err)
+		}
+	}
+}
 
 type channelDraftChoiceDispositionStore struct {
 	runtimechanneldelivery.Store

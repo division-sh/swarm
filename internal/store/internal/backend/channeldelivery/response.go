@@ -323,6 +323,18 @@ func freezeActionResponseTx(ctx context.Context, tx *sql.Tx, action operatorchan
 	var frozen render.Frozen
 	var err error
 	switch resolved.Action.Kind {
+	case "verdict":
+		if inboxText != "" || resolved.TargetCardID() == "" {
+			return render.Frozen{}, fmt.Errorf("stale verdict response requires the exact card and no caller text")
+		}
+		card, err := decisionpersistence.LoadDecisionCardInTx(ctx, tx, resolved.TargetCardID(), postgres)
+		if err != nil {
+			return render.Frozen{}, err
+		}
+		if card.Status != decisioncard.StatusSuperseded {
+			return render.Frozen{}, fmt.Errorf("stale verdict response requires a superseded card")
+		}
+		frozen, err = render.FreezeResponse(action.PublicationID, decisioncard.SupersededMessage(card.SupersededReason), audience)
 	case "open_inbox":
 		if resolved.SourceKind != PlanSummary || inboxText == "" {
 			return render.Frozen{}, fmt.Errorf("open inbox requires a summary action and canonical list")
@@ -404,6 +416,10 @@ func PlanActionResponseTx(ctx context.Context, tx *sql.Tx, action operatorchanne
 	deliveryID, err := insertResponsePlanTx(ctx, tx, frozen, resolved.ActivationID, resolved.BindingRevision, now, postgres)
 	if err != nil {
 		return "", false, err
+	}
+	if resolved.Action.Kind == "verdict" {
+		changed, err := SettleUnappliedActionIntentTx(ctx, tx, action, render.ActionStale, postgres)
+		return deliveryID, changed, err
 	}
 	query := `UPDATE operator_channel_action_intents SET state='settled', disposition='navigation', settled_at=?
 		WHERE publication_id=? AND state='pending'`

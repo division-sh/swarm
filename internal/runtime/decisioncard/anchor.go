@@ -379,7 +379,7 @@ func (a Anchor) ControlRoutingSource() (events.RoutingSource, error) {
 	if err != nil {
 		return events.RoutingSource{}, fmt.Errorf("decision-card control source: %w", err)
 	}
-	return control, nil
+	return control.WithLife(source.Life())
 }
 
 func (a Anchor) ProposedEffect() (ProposedEffectAnchor, error) {

@@ -745,6 +745,10 @@ func SelectInheritedWorkflowTimer(
 	if err != nil {
 		return nil, err
 	}
+	routingSource, err = routingSource.WithLife(inherited.RoutingSource.Life())
+	if err != nil {
+		return nil, err
+	}
 	if routingSource != inherited.RoutingSource {
 		return nil, fmt.Errorf("selected workflow timer declaration changes inherited routing provenance")
 	}
@@ -1308,6 +1312,10 @@ func (l *WorkflowTimerLifecycle) workflowTimerActivationDeclarationCurrent(
 	if err != nil {
 		return false, err
 	}
+	expectedSource, err = expectedSource.WithLife(activation.RoutingSource.Life())
+	if err != nil {
+		return false, err
+	}
 	if activation.RoutingSource != expectedSource || activation.EventType != string(expectedEvent) {
 		return false, fmt.Errorf(
 			"workflow timer activation %s source/event does not match declaration %s",
@@ -1372,6 +1380,10 @@ func (l *WorkflowTimerLifecycle) workflowTimerDeclarationForActivation(
 	instance, found, err := store.Load(ctx, flowIdentity)
 	if err != nil || !found {
 		return runtimecontracts.WorkflowTimerContract{}, false, err
+	}
+	// A wakeup from a finished life cannot become current by retrying.
+	if instance.Life != activation.RoutingSource.Life() {
+		return runtimecontracts.WorkflowTimerContract{}, false, nil
 	}
 	declaration, found := workflowTimerDeclarationForInstance(l.source, instance, activation.Ref.DeclarationKey)
 	if !found {

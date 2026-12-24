@@ -445,16 +445,22 @@ func forkDecisionCardExecutionSource(source events.RoutingSource, flowInstance, 
 	route := source.Route()
 	route.FlowInstance = strings.Trim(strings.TrimSpace(flowInstance), "/")
 	route.EntityID = strings.TrimSpace(entityID)
+	var projected events.RoutingSource
+	var err error
 	switch source.Kind() {
 	case events.RoutingSourceRoot:
-		return events.NewRootRoutingSource(route.EntityID)
+		projected, err = events.NewRootRoutingSource(route.EntityID)
 	case events.RoutingSourceStaticFlow:
-		return events.NewStaticFlowRoutingSource(route)
+		projected, err = events.NewStaticFlowRoutingSource(route)
 	case events.RoutingSourceConcreteTemplateInstance:
-		return events.NewConcreteTemplateInstanceRoutingSource(route)
+		projected, err = events.NewConcreteTemplateInstanceRoutingSource(route)
 	default:
 		return events.RoutingSource{}, fmt.Errorf("fork decision-card source kind %q is not an execution source", source.Kind().StorageCode())
 	}
+	if err != nil {
+		return events.RoutingSource{}, err
+	}
+	return projected.WithLife(source.Life())
 }
 
 func materializeRunForkHumanTasks(ctx context.Context, attempt *mutationprotocol.Attempt, decisions runForkDecisionMaterializer, plan runfork.RunForkPlan, projection runforkreadiness.Projection, childRunID string, target contracts.BundleIdentity, now time.Time, historical bool, changes *privaterunlifecycle.ChannelCardChanges) error {
