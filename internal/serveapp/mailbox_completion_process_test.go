@@ -65,7 +65,9 @@ func TestMailboxCompletionServeProcessHelper(t *testing.T) {
 	opts.WorkspaceBackend, opts.WorkspaceBackendSet = "host", true
 	opts.SelfCheck, opts.Verbose = true, true
 	opts.Output, opts.ErrorOutput = os.Stdout, os.Stderr
-	if request.Barrier && (request.SelectionCut == "mailbox.card_decided" || request.SelectionCut == "t/compute.rejected" || request.SelectionCut == "agent_begun") {
+	if request.Barrier && (request.SelectionCut == "retry_decision" || request.SelectionCut == "retry_activity") {
+		installDecisionNodeMissingPin(t, &opts, request.SelectionCut)
+	} else if request.Barrier && (request.SelectionCut == "mailbox.card_decided" || request.SelectionCut == "t/compute.rejected" || request.SelectionCut == "agent_begun") {
 		ready, release := os.NewFile(3, "mailbox-committed"), os.NewFile(4, "mailbox-release")
 		defer ready.Close()
 		defer release.Close()
