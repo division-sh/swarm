@@ -111,6 +111,7 @@ func runMixedFanOutPendingMatrixWithCrash(t *testing.T, refork bool, crash *mixe
 				ctx = authoractivity.WithScope(ctx, authoractivity.BundleScope(rt.Options.RuntimeInstanceID, rt.Options.SourceArtifactFact.BundleHash()))
 				ctx = worklifetime.WithOccurrence(ctx, rt.WorkOccurrence())
 				ctx = worklifetime.WithProcess(ctx, rt.Options.ProcessWorkOwner)
+				ctx = nativeOriginalProcessContextFixture(t, ctx, capability)
 				family, ok := selected.RunFork()
 				if !ok {
 					t.Fatal("mixed proof requires the canonical fork owner")
@@ -204,29 +205,13 @@ func runMixedFanOutPendingMatrixWithCrash(t *testing.T, refork bool, crash *mixe
 					ContractSelection:   executionRequest.ContractSelection,
 				}
 				executionRequest = forkEngineLiveRequest(t, rt, selected, executionRequest)
-				acknowledged := make(chan forkEngineAcknowledgment, 1)
-				done := make(chan struct{})
-				go func() {
-					defer close(done)
-					result, err := family.Execute(forkCtx, executionRequest)
-					acknowledged <- forkEngineAcknowledgment{result: result, err: err}
-				}()
-				t.Cleanup(func() {
-					forkCancel()
-					release.Do(func() { close(probe.resume) })
-					releaseSettlement.Do(func() { close(probe.resumeSettled) })
-					select {
-					case <-done:
-					case <-time.After(10 * time.Second):
-						t.Error("mixed fan-out execution did not join")
-					}
-				})
+				result, err := family.Execute(forkCtx, executionRequest)
+				if err != nil || !result.Activation.Activated {
+					t.Fatalf("fork did not acknowledge activation: %+v err=%v", result, err)
+				}
 				var observed forkEngineObservation
 				select {
 				case observed = <-probe.claimed:
-				case ack := <-acknowledged:
-					logPostgresForkEngineActivationFailure(t, backend, capability)
-					t.Fatalf("mixed fan-out returned before its controlled claim: %+v err=%v", ack.result, ack.err)
 				case <-forkCtx.Done():
 					t.Fatalf("child did not acquire the exact owed receiver: %v", forkCtx.Err())
 				}
@@ -240,6 +225,11 @@ func runMixedFanOutPendingMatrixWithCrash(t *testing.T, refork bool, crash *mixe
 				}
 				request := forkEngineClaimProofRequest(t, forkCtx, selected, runID, sourceClaim.id, observed)
 				claimedProof := readForkEngineExecutionProof(t, forkCtx, selected, request)
+				if request != forkEngineExecutionProofRequest(t, result, sourceClaim.id, observed.id, claim) {
+					t.Fatal("activation and controlled claim differ")
+				}
+				assertForkEngineCommittedEvidence(t, claimedProof, result, cutID)
+				activation := readActivatedPipelineFork(t, forkCtx, family, executionRequest.ForkOperation.OperationID, runID, claim.RunID())
 				if claimedProof.SourceEventID != cutID || claimedProof.BindingID != request.BindingID || claimedProof.ExecutionCount != 1 || claimedProof.PublicationCount != 1 {
 					t.Fatalf("pending continuation lacks its exact committed cut and native executor: %+v", claimedProof)
 				}
@@ -276,16 +266,8 @@ func runMixedFanOutPendingMatrixWithCrash(t *testing.T, refork bool, crash *mixe
 				}
 				releaseSettlement.Do(func() { close(probe.resumeSettled) })
 				waitForkEnginePipelineSettlement(t, forkCtx, selected, request, settlement)
-				select {
-				case ack := <-acknowledged:
-					if ack.err != nil || !ack.result.Activation.Activated || request != forkEngineExecutionProofRequest(t, ack.result, sourceClaim.id, observed.id, claim) {
-						logPostgresForkEngineActivationFailure(t, backend, capability)
-						t.Fatalf("mixed fan-out lost its exact post-settlement handoff: %+v err=%v", ack.result, ack.err)
-					}
-					assertForkEngineCommittedEvidence(t, claimedProof, ack.result, cutID)
-				case <-forkCtx.Done():
-					t.Fatal(forkCtx.Err())
-				}
+				waitPipelineForkClosed(t, forkCtx, selected, claim.RunID(), "live")
+				requireUnchangedPipelineFork(t, forkCtx, family, activation)
 				afterChild, err := selected.Entities().LoadOperatorEntity(forkCtx, childEntity, claim.RunID())
 				if err != nil || afterChild.Fields["processed_token"] != token || forkFixtureEntityRevision(t, afterChild.Entity.Revision) != forkFixtureEntityRevision(t, beforeChild.Entity.Revision)+1 {
 					t.Fatalf("child did not write exactly once: before=%+v after=%+v err=%v", beforeChild, afterChild, err)

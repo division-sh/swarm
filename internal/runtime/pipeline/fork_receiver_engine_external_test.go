@@ -55,11 +55,6 @@ type forkEngineObservation struct {
 	id  string
 }
 
-type forkEngineAcknowledgment struct {
-	result runforkexecution.SelectedContractExecutionResult
-	err    error
-}
-
 func startForkEngineOrdinarySuccessor(t *testing.T, ctx context.Context, selected *storeselected.Owner, process *worklifetime.Process, capability startupownership.ProcessCapability, repo, sourceRunID string) *swarmruntime.Runtime {
 	t.Helper()
 	fact, pinned := runtimecorrelation.SourceArtifactFactFromContext(ctx)
@@ -385,35 +380,23 @@ func TestSelectedForkReceiverSupportedDeliveryBothStores(t *testing.T) {
 				resumeSettled := func() { resumeSettledOnce.Do(func() { close(probe.resumeSettled) }) }
 				forkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				defer cancel()
-				acknowledged := make(chan forkEngineAcknowledgment, 1)
-				done := make(chan struct{})
 				request := forkEngineLiveRequest(t, rt, selected, runforkexecution.SelectedContractExecutionRequest{
 					SourceRunID: runID, At: frontier, ExpectedBundleHash: rt.Options.SourceArtifactFact.BundleHash(),
 					SourceLoader:      runforkexecution.SourceArtifactSelectedContractSourceLoader{RepoRoot: repo, Store: selected.SourceArtifactStore()},
 					ContractSelection: runforkadmission.SelectedContractSelection(semanticview.Wrap(bundle)),
 					AgentRuntime:      runforkexecution.SelectedContractAgentRuntimeOptions{ProcessCapability: capability, ExecutionPosture: rt.ExecutionPosture, AgentManagerOptions: runtimemanager.AgentManagerOptions{TestLifecycleProbe: probe}},
 				})
-				go func() {
-					defer close(done)
-					result, err := family.Execute(forkCtx, request)
-					acknowledged <- forkEngineAcknowledgment{result: result, err: err}
-				}()
 				t.Cleanup(func() {
-					cancel()
 					resume()
 					resumeSettled()
-					select {
-					case <-done:
-					case <-time.After(10 * time.Second):
-						t.Error("fork activation acknowledgment did not join")
-					}
 				})
+				result, err := family.Execute(forkCtx, request)
+				if err != nil || !result.Activation.Activated {
+					t.Fatalf("fork did not acknowledge activation: %+v err=%v", result, err)
+				}
 				var observed forkEngineObservation
 				select {
 				case observed = <-probe.claimed:
-				case ack := <-acknowledged:
-					logPostgresForkEngineActivationFailure(t, backend, capability)
-					t.Fatalf("fork returned before its controlled engine claim: %+v err=%v", ack.result, ack.err)
 				case <-forkCtx.Done():
 					t.Fatalf("fork did not reach engine claim: %v", forkCtx.Err())
 				}
@@ -432,8 +415,15 @@ func TestSelectedForkReceiverSupportedDeliveryBothStores(t *testing.T) {
 				target := snapshot.Route.Target.Route()
 				proofRequest := forkEngineClaimProofRequest(t, forkCtx, selected, runID, frontier, observed)
 				claimedProof := readForkEngineExecutionProof(t, forkCtx, selected, proofRequest)
+				proof := result.ForkLocalRuntimeContainer
+				if result.Owner != runfork.RunForkSelectedContractExecutionOwner || proof == nil || proof.Owner != runfork.RunForkSelectedContractForkLocalRuntimeContainerOwner ||
+					proofRequest != forkEngineExecutionProofRequest(t, result, frontier, observed.id, claim) {
+					t.Fatalf("activation lost the exact receiver owner: %+v", result)
+				}
+				assertForkEngineCommittedEvidence(t, claimedProof, result, frontier)
+				activation := readActivatedPipelineFork(t, forkCtx, family, request.ForkOperation.OperationID, runID, claim.RunID())
 				if claimedProof.SourceEventID != frontier || claimedProof.BindingID != proofRequest.BindingID || claimedProof.ExecutionCount != 1 || claimedProof.PublicationCount != 1 {
-					t.Fatalf("pre-ACK engine lost native construction/execution lineage: %+v", claimedProof)
+					t.Fatalf("engine lost native construction/execution lineage: %+v", claimedProof)
 				}
 				committedRows := forkEngineConstructedRowCounts(t, claimedProof)
 				var before string
@@ -487,54 +477,23 @@ WHERE es.run_id=$1 AND es.entity_id=$2 AND es.flow_instance='consumer'`, claim.R
 				}
 				settlement := current
 				assertForkEngineRows(t, ctx, selected, runID, claim.RunID(), target.EntityID, sourceConsumer, beforeRevision+1, missing)
-				if missing {
-					readPipelineForkKey(t, forkCtx, family, request.ForkOperation.OperationID, runID, claim.RunID(), runfork.ForkOperationMaterialized)
-				}
 				resumeSettled()
 				if missing {
 					committedRows["entity_state"]--
 				}
 				pipelineSettlement := waitForkEnginePipelineSettlement(t, forkCtx, selected, proofRequest, settlement)
-				select {
-				case ack := <-acknowledged:
-					proof := ack.result.ForkLocalRuntimeContainer
-					if ack.result.Owner != runfork.RunForkSelectedContractExecutionOwner || ack.result.Materialization.SelectedContractBinding == nil ||
-						ack.result.Materialization.SelectedContractBinding.BindingID != proofRequest.BindingID || proof == nil || proof.SourceRunID != runID ||
-						proof.ForkRunID != claim.RunID() || proof.RuntimeExecutionID != proofRequest.ExecutionID || proof.RuntimeGeneration != proofRequest.Generation ||
-						proof.Owner != runfork.RunForkSelectedContractForkLocalRuntimeContainerOwner {
-						logPostgresForkEngineActivationFailure(t, backend, capability)
-						t.Fatalf("fork outcome lost its exact pre-ACK engine ownership: %+v err=%v", ack.result, ack.err)
-					}
-					if missing {
-						prefix := "load fork constructed inventory"
-						if backend == "sqlite" {
-							prefix = "load sqlite fork constructed inventory"
-						}
-						want := fmt.Sprintf("%s: constructed projection run=%s entity=%s instance=consumer: constructed header projection disagrees with its declared field row", prefix, claim.RunID(), target.EntityID)
-						want += "\ninspect construction-scoped dynamic flow readiness: corrupt flow construction run= flow=consumer instance=consumer: constructed workflow consumer is missing its declared field row"
-						if ack.err == nil || ack.err.Error() != want || ack.result.Activation.Activated {
-							logPostgresForkEngineActivationFailure(t, backend, capability)
-							t.Fatalf("missing companion escaped exact native handoff refusal: activated=%t error=%v want=%s", ack.result.Activation.Activated, ack.err, want)
-						}
-					} else {
-						if ack.err != nil || !ack.result.Activation.Activated || proofRequest != forkEngineExecutionProofRequest(t, ack.result, frontier, observed.id, claim) {
-							logPostgresForkEngineActivationFailure(t, backend, capability)
-							t.Fatalf("fork lost its post-settlement handoff ACK: %+v err=%v", ack.result, ack.err)
-						}
-						assertForkEngineCommittedEvidence(t, settledProof, ack.result, frontier)
-					}
-				case <-forkCtx.Done():
-					t.Fatal(forkCtx.Err())
-				}
-				beforeRetirement := readForkEngineExecutionProof(t, forkCtx, selected, proofRequest)
-				var ended runfork.ForkOperationRecord
-				const refusedActivation = runfork.ForkActivateChild + "; " + runfork.ForkCheckEarlierWork
+				assertForkEngineCommittedEvidence(t, settledProof, result, frontier)
+				status := "live"
 				if missing {
-					ended = requireEndedPipelineFork(t, forkCtx, selected, family, request.ForkOperation.OperationID, runID, claim.RunID(), refusedActivation, beforeRetirement)
+					status = "failed"
+				}
+				waitPipelineForkClosed(t, forkCtx, selected, claim.RunID(), status)
+				requireUnchangedPipelineFork(t, forkCtx, family, activation)
+				beforeRetirement := readForkEngineExecutionProof(t, forkCtx, selected, proofRequest)
+				if missing {
+					assertPipelineForkFailure(t, forkCtx, selected, runID, claim.RunID(), beforeRetirement, settlement.Failure)
 				}
 				cancel()
-				// Delivery terminality is not run failure. Explicit process retirement
-				// joins the retained owner and leaves its predecessor for fenced recovery.
 				cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 				defer cleanupCancel()
 				retired := make(chan error, 1)
@@ -558,12 +517,7 @@ WHERE es.run_id=$1 AND es.entity_id=$2 AND es.flow_instance='consumer'`, claim.R
 					(missing && !reflect.DeepEqual(retiredProof.Failure, beforeRetirement.Failure)) || (!missing && len(retiredProof.Failure) != 0) {
 					t.Fatalf("process retirement changed the recoverable predecessor into business failure: %+v", retiredProof)
 				}
-				if missing {
-					again := requireEndedPipelineFork(t, cleanupCtx, selected, family, request.ForkOperation.OperationID, runID, claim.RunID(), refusedActivation, retiredProof)
-					if !reflect.DeepEqual(ended, again) {
-						t.Fatalf("retirement changed the failed fork key: before=%+v after=%+v", ended, again)
-					}
-				}
+				requireUnchangedPipelineFork(t, cleanupCtx, family, activation)
 				assertForkEnginePipelineSettlement(t, retiredProof, settlement)
 				if retiredProof.DeadLetterCount != settledProof.DeadLetterCount ||
 					retiredProof.DeliveryHandoff != pipelineSettlement.DeliveryHandoff ||

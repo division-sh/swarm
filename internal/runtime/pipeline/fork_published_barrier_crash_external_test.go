@@ -96,8 +96,8 @@ func publishBarrierCrashCheckpoint(t *testing.T, ctx context.Context, selected *
 	})
 }
 
-// SIGKILL occurs at the exact selected child claim before handoff ACK, handler
-// settlement or graceful retirement.
+// SIGKILL occurs at the exact selected child claim after activation and before
+// handler settlement, ordinary handover or graceful retirement.
 func TestIssue642PublishedBarrierCrashRestartBothStores(t *testing.T) {
 	verifyBarrierCrashRestartBothStores(t, false)
 }
@@ -163,6 +163,7 @@ func verifyBarrierCrashRestartBothStores(t *testing.T, pendingSource bool) {
 				t.Fatal(err)
 			}
 			family, found := selected.RunFork()
+			ctx = nativeOriginalProcessContextFixture(t, ctx, capability)
 			if !found {
 				t.Fatal("barrier successor requires the existing selected fork owner")
 			}
@@ -187,8 +188,8 @@ func verifyBarrierCrashRestartBothStores(t *testing.T, pendingSource bool) {
 			wait, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			original, found, err := family.Operations().LoadForkOperation(wait, actor, key, transport)
-			if err != nil || !found || original.Status != runfork.ForkOperationMaterialized || original.ForkRunID != checkpoint.Proof.ChildRunID || original.Result != nil || original.Request.ResolvedPoint == nil {
-				t.Fatalf("barrier pre-ACK crash lost its permanent cut/materialized operation: %+v found=%t err=%v", original, found, err)
+			if err != nil || !found || original.Status != runfork.ForkOperationActivated || original.ForkRunID != checkpoint.Proof.ChildRunID || original.Result == nil || original.Validate() != nil || original.Request.ResolvedPoint == nil {
+				t.Fatalf("crash lost its exact activated operation: %+v found=%t err=%v", original, found, err)
 			}
 			before, err := storetest.ReadSelectedForkSourceDomain(wait, selected.RuntimeDeps().DeliveryStore, checkpoint.Proof.SourceRunID)
 			if err != nil {
@@ -233,30 +234,16 @@ func verifyBarrierCrashRestartBothStores(t *testing.T, pendingSource bool) {
 				use, _, err := live.LiveContexts.AcquireBundleHash(ctx, hash)
 				return use, err
 			}
-			var recovered []runfork.SelectedForkRecoveryResult
-			var recoveryErr error
-			recoveryDone := make(chan struct{})
-			go func() {
-				defer close(recoveryDone)
-				recovered, recoveryErr = family.RecoverSelectedForkContexts(wait, effects.NewRecoveryRequest(time.Now().UTC(), executionposture.Live), runforkexecution.SelectedForkRecoveryEnvironment{
-					SourceLoader: runforkexecution.SourceArtifactSelectedContractSourceLoader{RepoRoot: repo, Store: selected.SourceArtifactStore()}, AgentRuntime: options,
-					AcquireLiveRuntime: live.AcquireLiveRuntime, LiveContexts: live.LiveContexts, LiveRuns: live.LiveRuns,
-				})
-			}()
-			t.Cleanup(func() {
-				cancel()
-				release.Do(func() { close(probe.resume) })
-				select {
-				case <-recoveryDone:
-				case <-time.After(10 * time.Second):
-					t.Error("published barrier recovery did not join")
-				}
+			recovered, recoveryErr := family.RecoverSelectedForkContexts(wait, effects.NewRecoveryRequest(time.Now().UTC(), executionposture.Live), runforkexecution.SelectedForkRecoveryEnvironment{
+				SourceLoader: runforkexecution.SourceArtifactSelectedContractSourceLoader{RepoRoot: repo, Store: selected.SourceArtifactStore()}, AgentRuntime: options,
+				AcquireLiveRuntime: live.AcquireLiveRuntime, LiveContexts: live.LiveContexts, LiveRuns: live.LiveRuns,
 			})
+			if recoveryErr != nil {
+				t.Fatalf("recovery failed before the controlled claim: %+v err=%v", recovered, recoveryErr)
+			}
 			var observed forkEngineObservation
 			select {
 			case observed = <-probe.claim:
-			case <-recoveryDone:
-				t.Fatalf("published barrier recovery returned before its controlled claim: %+v err=%v", recovered, recoveryErr)
 			case <-wait.Done():
 				t.Fatal("successor did not acquire the exact published barrier delivery")
 			}
@@ -273,14 +260,6 @@ func verifyBarrierCrashRestartBothStores(t *testing.T, pendingSource bool) {
 				t.Fatal("successor failed to fence the actual predecessor execution authority")
 			}
 			release.Do(func() { close(probe.resume) })
-			select {
-			case <-recoveryDone:
-				if recoveryErr != nil {
-					t.Fatalf("published barrier native successor: %+v err=%v", recovered, recoveryErr)
-				}
-			case <-wait.Done():
-				t.Fatal(wait.Err())
-			}
 			want := 1
 			if pendingSource {
 				want = 2
@@ -324,6 +303,7 @@ func verifyBarrierCrashRestartBothStores(t *testing.T, pendingSource bool) {
 				t.Fatal(err)
 			}
 			waitPublishedBarrierPipelineReceipts(t, wait, selected.RuntimeDeps().DeliveryStore, observed.id, output)
+			waitPipelineForkClosed(t, wait, selected, checkpoint.Proof.ChildRunID, "live")
 			child, err := selected.Entities().LoadOperatorEntity(wait, checkpoint.Proof.ChildRunID, checkpoint.Proof.ChildRunID)
 			if err != nil || child.Fields["completed_total"] != json.Number("1") || forkFixtureEntityRevision(t, child.Entity.Revision) != checkpoint.ChildRevision+1 {
 				t.Fatalf("barrier successor lost the once-only final consumer: %+v err=%v", child, err)
@@ -363,7 +343,7 @@ func verifyBarrierCrashRestartBothStores(t *testing.T, pendingSource bool) {
 				t.Fatalf("native successor did not settle the exact fresh claim: %+v err=%v", settlement, err)
 			}
 			again, found, err := family.Operations().LoadForkOperation(wait, original.Request.Actor, original.Request.IdempotencyKey, original.Request.TransportHash)
-			if err != nil || !found || !reflect.DeepEqual(original.Request, again.Request) || again.ForkRunID != original.ForkRunID ||
+			if err != nil || !found || !reflect.DeepEqual(original, again) || again.ForkRunID != original.ForkRunID ||
 				again.Status != runfork.ForkOperationActivated || again.Result == nil || again.Result.Validate(original.Request, original.ForkRunID) != nil {
 				t.Fatalf("native recovery lost its exact operation or settled acknowledgment: %+v err=%v", again, err)
 			}

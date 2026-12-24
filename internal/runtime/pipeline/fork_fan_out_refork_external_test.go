@@ -35,28 +35,13 @@ func proveMixedFanOutChildRefork(t *testing.T, ctx context.Context, selected *st
 	request = forkEngineLiveRequest(t, request.LiveRuntime, selected, request)
 	forkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	acknowledged := make(chan forkEngineAcknowledgment, 1)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		result, err := family.Execute(forkCtx, request)
-		acknowledged <- forkEngineAcknowledgment{result: result, err: err}
-	}()
-	t.Cleanup(func() {
-		cancel()
-		release.Do(func() { close(probe.resume) })
-		releaseSettlement.Do(func() { close(probe.resumeSettled) })
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Error("second-generation execution did not join")
-		}
-	})
+	result, err := family.Execute(forkCtx, request)
+	if err != nil || !result.Activation.Activated {
+		t.Fatalf("fork did not acknowledge activation: %+v err=%v", result, err)
+	}
 	var observed forkEngineObservation
 	select {
 	case observed = <-probe.claimed:
-	case ack := <-acknowledged:
-		t.Fatalf("second-generation fork returned before its controlled claim: %+v err=%v", ack.result, ack.err)
 	case <-forkCtx.Done():
 		t.Fatalf("second-generation receiver claim did not start: %v", forkCtx.Err())
 	}
@@ -70,6 +55,11 @@ func proveMixedFanOutChildRefork(t *testing.T, ctx context.Context, selected *st
 	}
 	observationRequest := forkEngineClaimProofRequest(t, forkCtx, selected, request.SourceRunID, request.At, observed)
 	physical := readForkEngineExecutionProof(t, forkCtx, selected, observationRequest)
+	if observationRequest != forkEngineExecutionProofRequest(t, result, request.At, observed.id, claim) {
+		t.Fatal("activation and controlled claim differ")
+	}
+	assertForkEngineCommittedEvidence(t, physical, result, request.At)
+	activation := readActivatedPipelineFork(t, forkCtx, family, request.ForkOperation.OperationID, request.SourceRunID, claim.RunID())
 	if physical.SourceEventID != request.At || physical.BindingID != observationRequest.BindingID || physical.ExecutionCount != 1 || physical.PublicationCount != 1 {
 		t.Fatalf("second-generation pending claim lost native lineage: %+v", physical)
 	}
@@ -97,15 +87,8 @@ func proveMixedFanOutChildRefork(t *testing.T, ctx context.Context, selected *st
 	}
 	releaseSettlement.Do(func() { close(probe.resumeSettled) })
 	waitForkEnginePipelineSettlement(t, forkCtx, selected, observationRequest, settlement)
-	select {
-	case ack := <-acknowledged:
-		if ack.err != nil || !ack.result.Activation.Activated || observationRequest != forkEngineExecutionProofRequest(t, ack.result, request.At, observed.id, claim) {
-			t.Fatalf("second-generation fork lost its actual post-settlement handoff: %+v err=%v", ack.result, ack.err)
-		}
-		assertForkEngineCommittedEvidence(t, physical, ack.result, request.At)
-	case <-forkCtx.Done():
-		t.Fatal(forkCtx.Err())
-	}
+	waitPipelineForkClosed(t, forkCtx, selected, claim.RunID(), "live")
+	requireUnchangedPipelineFork(t, forkCtx, family, activation)
 	after, err := selected.Entities().LoadOperatorEntity(forkCtx, parent.Entity.EntityID, claim.RunID())
 	if err != nil || after.Fields["processed_token"] != parent.Fields["processed_token"] || forkFixtureEntityRevision(t, after.Entity.Revision) != forkFixtureEntityRevision(t, before.Entity.Revision)+1 {
 		t.Fatalf("second-generation child did not execute exactly once: before=%+v after=%+v err=%v", before, after, err)

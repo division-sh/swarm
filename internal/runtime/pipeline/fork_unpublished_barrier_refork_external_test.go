@@ -64,6 +64,7 @@ func verifyUnpublishedTransferredBarrierRefork(t *testing.T, latePublication boo
 			ctx = authoractivity.WithScope(ctx, authoractivity.BundleScope(rt.Options.RuntimeInstanceID, rt.Options.SourceArtifactFact.BundleHash()))
 			ctx = worklifetime.WithOccurrence(ctx, rt.WorkOccurrence())
 			ctx = worklifetime.WithProcess(ctx, rt.Options.ProcessWorkOwner)
+			ctx = nativeOriginalProcessContextFixture(t, ctx, capability)
 			phase, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			ancestor := uuid.NewString()
@@ -182,35 +183,21 @@ func verifyUnpublishedTransferredBarrierRefork(t *testing.T, latePublication boo
 				TargetBundleHash: rt.Options.SourceArtifactFact.BundleHash(), TargetRootReference: rooted.Admission().Reference(), ContractSelection: request.ContractSelection}
 			request.AgentRuntime.AgentManagerOptions = manager.AgentManagerOptions{TestLifecycleProbe: childProbe}
 			if childProbe.resume != nil {
-				acknowledged := make(chan forkEngineAcknowledgment, 1)
-				done := make(chan struct{})
-				go func() {
-					defer close(done)
-					result, err := family.Execute(phase, request)
-					acknowledged <- forkEngineAcknowledgment{result: result, err: err}
-				}()
-				t.Cleanup(func() {
-					select {
-					case <-childProbe.resume:
-					default:
-						close(childProbe.resume)
-					}
-					select {
-					case <-done:
-					case <-time.After(10 * time.Second):
-						t.Error("pending barrier pre-ACK execution did not join")
-					}
-				})
+				result, err := family.Execute(phase, request)
+				if err != nil || !result.Activation.Activated {
+					t.Fatalf("pending barrier did not acknowledge activation: %+v err=%v", result, err)
+				}
 				var observed forkEngineObservation
 				select {
 				case observed = <-childProbe.claim:
-				case ack := <-acknowledged:
-					logPostgresForkEngineActivationFailure(t, backend, capability)
-					t.Fatalf("pending barrier returned before its crash cut: child=%s err=%v", ack.result.Materialization.ForkRunID, ack.err)
 				case <-phase.Done():
 					t.Fatal(phase.Err())
 				}
 				proof := forkEngineClaimProofRequest(t, phase, selected, parent.ForkRunID, occurrence.Publication.EventID, observed)
+				readActivatedPipelineFork(t, phase, family, request.ForkOperation.OperationID, parent.ForkRunID, proof.ChildRunID)
+				if result.ForkLocalRuntimeContainer == nil || result.ForkLocalRuntimeContainer.RuntimeExecutionID != proof.ExecutionID || result.Materialization.ForkRunID != proof.ChildRunID {
+					t.Fatal("pending barrier claim does not belong to the activated child")
+				}
 				if observed.id != activityidentity.ForkLineageEventID(proof.ChildRunID, occurrence.Publication.EventID) {
 					t.Fatal("pending barrier crash acquired another occurrence")
 				}
@@ -265,6 +252,7 @@ func verifyUnpublishedTransferredBarrierRefork(t *testing.T, latePublication boo
 					t.Fatal(err)
 				}
 				waitPublishedBarrierPipelineReceipts(t, phase, selected.RuntimeDeps().DeliveryStore, occurrence.Publication.EventID, output)
+				waitPipelineForkClosed(t, phase, selected, parent.ForkRunID, "live")
 				before = waitUnpublishedBarrierDispatchWitness(t, phase, selected.RuntimeDeps().DeliveryStore, parent.ForkRunID, occurrence.Publication.EventID)
 				cutAfter, err := family.Plan(phase, runfork.RunForkPlanRequest{SourceRunID: child.Materialization.ForkRunID, AtStart: true})
 				if err != nil || !reflect.DeepEqual(cutBefore.Entities, cutAfter.Entities) || !reflect.DeepEqual(cutBefore.FanOutObligations, cutAfter.FanOutObligations) {
@@ -287,6 +275,7 @@ func verifyUnpublishedTransferredBarrierRefork(t *testing.T, latePublication boo
 				}
 			}
 			id := activityidentity.ForkLineageEventID(child.Materialization.ForkRunID, occurrence.Publication.EventID)
+			activation := readActivatedPipelineFork(t, phase, family, request.ForkOperation.OperationID, parent.ForkRunID, child.Materialization.ForkRunID)
 			if _, err := childProbe.Wait(phase, lifecycleprobe.Signal{Kind: lifecycleprobe.DeliveryStatusChanged, EventID: id, SubscriberID: producer.Key(), SubscriberType: "node", Status: "delivered"}); err != nil {
 				t.Fatal(err)
 			}
@@ -299,6 +288,8 @@ func verifyUnpublishedTransferredBarrierRefork(t *testing.T, latePublication boo
 				t.Fatal(err)
 			}
 			waitPublishedBarrierPipelineReceipts(t, phase, selected.RuntimeDeps().DeliveryStore, id, completed)
+			waitPipelineForkClosed(t, phase, selected, child.Materialization.ForkRunID, "live")
+			requireUnchangedPipelineFork(t, phase, family, activation)
 			event := storetest.LoadCanonicalEventRecord(t, phase, selected.RuntimeDeps().DeliveryStore, id)
 			lineage, found := event.SelectedForkLineage()
 			if !found || lineage.SourceRunID() != parent.ForkRunID || lineage.SourceEventID() != occurrence.Publication.EventID || !event.CreatedAt().Equal(occurrence.DueAt) {

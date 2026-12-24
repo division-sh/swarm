@@ -160,8 +160,8 @@ func TestIssue642MixedFanOutCrashRestartBothStores(t *testing.T) {
 					t.Fatalf("crash changed the frozen source receiver: %+v err=%v", beforeSource, err)
 				}
 				original, found, err := family.Operations().LoadForkOperation(ctx, "mixed-fanout-crash", "pending-cut", "mixed-fanout-crash-transport")
-				if err != nil || !found || original.Status != runfork.ForkOperationMaterialized || original.ForkRunID != checkpoint.Proof.ChildRunID || original.Result != nil {
-					t.Fatalf("pre-ACK crash lost its exact materialized operation: %+v found=%t err=%v", original, found, err)
+				if err != nil || !found || original.Status != runfork.ForkOperationActivated || original.ForkRunID != checkpoint.Proof.ChildRunID || original.Result == nil || original.Validate() != nil || original.Request.ResolvedPoint == nil {
+					t.Fatalf("crash lost its exact activated operation: %+v found=%t err=%v", original, found, err)
 				}
 				probe := &forkEngineProbe{claimed: make(chan forkEngineObservation, 1), settled: make(chan lifecycleprobe.Signal, 1),
 					resume: make(chan struct{}), resumeSettled: make(chan struct{})}
@@ -180,31 +180,16 @@ func TestIssue642MixedFanOutCrashRestartBothStores(t *testing.T) {
 					use, _, err := live.LiveContexts.AcquireBundleHash(ctx, hash)
 					return use, err
 				}
-				recoveryDone := make(chan struct{})
-				var recovered []runfork.SelectedForkRecoveryResult
-				var recoveryErr error
-				go func() {
-					defer close(recoveryDone)
-					recovered, recoveryErr = family.RecoverSelectedForkContexts(wait, effects.NewRecoveryRequest(time.Now().UTC(), executionposture.Live), runforkexecution.SelectedForkRecoveryEnvironment{
-						SourceLoader: runforkexecution.SourceArtifactSelectedContractSourceLoader{RepoRoot: repo, Store: selected.SourceArtifactStore()}, AgentRuntime: options,
-						AcquireLiveRuntime: live.AcquireLiveRuntime, LiveContexts: live.LiveContexts, LiveRuns: live.LiveRuns,
-					})
-				}()
-				t.Cleanup(func() {
-					cancel()
-					release.Do(func() { close(probe.resume) })
-					releaseSettlement.Do(func() { close(probe.resumeSettled) })
-					select {
-					case <-recoveryDone:
-					case <-time.After(10 * time.Second):
-						t.Error("mixed recovery execution did not join")
-					}
+				recovered, recoveryErr := family.RecoverSelectedForkContexts(wait, effects.NewRecoveryRequest(time.Now().UTC(), executionposture.Live), runforkexecution.SelectedForkRecoveryEnvironment{
+					SourceLoader: runforkexecution.SourceArtifactSelectedContractSourceLoader{RepoRoot: repo, Store: selected.SourceArtifactStore()}, AgentRuntime: options,
+					AcquireLiveRuntime: live.AcquireLiveRuntime, LiveContexts: live.LiveContexts, LiveRuns: live.LiveRuns,
 				})
+				if recoveryErr != nil {
+					t.Fatalf("recovery failed before the controlled claim: %+v err=%v", recovered, recoveryErr)
+				}
 				var observed forkEngineObservation
 				select {
 				case observed = <-probe.claimed:
-				case <-recoveryDone:
-					t.Fatalf("mixed recovery returned before its controlled claim: %+v err=%v", recovered, recoveryErr)
 				case <-wait.Done():
 					t.Fatal("recovery did not claim the exact pending receiver")
 				}
@@ -238,14 +223,10 @@ func TestIssue642MixedFanOutCrashRestartBothStores(t *testing.T) {
 				}
 				releaseSettlement.Do(func() { close(probe.resumeSettled) })
 				waitForkEnginePipelineSettlement(t, wait, selected, request, settlement)
-				select {
-				case <-recoveryDone:
-					if recoveryErr != nil || len(recovered) != 1 || recovered[0].RunID != checkpoint.Proof.ChildRunID || recovered[0].ExecutionID != checkpoint.Proof.ExecutionID || recovered[0].Disposition != runfork.SelectedForkRecoveryResume {
-						t.Fatalf("mixed handler recovery: %+v err=%v", recovered, recoveryErr)
-					}
-				case <-wait.Done():
-					t.Fatal(wait.Err())
+				if len(recovered) != 1 || recovered[0].RunID != checkpoint.Proof.ChildRunID || recovered[0].ExecutionID != checkpoint.Proof.ExecutionID || recovered[0].Disposition != runfork.SelectedForkRecoveryResume {
+					t.Fatalf("mixed handler recovery: %+v", recovered)
 				}
+				waitPipelineForkClosed(t, wait, selected, checkpoint.Proof.ChildRunID, "live")
 				child, err := selected.Entities().LoadOperatorEntity(wait, checkpoint.ChildEntityID, checkpoint.Proof.ChildRunID)
 				if err != nil || child.Fields["processed_token"] != checkpoint.Token || forkFixtureEntityRevision(t, child.Entity.Revision) != checkpoint.ChildRevision+1 {
 					t.Fatalf("crash/restart lost once-only child business mutation: %+v err=%v", child, err)
@@ -270,7 +251,7 @@ func TestIssue642MixedFanOutCrashRestartBothStores(t *testing.T) {
 					t.Fatalf("restart changed source business state: %+v err=%v", afterSource, err)
 				}
 				again, found, err := family.Operations().LoadForkOperation(wait, original.Request.Actor, original.Request.IdempotencyKey, original.Request.TransportHash)
-				if err != nil || !found || !reflect.DeepEqual(original.Request, again.Request) || again.ForkRunID != original.ForkRunID ||
+				if err != nil || !found || !reflect.DeepEqual(original, again) || again.ForkRunID != original.ForkRunID ||
 					again.Status != runfork.ForkOperationActivated || again.Result == nil || again.Result.Validate(original.Request, original.ForkRunID) != nil {
 					t.Fatalf("restart changed the exact operation or lost its real settled acknowledgment: %+v err=%v", again, err)
 				}
