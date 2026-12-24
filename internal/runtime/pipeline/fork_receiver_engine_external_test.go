@@ -281,14 +281,15 @@ func TestSelectedForkReceiverSupportedDeliveryBothStores(t *testing.T) {
 				defer cancel()
 				acknowledged := make(chan forkEngineAcknowledgment, 1)
 				done := make(chan struct{})
+				request := forkEngineLiveRequest(t, rt, selected, runforkexecution.SelectedContractExecutionRequest{
+					SourceRunID: runID, At: frontier, ExpectedBundleHash: rt.Options.SourceArtifactFact.BundleHash(),
+					SourceLoader:      runforkexecution.SourceArtifactSelectedContractSourceLoader{RepoRoot: repo, Store: selected.SourceArtifactStore()},
+					ContractSelection: runforkadmission.SelectedContractSelection(semanticview.Wrap(bundle)),
+					AgentRuntime:      runforkexecution.SelectedContractAgentRuntimeOptions{ProcessCapability: capability, ExecutionPosture: rt.ExecutionPosture, AgentManagerOptions: runtimemanager.AgentManagerOptions{TestLifecycleProbe: probe}},
+				})
 				go func() {
 					defer close(done)
-					result, err := family.Execute(forkCtx, forkEngineLiveRequest(t, rt, selected, runforkexecution.SelectedContractExecutionRequest{
-						SourceRunID: runID, At: frontier, ExpectedBundleHash: rt.Options.SourceArtifactFact.BundleHash(),
-						SourceLoader:      runforkexecution.SourceArtifactSelectedContractSourceLoader{RepoRoot: repo, Store: selected.SourceArtifactStore()},
-						ContractSelection: runforkadmission.SelectedContractSelection(semanticview.Wrap(bundle)),
-						AgentRuntime:      runforkexecution.SelectedContractAgentRuntimeOptions{ProcessCapability: capability, ExecutionPosture: rt.ExecutionPosture, AgentManagerOptions: runtimemanager.AgentManagerOptions{TestLifecycleProbe: probe}},
-					}))
+					result, err := family.Execute(forkCtx, request)
 					acknowledged <- forkEngineAcknowledgment{result: result, err: err}
 				}()
 				t.Cleanup(func() {
