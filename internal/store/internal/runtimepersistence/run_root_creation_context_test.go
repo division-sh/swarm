@@ -3,6 +3,7 @@ package runtimepersistence
 import (
 	"context"
 	"errors"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"strings"
 	"testing"
 
@@ -137,11 +138,28 @@ func TestS1RunCreationChecksSuppliedRootContextBothStores(t *testing.T) {
 					}
 				})
 			}
-			reconciled, err := live.ReconcileFlowRun(correct, runlifecycle.LiveRunScope{FlowPath: "."}, request.Source)
+			scope := runlifecycle.LiveRunScope{FlowPath: "."}
+			unpriced, err := runlifecycle.NewSourcePriceFact(sourceB.Admission().Reference(), map[string][]runlifecycle.MissingModelPrice{
+				".": {{Provider: "anthropic", Model: "unlisted", Cap: "budget.system_monthly_cap", Flow: "."}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			denied := runlifecycle.WithSourcePrices(correct, unpriced)
+			if result, err := live.ReconcileFlowRun(denied, scope, request.Source); err == nil || result.RunID != "" {
+				t.Fatalf("unpriced standing creation accepted: %+v, %v", result, err)
+			}
+			if _, found, err := selected.(runlifecycle.LandingRunReader).LoadLandingRun(correct, scope); found || err != nil {
+				t.Fatalf("refusal left a standing landing: found=%t err=%v", found, err)
+			}
+			reconciled, err := live.ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, correct, "."), scope, request.Source)
 			if err != nil || !reconciled.Created {
 				t.Fatalf("genuine caller root could not reconcile its live run: %+v, %v", reconciled, err)
 			}
 			requireRunRoot(t, correct, selected, reconciled.RunID, sourceB)
+			if retained, err := live.ReconcileFlowRun(denied, scope, request.Source); err != nil || retained.Created || retained.RunID != reconciled.RunID {
+				t.Fatalf("unpriced decision was applied to an existing landing: %+v, %v", retained, err)
+			}
 			incomingArtifact, err := sourceartifact.AdmitMembers(map[string][]byte{
 				"manifest.yaml": []byte("version: 1.0.0\nplatform_version: '*'\n"),
 				"nodes.yaml":    []byte("incoming: {type: procedure}\n"),
@@ -155,13 +173,18 @@ func TestS1RunCreationChecksSuppliedRootContextBothStores(t *testing.T) {
 			if _, err := selected.EnsureRootedSource(incomingContext, incoming); err != nil {
 				t.Fatal(err)
 			}
-			upgraded, err := live.ReconcileFlowRun(incomingContext, runlifecycle.LiveRunScope{FlowPath: "."}, incomingFact)
-			if err != nil || upgraded.Created || upgraded.RunID != reconciled.RunID || upgraded.CommittedMutation != runlifecycle.MutationApplied {
-				t.Fatalf("incoming root could not revise its exact retained landing: %+v, %v", upgraded, err)
+			if result, err := live.ReconcileFlowRun(incomingContext, runlifecycle.LiveRunScope{FlowPath: "."}, incomingFact); err == nil || result.CommittedMutation == runlifecycle.MutationApplied {
+				t.Fatalf("reconciliation bypassed the ordinary upgrade: %+v, %v", result, err)
+			}
+			requireRunRoot(t, correct, selected, reconciled.RunID, sourceB)
+			if disposition, err := selected.ReviseRunSource(correct, runlifecycle.SourceRevisionRequest{
+				RunID: reconciled.RunID, Source: incomingFact, RootAdmission: incoming.Admission(),
+			}); err != nil || disposition != runlifecycle.MutationApplied {
+				t.Fatalf("could not install the new root through its explicit owner: %s, %v", disposition, err)
 			}
 			requireRunRoot(t, incomingContext, selected, reconciled.RunID, incoming)
 			replayed, err := live.ReconcileFlowRun(incomingContext, runlifecycle.LiveRunScope{FlowPath: "."}, incomingFact)
-			if err != nil || replayed.RunID != upgraded.RunID || replayed.Created || replayed.CommittedMutation != runlifecycle.MutationExactNoop {
+			if err != nil || replayed.RunID != reconciled.RunID || replayed.Created || replayed.CommittedMutation != runlifecycle.MutationExactNoop {
 				t.Fatalf("exact incoming-root replay mutated the landing: %+v, %v", replayed, err)
 			}
 		})

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/runtime/correlation"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/google/uuid"
 )
@@ -40,18 +42,29 @@ func recoveredHTTPActivityForTest(t *testing.T, status string) RecoveredHTTPActi
 	}
 	completed := record.StartedAt.Add(time.Second)
 	record.CompletedAt, record.UpdatedAt = &completed, completed
-	return RecoveredHTTPActivity{ActivityAttemptRecord: record, Request: request, BundleHash: bundle}
+	return RecoveredHTTPActivity{ActivityAttemptRecord: record, Request: request, OriginBundleHash: bundle, BundleHash: bundle}
+}
+
+func activityRecoveryPublicationContext(t *testing.T, bundle string) context.Context {
+	t.Helper()
+	source, err := correlation.NewSourceArtifactFact(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return correlation.WithSourceArtifactFact(t.Context(), source)
 }
 
 func TestRecoveredHTTPActivityPublicationUsesExactDurableResult(t *testing.T) {
 	for _, status := range []string{ActivityAttemptStatusSucceeded, ActivityAttemptStatusFailed, ActivityAttemptStatusUncertain} {
 		t.Run(status, func(t *testing.T) {
 			recovered := recoveredHTTPActivityForTest(t, status)
+			recovered.BundleHash = "bundle-v2:sha256:" + strings.Repeat("c", 64)
+			ctx := activityRecoveryPublicationContext(t, recovered.BundleHash)
 			journal := &capturedActivityJournalProbe{record: &recovered.ActivityAttemptRecord}
 			bus := &recordingPipelineBus{}
 			pc := &PipelineCoordinator{bus: bus, workflowStore: &workflowInstanceStore{activityJournal: journal}}
 			for range 2 {
-				if err := pc.PublishRecoveredHTTPActivity(context.Background(), recovered); err != nil {
+				if err := pc.PublishRecoveredHTTPActivity(ctx, recovered); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -89,7 +102,7 @@ func TestRecoveredHTTPActivityPublicationRefusesMissingOrChangedReadback(t *test
 			}
 			bus := &recordingPipelineBus{}
 			pc := &PipelineCoordinator{bus: bus, workflowStore: &workflowInstanceStore{activityJournal: journal}}
-			if err := pc.PublishRecoveredHTTPActivity(context.Background(), recovered); err == nil || len(bus.publishes) != 0 || journal.claims.Load() != 0 || journal.terminals.Load() != 0 {
+			if err := pc.PublishRecoveredHTTPActivity(activityRecoveryPublicationContext(t, recovered.BundleHash), recovered); err == nil || len(bus.publishes) != 0 || journal.claims.Load() != 0 || journal.terminals.Load() != 0 {
 				t.Fatalf("unacknowledged or changed recovery escaped: publications=%d err=%v", len(bus.publishes), err)
 			}
 		})
@@ -108,10 +121,14 @@ func TestRecoveredHTTPActivityPublicationPreservesCancellationAndSource(t *testi
 	}
 	for _, bundle := range []string{"", "different-source"} {
 		candidate := recovered
-		candidate.BundleHash = bundle
-		if err := pc.PublishRecoveredHTTPActivity(context.Background(), candidate); err == nil {
+		candidate.OriginBundleHash = bundle
+		if err := pc.PublishRecoveredHTTPActivity(activityRecoveryPublicationContext(t, recovered.BundleHash), candidate); err == nil {
 			t.Fatal("foreign source reached publication")
 		}
+	}
+	other := activityRecoveryPublicationContext(t, "bundle-v2:sha256:"+strings.Repeat("c", 64))
+	if err := pc.PublishRecoveredHTTPActivity(other, recovered); err == nil {
+		t.Fatal("foreign destination reached publication")
 	}
 	if len(bus.publishes) != 0 {
 		t.Fatal("canceled or foreign-source recovery published")

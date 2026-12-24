@@ -409,7 +409,7 @@ func (s *EventPostgresOwner) CommitAPIEventPublication(ctx context.Context, comm
 			}
 			var plan *storedurabledata.RunCreationPlan
 			if command.RunCreation != nil {
-				prepared, prepareErr := storedurabledata.PrepareRunCreationTx(s.durableData, txctx, tx, *command.RunCreation)
+				prepared, prepareErr := storedurabledata.PrepareRunCreationTx(s.durableData, txctx, tx, *command.RunCreation, command.Publication.RunPrice)
 				if prepareErr != nil {
 					return prepareErr
 				}
@@ -525,7 +525,7 @@ func (s *EventSQLiteOwner) CommitAPIEventPublication(ctx context.Context, comman
 			}
 			var plan *storedurabledata.RunCreationPlan
 			if command.RunCreation != nil {
-				prepared, prepareErr := storedurabledata.PrepareRunCreationTx(s.durableData, txctx, tx, *command.RunCreation)
+				prepared, prepareErr := storedurabledata.PrepareRunCreationTx(s.durableData, txctx, tx, *command.RunCreation, command.Publication.RunPrice)
 				if prepareErr != nil {
 					return prepareErr
 				}

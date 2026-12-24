@@ -1345,7 +1345,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 			presenter.fail(5, "pinned_bundle_admission", errors.New("bundle upgrade read owner is unavailable"))
 			return 3
 		}
-		bundleUpgrade, err = cliapp.PrepareBundleUpgrade(ctx, reader, stores.SourceArtifactStore(), repo, source, platformPackBases)
+		bundleUpgrade, err = cliapp.PrepareBundleUpgrade(ctx, reader, stores.SourceArtifactStore(), repo, source, platformPackBases, false)
 		if err != nil {
 			if recovery, available := stores.StartupRecovery(); available {
 				if exitCode := runServeSourceArtifactStartupRecovery(ctx, recovery, stores.SourceArtifactStore(), presenter); exitCode != 0 {
@@ -1785,7 +1785,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 	handlers := apiv1.MergeOperatorHandlers(
 		apiv1.OperatorHealthHandlers(apiv1.HealthHandlerOptions{ExecutionPosture: posture, Ready: readyFn, Database: apiStoreCaps.Database, Publication: runtimeContextManager}),
 		apiv1.OperatorRuntimeIdentityHandlers(apiv1.RuntimeIdentityHandlerOptions{Identity: runtimeIdentity, Publication: runtimeContextManager}),
-		apiv1.OperatorRunReadHandlers(apiv1.RunReadHandlerOptions{Runs: apiStoreCaps.Runs, FanOutRuntime: apiStoreCaps.FanOutRuntime, RuntimeReadiness: supervisor.continuedRunReadiness}),
+		apiv1.OperatorRunReadHandlers(apiv1.RunReadHandlerOptions{Runs: apiStoreCaps.Runs, FanOutRuntime: apiStoreCaps.FanOutRuntime, RuntimeReadiness: supervisor.continuedRunReadiness, MonthlyBudget: supervisor.monthlyBudget}),
 		apiv1.OperatorObservabilityHandlers(apiv1.ObservabilityHandlerOptions{Observability: apiStoreCaps.Observability}),
 		apiv1.OperatorEntityHandlers(apiv1.EntityHandlerOptions{Entities: apiStoreCaps.Entities}),
 		apiv1.OperatorAgentConversationHandlers(apiv1.AgentConversationHandlerOptions{Agents: apiStoreCaps.Agents, Conversations: apiStoreCaps.Conversations, DeliveryLifecycle: stores.AgentDeliveryLifecycle(), Usage: stores.AgentUsage()}),
@@ -2356,6 +2356,7 @@ func reconcileServeFlowRuns(ctx context.Context, owner runtimerunlifecycle.FlowR
 		}
 		sourceCtx := runtimecorrelation.WithSourceArtifactFact(ctx, contextDef.sourceArtifactFact)
 		sourceCtx = runtimecorrelation.WithRootAdmission(sourceCtx, rooted.Admission())
+		sourceCtx = runtimerunlifecycle.WithSourcePrices(sourceCtx, contextDef.runtime.SourcePrices())
 		for _, scope := range scopes {
 			if _, err := owner.ReconcileFlowRun(sourceCtx, scope, contextDef.sourceArtifactFact); err != nil {
 				return err

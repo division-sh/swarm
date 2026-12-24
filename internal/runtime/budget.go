@@ -469,6 +469,25 @@ func (t *BudgetTracker) evaluateScope(ctx context.Context, scope string, entityI
 	return nil
 }
 
+func (t *BudgetTracker) MonthlySpend(ctx context.Context, runID string, now time.Time) ([]budgetspend.MonthlyScope, error) {
+	if t == nil || t.posture == executionposture.MockOnly {
+		return nil, nil
+	}
+	budget := t.cfg.Budget()
+	if budget.SystemMonthlyCap <= 0 && budget.GlobalMonthlyCap <= 0 && budget.PerEntityMonthlyCap <= 0 {
+		return nil, nil
+	}
+	reader, ok := t.store.(budgetspend.MonthlyReader)
+	if !ok {
+		return nil, fmt.Errorf("monthly budget status requires the native spend reader")
+	}
+	now = now.UTC()
+	return reader.ReadMonthlySpend(ctx, budgetspend.MonthlyQuery{
+		RunID: runID, Start: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC),
+		System: budget.SystemMonthlyCap, Global: budget.GlobalMonthlyCap, Entity: budget.PerEntityMonthlyCap,
+	})
+}
+
 func budgetScope(scope string, entityID string) budgetspend.Scope {
 	switch strings.TrimSpace(scope) {
 	case string(budgetspend.ScopeSystem):

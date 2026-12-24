@@ -204,8 +204,10 @@ func renderDeploymentRegistration(out, errOut io.Writer, output cliOutputOptions
 	}, func() ([]string, error) { return []string{result.Operation.AccountReference}, nil })
 }
 
+const sendOnlyChannelAccountHint = "A flow that only sends may use another name: see its README."
+
 func writeChannelAccountNextSteps(out io.Writer) {
-	fmt.Fprintln(out, "To use it, set operator_account in a flow's policy.yaml. Telegram and WhatsApp receive live when a flow holds the account.")
+	fmt.Fprintln(out, "To use it, set operator_account in a flow's policy.yaml. "+sendOnlyChannelAccountHint+" Telegram and WhatsApp receive live when a flow holds the account.")
 	fmt.Fprintln(out, "Next: swarm channel list")
 }
 

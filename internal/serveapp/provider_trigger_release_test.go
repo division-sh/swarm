@@ -9,6 +9,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/division-sh/swarm/internal/cliapp"
+	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
 )
 
 func TestReleaseBinaryUsesEmbeddedPackInventoryWithoutAdjacentPackTree(t *testing.T) {
@@ -22,7 +25,7 @@ func TestReleaseBinaryUsesEmbeddedPackInventoryWithoutAdjacentPackTree(t *testin
 	sourceRoot := filepath.Join(releaseRoot, "source")
 	copyReleaseFixtureTree(t, filepath.Join(repoRootForTest(), "tests", "tier8-boot-verification", "test-boot-success"), sourceRoot)
 	runPackList := func(executable, cwd string) (string, error) {
-		cmd := exec.Command(executable, "packs", "list", sourceRoot, "--json")
+		cmd := exec.Command(executable, "verify", sourceRoot, "--portable", "--json")
 		cmd.Dir = cwd
 		cmd.Env = releaseProviderTriggerProcessEnv()
 		output, err := cmd.CombinedOutput()
@@ -31,10 +34,10 @@ func TestReleaseBinaryUsesEmbeddedPackInventoryWithoutAdjacentPackTree(t *testin
 
 	output, err := runPackList(binaryPath, releaseRoot)
 	if err != nil {
-		t.Fatalf("bare-binary packs list failed: %v\n%s", err, output)
+		t.Fatalf("bare-binary inventory verification failed: %v\n%s", err, output)
 	}
 	inventory := decodeReleasePackInventory(t, output)
-	if inventory.BaseMode != "embedded" || inventory.EffectiveDigest == "" {
+	if inventory.BaseMode != "embedded" || inventory.EffectiveDigest != packfixture.EmbeddedBase(t).Digest() {
 		t.Fatalf("release pack inventory = %#v\n%s", inventory, output)
 	}
 	for _, provider := range []string{"github", "intercom", "shopify", "slack", "stripe", "telegram", "twilio", "typeform", "whatsapp"} {
@@ -60,7 +63,7 @@ func TestReleaseBinaryUsesEmbeddedPackInventoryWithoutAdjacentPackTree(t *testin
 	}
 	output, err = runPackList(relocatedBinary, relocatedRoot)
 	if err != nil {
-		t.Fatalf("relocated bare-binary packs list failed: %v\n%s", err, output)
+		t.Fatalf("relocated inventory verification failed: %v\n%s", err, output)
 	}
 	inventory = decodeReleasePackInventory(t, output)
 	if !reflect.DeepEqual(inventory, expected) {
@@ -75,7 +78,7 @@ func TestReleaseBinaryUsesEmbeddedPackInventoryWithoutAdjacentPackTree(t *testin
 			t.Fatalf("relocated release pack inventory %s = %#v, present=%t", id, entry, ok)
 		}
 	}
-	for _, command := range [][]string{{"packs", "show", "telegram", sourceRoot, "--json"}} {
+	for _, command := range [][]string{{"describe", "pack", "telegram", sourceRoot, "--json"}} {
 		cmd := exec.Command(relocatedBinary, command...)
 		cmd.Dir = relocatedRoot
 		cmd.Env = releaseProviderTriggerProcessEnv()
@@ -83,20 +86,17 @@ func TestReleaseBinaryUsesEmbeddedPackInventoryWithoutAdjacentPackTree(t *testin
 		if commandErr != nil {
 			t.Fatalf("relocated bare-binary %s failed: %v\n%s", strings.Join(command, " "), commandErr, body)
 		}
-		var show struct {
-			Pack         releasePackInventoryEntry `json:"pack"`
-			ManifestYAML string                    `json:"manifest_yaml"`
-			Bodies       map[string]string         `json:"bodies"`
-		}
+		var show cliapp.PackDescription
 		if err := json.Unmarshal(body, &show); err != nil {
-			t.Fatalf("decode relocated bare-binary packs show: %v\n%s", err, body)
+			t.Fatalf("decode relocated descriptor: %v\n%s", err, body)
 		}
-		if show.Pack.ID != "telegram" || show.Pack.Source != "embedded" || !strings.HasPrefix(show.Pack.ManifestHash, "sha256:") ||
-			!strings.Contains(show.ManifestYAML, "version: 0.1.0") || !strings.Contains(show.Bodies["trigger.yaml"], "event_name:\n  literal: raw") || show.Bodies["connector.yaml"] == "" || show.Bodies["channel.yaml"] == "" {
-			t.Fatalf("relocated bare-binary packs show = %#v", show)
+		if show.ID != "telegram" || len(show.Components) != 1 || show.Components[0].Source != "embedded" ||
+			show.Components[0].ManifestHash != inventory.Packs["telegram"].ManifestHash || show.Components[0].Version != "0.1.0" ||
+			show.Components[0].Receive == nil || !strings.Contains(string(body), "inbound.telegram.text_message") || len(show.Components[0].Tools) == 0 || !show.Components[0].HasChannel {
+			t.Fatalf("relocated embedded descriptor = %s", body)
 		}
 	}
-	for _, args := range [][]string{{"verify", sourceRoot, "--portable", "--json"}, {"describe", sourceRoot, "--json"}} {
+	for _, args := range [][]string{{"describe", sourceRoot, "--json"}} {
 		command := exec.Command(relocatedBinary, args...)
 		command.Dir, command.Env = relocatedRoot, releaseProviderTriggerProcessEnv()
 		body, err := command.CombinedOutput()

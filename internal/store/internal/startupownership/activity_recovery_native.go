@@ -3,18 +3,13 @@ package startupownership
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 
-	"github.com/division-sh/swarm/internal/events"
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/store/internal/backend/activityjournal"
-	"github.com/division-sh/swarm/internal/store/internal/backend/decisionpersistence"
-	postgresevents "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/postgres"
-	sqliteevents "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/sqlite"
 	"github.com/division-sh/swarm/internal/store/internal/backend/generationauthority"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/sourceadmission"
@@ -68,7 +63,7 @@ func recoverActivityEvidence(ctx context.Context, tx *sql.Tx, attempt *mutationp
 		if record.ExecutionBinding.IsZero() {
 			return absent, nil
 		}
-		_, published, err := loadActivityRecoveryEvent(ctx, tx, dialect, record.ResultEventID)
+		_, published, err := activityjournal.ReadActivityRecoveryEventTx(ctx, tx, dialect, record.ResultEventID)
 		if err != nil || published {
 			return absent, err
 		}
@@ -97,7 +92,7 @@ func activityRecoveryRequestIDs(ctx context.Context, tx *sql.Tx) ([]string, erro
 	return ids, errors.Join(rows.Err(), rows.Close())
 }
 
-func reconcileDisplacedHTTPActivity(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, dialect activityjournal.Dialect, record runtimepipeline.ActivityAttemptRecord, bundleHash string) (runtimepipeline.RecoveredHTTPActivity, error) {
+func reconcileDisplacedHTTPActivity(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, dialect activityjournal.Dialect, record runtimepipeline.ActivityAttemptRecord, originBundleHash string) (runtimepipeline.RecoveredHTTPActivity, error) {
 	var absent runtimepipeline.RecoveredHTTPActivity
 	if record.ExecutionMode != runtimeeffects.ExecutionModeLive {
 		return absent, errors.New("activity recovery requires exact live mode")
@@ -114,24 +109,23 @@ func reconcileDisplacedHTTPActivity(ctx context.Context, tx *sql.Tx, attempt *mu
 	if err != nil {
 		return absent, err
 	}
-	if bundle != bundleHash {
-		return absent, errors.New("activity recovery run differs from the original execution source")
-	}
 	scope, err := runtimeauthoractivity.BundleScopeForSource(ctx, bundle)
 	if err != nil {
 		return absent, err
 	}
 	rowCtx := runtimeauthoractivity.WithScope(ctx, scope)
-	request, found, err := loadActivityRecoveryEvent(rowCtx, tx, dialect, record.RequestEventID)
+	request, found, err := activityjournal.ReadActivityRecoveryEventTx(rowCtx, tx, dialect, record.RequestEventID)
 	if err != nil {
 		return absent, err
 	}
 	if !found {
 		return absent, errors.New("activity recovery original request is missing")
 	}
-	recovered := runtimepipeline.RecoveredHTTPActivity{ActivityAttemptRecord: record, Request: request, BundleHash: bundleHash}
+	recovered := runtimepipeline.RecoveredHTTPActivity{
+		ActivityAttemptRecord: record, Request: request, OriginBundleHash: originBundleHash, BundleHash: bundle,
+	}
 	if parent := request.ParentEventID(); parent != record.SourceEventID && (record.SourceEventID != "" || parent != record.ParentEventID) {
-		recovered.Approval, err = loadActivityRecoveryApproval(rowCtx, tx, dialect, request.ParentEventID())
+		recovered.Approval, err = activityjournal.ReadActivityRecoveryApprovalTx(rowCtx, tx, dialect, request.ParentEventID())
 		if err != nil {
 			return absent, err
 		}
@@ -156,40 +150,4 @@ func reconcileDisplacedHTTPActivity(ctx context.Context, tx *sql.Tx, attempt *mu
 	}
 	recovered.ActivityAttemptRecord = stored
 	return recovered, nil
-}
-
-func loadActivityRecoveryApproval(ctx context.Context, tx *sql.Tx, dialect activityjournal.Dialect, parentID string) (*runtimepipeline.ActivityRecoveryApproval, error) {
-	decision, found, err := loadActivityRecoveryEvent(ctx, tx, dialect, parentID)
-	if err != nil {
-		return nil, err
-	}
-	var payload struct {
-		CardID  string `json:"card_id"`
-		Verdict string `json:"verdict"`
-	}
-	if !found || decision.Type() != "mailbox.card_decided" || json.Unmarshal(decision.Payload(), &payload) != nil || payload.CardID == "" || payload.Verdict != "approve" {
-		return nil, fmt.Errorf("activity recovery request differs from canonical construction")
-	}
-	postgres := dialect != activityjournal.DialectSQLite
-	card, err := decisionpersistence.ReadDecisionCardInTx(ctx, tx, payload.CardID, postgres)
-	if err != nil {
-		return nil, err
-	}
-	continuation, err := decisionpersistence.ReadProposedEffectContinuationInTx(ctx, tx, payload.CardID, postgres)
-	if err != nil {
-		return nil, err
-	}
-	return runtimepipeline.ProveActivityRecoveryApproval(decision, card, continuation)
-}
-
-func loadActivityRecoveryEvent(ctx context.Context, tx *sql.Tx, dialect activityjournal.Dialect, eventID string) (events.Event, bool, error) {
-	var admitted events.AdmittedEvent
-	var found bool
-	var err error
-	if dialect == activityjournal.DialectSQLite {
-		admitted, _, found, err = sqliteevents.LoadAdmitted(ctx, tx, eventID)
-	} else {
-		admitted, _, found, err = postgresevents.LoadAdmitted(ctx, tx, eventID)
-	}
-	return admitted.Event(), found, err
 }

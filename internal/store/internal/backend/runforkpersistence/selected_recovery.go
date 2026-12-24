@@ -239,17 +239,23 @@ func loadSelectedRecoveryRecordTx(ctx context.Context, tx *sql.Tx, snapshot runl
 	if err != nil || binding.TargetRootReference == snapshot.RootReference {
 		return result, err
 	}
-	if binding.TargetRootReference.BundleHash == snapshot.BundleHash {
-		return result, fmt.Errorf("selected recovery binding changed")
-	}
-	// A completed live handoff remains control-only after an ordinary source
-	// revision; it cannot resume the executor recorded under the earlier root.
+	// A changed root is valid only after the immutable live handoff. Recovery
+	// must not resume an executor recorded under the earlier root.
 	settled, complete, err := settledSelectedRecoveryTx(ctx, tx, snapshot, result, sqlite, lock)
 	if err != nil {
 		return result, err
 	}
-	if !complete || settled.Disposition != runfork.SelectedForkRecoveryControlOnly {
+	if !complete {
 		return result, fmt.Errorf("selected recovery binding changed")
+	}
+	if settled.Disposition == runfork.SelectedForkRecoveryTerminal {
+		handedOff, err := sourceadmission.ObserveHistoricalLiveHandoff(ctx, tx, result.RunID, snapshot.BundleHash)
+		if err != nil {
+			return result, err
+		}
+		if !handedOff {
+			return result, fmt.Errorf("selected recovery binding changed without a completed live handoff")
+		}
 	}
 	effectsSettled, err := selectedForkRecoveryEffectsSettledTx(ctx, tx, result.RunID)
 	if err != nil {

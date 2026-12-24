@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -11,6 +12,21 @@ import (
 type EventSchema struct {
 	Description string
 	Schema      map[string]any
+}
+
+type DeclaredEventField struct {
+	Name, Type string
+	Required   bool
+}
+
+// DeclaredEventFields returns name-ordered tooling facts, not an acceptance schema.
+func DeclaredEventFields(entry EventCatalogEntry) []DeclaredEventField {
+	fields := make([]DeclaredEventField, 0, len(entry.Payload.Properties))
+	for name, field := range entry.Payload.Properties {
+		fields = append(fields, DeclaredEventField{Name: name, Type: field.Type, Required: slices.Contains(entry.Payload.Required, name)})
+	}
+	sort.Slice(fields, func(i, j int) bool { return fields[i].Name < fields[j].Name })
+	return fields
 }
 
 func EventSchemaRegistryFromCatalog(entries map[string]EventCatalogEntry) map[string]EventSchema {

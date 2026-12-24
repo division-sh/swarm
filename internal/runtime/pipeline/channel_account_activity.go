@@ -9,7 +9,6 @@ import (
 	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/operatorchannel"
 	"github.com/division-sh/swarm/internal/packadmission"
-	"github.com/division-sh/swarm/internal/packs"
 	contracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/engine"
@@ -17,36 +16,48 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
 
-// Authored connection-provider sends select one registered account, never a
-// source-wide token. The existing snapshot owner still owns credential reads.
-func (pc *PipelineCoordinator) accountActivityCredentials(ctx context.Context, intent engine.ActivityIntent, tool contracts.ToolSchemaEntry) (map[string]any, []string, func(context.Context) error, bool, error) {
-	if tool.Category() != contracts.ToolCategoryProviderConnector || pc == nil || pc.SemanticSource() == nil {
-		return nil, nil, nil, false, nil
+// ResolveActivityAccountConnector selects the exact channel-backed declaration
+// for an activity. It does not read registrations or credentials.
+func ResolveActivityAccountConnector(source semanticview.Source, flowPath, toolID string, tool contracts.ToolSchemaEntry) (packadmission.ProviderDefinition, bool, error) {
+	var absent packadmission.ProviderDefinition
+	if tool.Category() != contracts.ToolCategoryProviderConnector || source == nil {
+		return absent, false, nil
 	}
-	bundle, found := semanticview.Bundle(pc.SemanticSource())
+	bundle, found := semanticview.Bundle(source)
 	if !found || bundle == nil {
-		return nil, nil, nil, false, fmt.Errorf("provider activity requires its admitted source")
+		return absent, false, fmt.Errorf("provider activity requires its admitted source")
 	}
 	providers, err := packadmission.ProviderSourceForBundle(bundle)
 	if err != nil {
-		return nil, nil, nil, false, err
+		return absent, false, err
 	}
-	scope, err := providers.Scope(intent.ExecutionFlowID.String())
+	scope, err := providers.Scope(flowPath)
 	if err != nil {
-		return nil, nil, nil, false, err
+		return absent, false, err
 	}
-	plan, declared, matched, err := exactAccountActivityConnector(scope, intent.Tool)
-	if err != nil {
-		return nil, nil, nil, matched, err
-	}
-	if !matched {
-		return nil, nil, nil, false, nil
+	definition, declared, matched, err := exactAccountActivityConnector(scope, toolID)
+	if err != nil || !matched {
+		return absent, matched, err
 	}
 	want, err := declared.CanonicalHash()
 	actual, actualErr := tool.CanonicalHash()
 	if err != nil || actualErr != nil || want != actual {
-		return nil, nil, nil, true, fmt.Errorf("account activity differs from its exact admitted connector")
+		return absent, true, fmt.Errorf("account activity differs from its exact admitted connector")
 	}
+	return definition, true, nil
+}
+
+// Authored connection-provider sends select one registered account, never a
+// source-wide token. The existing snapshot owner still owns credential reads.
+func (pc *PipelineCoordinator) accountActivityCredentials(ctx context.Context, intent engine.ActivityIntent, tool contracts.ToolSchemaEntry) (map[string]any, []string, func(context.Context) error, bool, error) {
+	if pc == nil {
+		return nil, nil, nil, false, nil
+	}
+	definition, matched, err := ResolveActivityAccountConnector(pc.SemanticSource(), intent.ExecutionFlowID.String(), intent.Tool, tool)
+	if err != nil || !matched {
+		return nil, nil, nil, matched, err
+	}
+	plan, _ := definition.ChannelPlan()
 	profile, admitted := plan.OnboardingProfile()
 	input, object := intent.Input.ObjectMap()
 	account, supplied := input["account"].String()
@@ -94,12 +105,12 @@ func (pc *PipelineCoordinator) activityAccountRegistration(ctx context.Context, 
 	return op, err
 }
 
-func exactAccountActivityConnector(scope packadmission.ProviderScope, toolID string) (packs.SatisfactionPlan, contracts.ToolSchemaEntry, bool, error) {
-	var plan packs.SatisfactionPlan
+func exactAccountActivityConnector(scope packadmission.ProviderScope, toolID string) (packadmission.ProviderDefinition, contracts.ToolSchemaEntry, bool, error) {
+	var selected packadmission.ProviderDefinition
 	var declared contracts.ToolSchemaEntry
 	matched := false
 	for _, definition := range scope.Providers() {
-		candidate, connected := definition.ChannelPlan()
+		_, connected := definition.ChannelPlan()
 		connector, present := definition.ConnectorDescriptor()
 		if !connected || !present {
 			continue
@@ -109,11 +120,11 @@ func exactAccountActivityConnector(scope packadmission.ProviderScope, toolID str
 			continue
 		}
 		if matched {
-			return plan, declared, true, fmt.Errorf("account activity has competing connector owners")
+			return selected, declared, true, fmt.Errorf("account activity has competing connector owners")
 		}
-		plan, declared, matched = candidate, tool, true
+		selected, declared, matched = definition, tool, true
 	}
-	return plan, declared, matched, nil
+	return selected, declared, matched, nil
 }
 
 // Resolve only the selected account's admitted roles through the existing

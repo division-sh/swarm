@@ -1521,6 +1521,7 @@ telegram-responder:
       tool: telegram.send_message
       approval: {decision: send_telegram_message}
       input:
+        account: policy.operator_account
         chat_id: payload.chat_id
         text: payload.text
 telegram-revision:

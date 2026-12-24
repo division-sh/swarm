@@ -915,9 +915,15 @@ func workflowSelectionPath(expr celast.Expr) (string, bool) {
 // DirectPayloadSelection recognizes a named payload record without following
 // computed values, evaluating a path or interpreting an arbitrary expression.
 func DirectPayloadSelection(value runtimecontracts.ExpressionValue) (paths.Path, bool) {
+	path, direct := DirectValueSelection(value)
+	return path, direct && path.Root == paths.RootPayload
+}
+
+// DirectValueSelection reads a lexical selection without evaluating it.
+func DirectValueSelection(value runtimecontracts.ExpressionValue) (paths.Path, bool) {
 	if value.HasRefValue() {
 		path := paths.Parse(value.Ref)
-		return path, path.Root == paths.RootPayload
+		return path, path.Root != paths.RootUnknown
 	}
 	if !value.HasCELValue() {
 		return paths.Path{}, false
@@ -930,31 +936,32 @@ func DirectPayloadSelection(value runtimecontracts.ExpressionValue) (paths.Path,
 	if parsed == nil || len(issues.GetErrors()) != 0 {
 		return paths.Path{}, false
 	}
-	segments, found := directPayloadSegments(parsed.Expr())
-	return paths.Path{Root: paths.RootPayload, Segments: segments}, found
+	root, segments, found := directValueSegments(parsed.Expr())
+	parsedRoot := paths.Parse(root).Root
+	return paths.Path{Root: parsedRoot, Segments: segments}, found && root == parsedRoot.String()
 }
 
-func directPayloadSegments(expr celast.Expr) ([]string, bool) {
+func directValueSegments(expr celast.Expr) (string, []string, bool) {
 	switch expr.Kind() {
 	case celast.IdentKind:
-		return nil, expr.AsIdent() == "payload"
+		return expr.AsIdent(), nil, true
 	case celast.SelectKind:
 		selection := expr.AsSelect()
-		base, found := directPayloadSegments(selection.Operand())
-		return append(base, selection.FieldName()), found && !selection.IsTestOnly()
+		root, base, found := directValueSegments(selection.Operand())
+		return root, append(base, selection.FieldName()), found && !selection.IsTestOnly()
 	case celast.CallKind:
 		call := expr.AsCall()
 		args := call.Args()
 		switch call.FunctionName() {
 		case "_[_]", "_[?_]", "_?._":
 			if len(args) == 2 && args[1].Kind() == celast.LiteralKind {
-				base, found := directPayloadSegments(args[0])
+				root, base, found := directValueSegments(args[0])
 				name, named := args[1].AsLiteral().Value().(string)
-				return append(base, name), found && named
+				return root, append(base, name), found && named
 			}
 		}
 	}
-	return nil, false
+	return "", nil, false
 }
 
 func mergeWorkflowPresenceFacts(values ...workflowPresenceFacts) workflowPresenceFacts {

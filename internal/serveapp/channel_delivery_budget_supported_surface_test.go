@@ -14,12 +14,53 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/config"
 	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
+	"github.com/division-sh/swarm/internal/runtime/llm/selection"
 	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 )
 
 func TestChannelDeliveryBudgetNoticePublicJourney(t *testing.T) {
+	t.Run("anthropic_defaults_start_under_cap", func(t *testing.T) {
+		profile, err := selection.ResolveLiveBackend(selection.BackendAnthropic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var agents strings.Builder
+		for _, alias := range []string{selection.ModelAliasCheap, selection.ModelAliasRegular, selection.ModelAliasFrontier} {
+			model, err := selection.ResolveModelName(profile, selection.ModelResolution{Model: alias})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, known := (config.BudgetConfig{}).ModelPriceFor(profile, model); !known {
+				t.Errorf("Anthropic default %s (%s) has no built-in price", alias, model)
+			}
+			fmt.Fprintf(&agents, "%s:\n  intent: {inline: Observe scores.}\n  model: %s\n  subscriptions: [widget.scored]\n", alias, alias)
+		}
+		for _, backend := range servedparity.RequiredBackends {
+			t.Run(string(backend), func(t *testing.T) {
+				h := newChannelOnboardingE2EHarness(t, backend, false)
+				h.opts.TestLLMRuntime = servedNoopLLMRuntime{}
+				h.opts.SourceRoot = canonicalrouting.CopyScenarioRootSetup(t)
+				if err := os.WriteFile(filepath.Join(h.opts.SourceRoot, "agents.yaml"), []byte(agents.String()), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				body, err := os.ReadFile(h.opts.ConfigPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(h.opts.ConfigPath, append(body, []byte("\nbudget:\n  system_monthly_cap: 10\n")...), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				setDoctorProviderSecret(t, "ANTHROPIC_API_KEY", "capped-defaults-fixture-key")
+				h.start(t)
+				defer h.stop(t)
+				bundle := servedEventPublishFixtureBundleHash(t, h.opts.SourceRoot)
+				requireServedLiveLandingRunID(t, h.rpcEndpoint(), bundle, ".")
+			})
+		}
+	})
 	for _, backend := range servedparity.RequiredBackends {
 		t.Run(string(backend), func(t *testing.T) {
 			h := newChannelOnboardingE2EHarness(t, backend, true)
@@ -32,7 +73,14 @@ func TestChannelDeliveryBudgetNoticePublicJourney(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(h.opts.ConfigPath, append(body, []byte("\nbudget:\n  system_monthly_cap: 1\n")...), 0o600); err != nil {
+			// Use a fixture rate so the spend assertion does not depend on the built-in table.
+			if err := os.WriteFile(h.opts.ConfigPath, append(body, []byte(`
+budget:
+  system_monthly_cap: 1
+  model_prices:
+    anthropic:
+      claude-sonnet-5-6: {input: 3, output: 15}
+`)...), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			var providerCalls atomic.Int32

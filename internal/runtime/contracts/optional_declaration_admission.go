@@ -118,6 +118,24 @@ func loadOptionalPolicyDeclarationsFromSource(artifact *sourceartifact.AdmittedS
 	return document, admission.RequireLive(count)
 }
 
+// FlowToolDeclarations reads only tools owned by this admitted flow, without
+// constructing an executable bundle or resolving any credentials.
+func FlowToolDeclarations(artifact *sourceartifact.AdmittedSourceArtifact, flow *sourceartifact.FlowNode) (map[string]ToolSchemaEntry, error) {
+	label, _ := flow.Declaration("tools.yaml")
+	return loadOptionalToolDeclarationsFromSource(artifact, label)
+}
+
+// RootFlowEventDeclarations projects authored root events with their admitted type catalog.
+func RootFlowEventDeclarations(artifact *sourceartifact.AdmittedSourceArtifact) (map[string]EventCatalogEntry, error) {
+	typesLabel, _ := artifact.Root().Declaration("types.yaml")
+	types, err := loadOptionalTypeDeclarationsFromSource(artifact, typesLabel)
+	if err != nil {
+		return nil, err
+	}
+	label, _ := artifact.Root().Declaration("events.yaml")
+	return loadOptionalEventCatalogFromSource(artifact, label, types)
+}
+
 func loadOptionalToolDeclarationsFromSource(artifact *sourceartifact.AdmittedSourceArtifact, label string) (map[string]ToolSchemaEntry, error) {
 	admission, present, err := admitOptionalDeclarationSource(artifact, label, optionalDeclarationTools)
 	if err != nil || !present {

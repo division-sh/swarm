@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 	"time"
 
@@ -13,10 +14,13 @@ import (
 	"github.com/division-sh/swarm/internal/runtime"
 	runtimebootverify "github.com/division-sh/swarm/internal/runtime/bootverify"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
+	"github.com/division-sh/swarm/internal/runtime/core/paths"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/scenarioderivation"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/runtime/workflowexpr"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 )
 
@@ -132,6 +136,9 @@ func runVerifyCommandWithOutput(ctx context.Context, repo string, opts verifyCom
 			}
 		}
 		result, err := verifyBundleResultWithOptions(ctx, source, validationOpts)
+		if err == nil {
+			addVerifyActivityAccountNotes(&result.BootReport, source, bundle)
+		}
 		if purpose == runtimebootverify.ExecutionValidation {
 			inspectVerifyDeployment(ctx, repo, resolvedPaths, configResult, opts.swarmDir, source, validationOpts, packBases, &result)
 		} else {
@@ -151,6 +158,105 @@ func runVerifyCommandWithOutput(ctx context.Context, repo string, opts verifyCom
 		output.AdmissionComplete = decision.Complete
 		return renderVerifyCommandResult(opts, output, result, decision, out, errOut)
 	}
+}
+
+func addVerifyActivityAccountNotes(report *runtimebootverify.Report, source semanticview.Source, bundle *runtimecontracts.WorkflowContractBundle) {
+	providers, err := packadmission.ProviderSourceForBundle(bundle)
+	if err != nil {
+		return // Admission owns invalid source diagnostics.
+	}
+	for _, site := range bundle.ActivitySites() {
+		if note, ok := verifyActivityAccountNote(source, bundle, providers, site); ok {
+			report.Add(note)
+		}
+	}
+	report.Sort()
+}
+
+func verifyActivityAccountNote(source semanticview.Source, bundle *runtimecontracts.WorkflowContractBundle, providers packadmission.ProviderSource, site runtimecontracts.ActivitySite) (runtimebootverify.Finding, bool) {
+	var absent runtimebootverify.Finding
+	expr, mapped := site.Spec.Input["account"]
+	tool, found := source.ActivityToolEntry(site.Node, site.Spec.Tool)
+	if !mapped || !found {
+		return absent, false
+	}
+	const key = "operator_account"
+	selection, direct := workflowexpr.DirectValueSelection(expr)
+	readsAccount := direct && len(selection.Segments) == 1 && selection.Segments[0] == key
+	if readsAccount && (selection.Root == paths.RootEntity || selection.Root == paths.RootPayload) {
+		return absent, false
+	}
+	sender := site.Node.FlowPath()
+	definition, matched, err := pipeline.ResolveActivityAccountConnector(source, sender, site.Spec.Tool, tool)
+	if err != nil || !matched {
+		return absent, false
+	}
+	scope, err := providers.Scope(definition.Provider().DeclaringFlow())
+	if err != nil {
+		return absent, false
+	}
+	provider, inbound, err := scope.ConnectionAccount(bundle)
+	if err != nil || inbound.FlowID == "" || provider.Provider().Directory() != definition.Provider().Directory() {
+		return absent, false
+	}
+	owner, slot := inbound.FlowID, key
+	if inbound.FromPolicy {
+		owner = verifyAccountPolicyOwner(source, inbound.FlowID, key)
+		if readsAccount && selection.Root == paths.RootPolicy && owner == verifyAccountPolicyOwner(source, sender, key) {
+			return absent, false
+		}
+	}
+	view, found := bundle.FlowViewByID(owner)
+	if !found {
+		return absent, false
+	}
+	file := view.Paths.EntitiesFile
+	if inbound.Keyed {
+		file, slot = view.Paths.SchemaFile, "instance"
+	} else if inbound.FromPolicy {
+		file = view.Paths.PolicyFile
+	}
+	in, inLocated := bundle.IntroductionLocation(file, slot, true)
+	if !inLocated && !inbound.FromPolicy && !inbound.Keyed {
+		primary, _ := bundle.ResolveFlowPrimaryEntity(owner)
+		_, in, inLocated = primary.Contract.Fields[key].EmbeddedSource()
+	}
+	node, _ := bundle.ExecutableNode(site.Node)
+	input := runtimecontracts.NodeProvenanceMapPath(runtimecontracts.NodeProvenanceMapPath("", site.Node.NodeID()), site.HandlerEventKey) + "." + strings.TrimPrefix(site.Source, "handler.") + ".input.account"
+	out, outLocated := bundle.IntroductionLocation(node.Source.File, input, true)
+	if !inLocated || !outLocated {
+		return absent, false
+	}
+	note := runtimebootverify.Finding{CheckID: "activity_account_declaration", Severity: runtimebootverify.SeverityLintEvidence,
+		Location: fmt.Sprintf("%s:%d", node.Source.File, out.Line),
+		Message:  fmt.Sprintf("This send reads its account from another line than the flow that receives (%s:%d); the two can differ.", in.File, in.Line)}
+	if inbound.FromPolicy && readsAccount && selection.Root == paths.RootPolicy {
+		note.Message += verifyAccountRemovalAdvice(source, bundle, providers, sender, owner, key)
+	}
+	return note, true
+}
+
+func verifyAccountRemovalAdvice(source semanticview.Source, bundle *runtimecontracts.WorkflowContractBundle, providers packadmission.ProviderSource, sender, owner, key string) string {
+	if verifyAccountPolicyOwner(source, sender, key) != sender || verifyAccountPolicyOwner(source, path.Dir(sender), key) != owner {
+		return ""
+	}
+	scope, err := providers.Scope(sender)
+	if err != nil || len(scope.HeldProviders()) != 0 {
+		return ""
+	}
+	file := path.Join(sender, "policy.yaml")
+	if at, ok := bundle.IntroductionLocation(file, key, true); ok {
+		return fmt.Sprintf(" Remove %s:%d to use the receiving flow's declaration.", file, at.Line)
+	}
+	return ""
+}
+
+func verifyAccountPolicyOwner(source semanticview.Source, flow, key string) string {
+	resolution, _ := semanticview.PolicyValueForFlowWithOwner(source, flow, key)
+	if resolution.OwnerKey == "root" {
+		return "."
+	}
+	return strings.TrimPrefix(resolution.OwnerKey, "flow:")
 }
 
 func renderVerifyAdmissionRefusal(ctx context.Context, opts verifyCommandOptions, purpose runtimebootverify.ValidationPurpose, id, owner, subject string, cause error, artifact *sourceartifact.AdmittedSourceArtifact, out, errOut io.Writer) int {

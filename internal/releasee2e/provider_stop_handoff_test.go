@@ -812,7 +812,9 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	binary := buildReleaseBinary(t, root)
 	cutBinary := sync.OnceValue(func() string { return buildOwnedMockLifecycleBinary(t, root) })
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result"} {
+		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result",
+			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "changed_publication_error", "removed_handler", "result_schema_changed", "replaced_activity", "unstarted",
+			"moved_open_call", "moved_stored_outcome", "moved_unstarted", "moved_removed_outcome", "moved_other_node"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut, false)
 			})
@@ -823,7 +825,8 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 func TestApprovedHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	binary := buildReleaseBinary(t, goldenReleaseRoot(t))
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"kill", "shutdown", "unpublished_result", "foreign_decision"} {
+		for _, cut := range []string{"kill", "shutdown", "unpublished_result", "foreign_decision",
+			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "unstarted"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, nil, backend, cut, true)
 			})
@@ -833,7 +836,12 @@ func TestApprovedHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 
 func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary func() string, backend, cut string, approved bool) {
 	t.Helper()
+	joined := cut == "joined_shutdown" || cut == "joined_kill"
 	var nativeCutBinary string
+	cut, changedSource := strings.CutPrefix(cut, "changed_")
+	moved := strings.HasPrefix(cut, "moved_")
+	unstarted := cut == "unstarted" || cut == "moved_unstarted"
+	paused := cut == "paused_shutdown" || cut == "paused_kill"
 	if cut == "recovery_kill" {
 		nativeCutBinary = cutBinary()
 	}
@@ -855,6 +863,7 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 		wantCalls = 2
 	}
 	entered, release := make(chan struct{}, wantCalls), make(chan struct{})
+	replied := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	var calls atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -884,11 +893,19 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 			_, _ = io.WriteString(w, `{"delivered":true}`)
 			return
 		}
+		clientDone := r.Context().Done()
+		if joined {
+			// The external service finishes even after its client has gone away.
+			clientDone = nil
+		}
 		select {
 		case <-release:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"delivered":true}`)
-		case <-r.Context().Done():
+			if joined {
+				close(replied)
+			}
+		case <-clientDone:
 		}
 	}))
 	defer func() { unblock(); provider.Close() }()
@@ -910,23 +927,38 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 	if err != nil || strings.Count(string(original), failureHandler) != 1 {
 		t.Fatalf("failure-handler fixture changed: %v", err)
 	}
-	nodeText := strings.Replace(string(original), failureHandler, failureHandler+"    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", 1)
+	nodeSource := strings.Replace(string(original), failureHandler, failureHandler+"    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", 1)
 	if cut == "stop_result" {
 		const successGuard = "    guard: payload.activity_id == 'send' && payload.result.delivered == true\n"
-		if strings.Count(nodeText, successGuard) != 1 {
+		if strings.Count(nodeSource, successGuard) != 1 {
 			t.Fatal("success-handler fixture changed")
 		}
-		nodeText = strings.Replace(nodeText, successGuard, successGuard+`    activity:
+		nodeSource = strings.Replace(nodeSource, successGuard, successGuard+`    activity:
       id: handle_result
       tool: send
       input: {message: payload.activity_id}
 `, 1)
 	}
-	writeReleaseFile(t, nodes, nodeText)
 	declarations, err := os.ReadFile(events)
 	if err != nil {
 		t.Fatal(err)
 	}
+	const alternateHandler = "  activity.alternate: {guard: true}\n"
+	const originalActivity = "  activity.requested:\n    activity:\n      id: send\n      tool: send\n      input: {message: payload.message}\n"
+	if moved {
+		const successHandler = "  send.succeeded:\n    guard: payload.activity_id == 'send' && payload.result.delivered == true\n"
+		schemaPath := filepath.Join(source, "schema.yaml")
+		schema, err := os.ReadFile(schemaPath)
+		if err != nil || strings.Count(string(schema), "  - activity.requested\n") != 1 ||
+			strings.Count(nodeSource, originalActivity) != 1 || strings.Count(nodeSource, successHandler) != 1 {
+			t.Fatalf("moved-activity fixture changed: %v", err)
+		}
+		nodeSource = strings.Replace(nodeSource, originalActivity, originalActivity+alternateHandler, 1)
+		nodeSource = strings.Replace(nodeSource, successHandler, successHandler+"    emit: {event: activity.observed}\n", 1)
+		writeReleaseFile(t, schemaPath, strings.Replace(string(schema), "  - activity.requested\n", "  - activity.requested\n  - activity.alternate\n", 1))
+		declarations = append(declarations, "activity.alternate:\n  _key: case_id\n  case_id: text\n  message: text\n"...)
+	}
+	writeReleaseFile(t, nodes, nodeSource)
 	writeReleaseFile(t, events, string(declarations)+"activity.observed:\n")
 	writeReleaseFile(t, filepath.Join(source, "healthy/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
 	writeReleaseFile(t, filepath.Join(source, "healthy/schema.yaml"), "inputs: [inbound.probe.raw]\n")
@@ -954,14 +986,38 @@ event_name: {literal: raw}
 		BinaryPath: binary, WorkingDir: root, ConfigPath: config, Source: source,
 		Store: backend, Env: env, DefaultExecutionSelection: true,
 		TokenFile: token, Token: goldenAPIToken, ShutdownGrace: 2 * time.Second,
-		Verbose: cut == "unpublished_result",
+		Verbose: cut == "unpublished_result" || cut == "result_schema_changed" || cut == "moved_stored_outcome",
+	}
+	var moveVerification releaseCommandResult
+	moveActivity := func() {
+		movedActivity := strings.Replace(originalActivity, "activity.requested:", "activity.alternate:", 1)
+		if cut == "moved_other_node" {
+			movedActivity = "alternate_producer:\n" + movedActivity
+		}
+		candidate := strings.Replace(nodeSource, originalActivity+alternateHandler, "  activity.requested: {guard: true}\n"+movedActivity, 1)
+		if cut == "moved_removed_outcome" {
+			candidate = strings.Replace(candidate, failureHandler+"    emit: {event: activity.observed}\n", "", 1)
+		}
+		writeReleaseFile(t, nodes, candidate)
+		changedSource = true
+	}
+	verifyMove := func() {
+		if portable := verifyActivityUpgrade(t, options, "--portable"); portable.err != nil {
+			t.Fatalf("moved activity was not independently valid: %v\n%s", portable.err, portable.output)
+		}
+		moveVerification = verifyActivityUpgrade(t, options)
 	}
 	start := func() *releaseServeProcess {
 		t.Helper()
 		p := startReleaseServe(t, options)
 		ready, done := context.WithTimeout(ctx, goldenStartupTimeout)
 		defer done()
-		if err := p.waitReady(ready); err != nil {
+		err := p.waitReady(ready)
+		if moveVerification.err != nil {
+			t.Fatalf("moved activity must pass store-aware Verify and start: Verify=%v\n%s\nServe=%v\n%s",
+				moveVerification.err, moveVerification.output, err, p.output.String())
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -1011,6 +1067,21 @@ event_name: {literal: raw}
 			t.Fatalf("%s: %v\n%s", label, err, p.output.String())
 		}
 	}
+	var handledID string
+	assertMovedOutcome := func(p *releaseServeProcess, result fullLifecycleEvent, parent string) {
+		await("moved activity's original outcome was handled once", func() (bool, error) {
+			seen := eventsOf(p, run, "activity.observed")
+			if len(seen) == 0 {
+				return false, nil
+			}
+			if len(seen) != 1 || result.SourceEventID != parent || seen[0].SourceEventID != result.EventID ||
+				(handledID != "" && seen[0].EventID != handledID) || calls.Load() != 1 {
+				return false, fmt.Errorf("moved activity lost exact once-only handling: result=%+v markers=%+v calls=%d", result, seen, calls.Load())
+			}
+			handledID = seen[0].EventID
+			return true, nil
+		})
+	}
 	control := func(p *releaseServeProcess, action string) {
 		t.Helper()
 		if err := p.rpc.call(ctx, "run."+action, map[string]any{"run_id": run, "idempotency_key": action + "-3189"}, new(map[string]any)); err != nil {
@@ -1018,6 +1089,11 @@ event_name: {literal: raw}
 		}
 	}
 	var approvedCardID string
+	if unstarted {
+		if err := storetest.SetServedActivityStartFault(ctx, backend, location, run, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	startCall := func(key string) string {
 		t.Helper()
 		parent := publish(p, run, "activity.requested", "activity-"+key, map[string]string{"case_id": key, "message": "exact-provider-input"})
@@ -1034,10 +1110,16 @@ event_name: {literal: raw}
 			}()
 			t.Cleanup(func() { <-done })
 		}
-		select {
-		case <-entered:
-		case <-ctx.Done():
-			t.Fatal("the actual provider did not enter")
+		if unstarted {
+			await("durable request before its first attempt", func() (bool, error) {
+				return len(eventsOf(p, run, "platform.activity_requested")) == 1, nil
+			})
+		} else {
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("the actual provider did not enter")
+			}
 		}
 		if approved {
 			for _, event := range eventsOf(p, run, "mailbox.card_decided") {
@@ -1212,18 +1294,99 @@ event_name: {literal: raw}
 	}
 	readAttempt := bindActivityRecoverySnapshot(inspection, request.EventID, storetest.ReadServedActivityAttempt)
 	started, found, err := readAttempt(ctx)
+	if unstarted {
+		if err != nil || found || calls.Load() != 0 {
+			t.Fatalf("unstarted request acquired an attempt or called the provider: found=%t err=%v calls=%d", found, err, calls.Load())
+		}
+		if err := p.killAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if err := storetest.SetServedActivityStartFault(ctx, backend, location, run, false); err != nil {
+			t.Fatal(err)
+		}
+		readme := filepath.Join(source, "README.md")
+		if moved {
+			moveActivity()
+			verifyMove()
+		} else if approved {
+			writeReleaseFile(t, readme, "Unrelated change after approval.\n")
+			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, started, readAttempt, false, approvedCardID, "restore the old files")
+			if err := os.Remove(readme); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			restore := replaceActivityUpgradeFixture(t, source)
+			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, started, readAttempt, false, "send.failed", "send.succeeded")
+			restore()
+			proveStrandedActivityOutcomeRefusesUpgrade(t, ctx, options, inspection, run, hash, started, readAttempt, "removed_handler", false)
+			writeReleaseFile(t, readme, "Unrelated change before the first call.\n")
+		}
+		if calls.Load() != 0 {
+			t.Fatalf("refused upgrade started the held call %d times", calls.Load())
+		}
+		unblock()
+		p = start()
+		await("one newly admitted result", func() (bool, error) {
+			return calls.Load() == 1 && len(eventsOf(p, run, "send.succeeded")) == 1, nil
+		})
+		if moved {
+			current := goldenServedBundleHash(t, p.rpc, "live")
+			if current == hash {
+				t.Fatal("moved unstarted activity did not run under the changed source")
+			}
+			waitForFullLifecycleStandingRun(t, p.rpc, current, run)
+			result := eventsOf(p, run, "send.succeeded")[0]
+			journal, found, err := readAttempt(ctx)
+			if err != nil || !found || journal.Status != "succeeded" || journal.ResultEventID != result.EventID ||
+				journal.CompletedAt == nil || !journal.CompletedAt.Equal(result.CreatedAt) || !reflect.DeepEqual(journal.ResultPayload, result.Payload) {
+				t.Fatalf("moved request did not publish its exact first attempt: found=%t err=%v", found, err)
+			}
+			assertMovedOutcome(p, result, parent)
+		}
+		if err := p.stopAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if err != nil || !found || started.Status != "started" || started.ExecutionBinding.IsZero() || started.ResultEventID != "" || calls.Load() != wantCalls {
 		t.Fatalf("original journal not at its open cut: %+v found=%t err=%v", started, found, err)
 	}
+	if cut == "removed_handler" {
+		func() {
+			_, restore := strandActivityOutcomeFixture(t, source, cut)
+			defer restore()
+			report := verifyActivityUpgrade(t, options)
+			requireActivityUpgradeRefusal(t, run, report.err, report.output, "possible outcomes: send.succeeded and send.failed")
+			stillOpen, found, err := readAttempt(ctx)
+			if err != nil || !found || !reflect.DeepEqual(stillOpen, started) || calls.Load() != 1 {
+				t.Fatalf("Verify did not observe the unchanged open attempt: found=%t err=%v calls=%d", found, err, calls.Load())
+			}
+		}()
+	}
 	prior := started
 	resultName := "send.failed"
+	if joined {
+		select {
+		case <-p.exited:
+			t.Fatalf("serve exited before the held-activity cut: %v", p.waitError())
+		default:
+		}
+	}
 	switch cut {
+	case "joined_shutdown":
+		stopHeldActivityProcess(t, p)
 	case "paused_shutdown":
 		control(p, "pause")
 		waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
 		stopHeldActivityProcess(t, p)
 		if strings.Contains(p.output.String(), "Swarm stopped because of an internal failure") {
 			t.Fatalf("ordinary stop reported an internal failure:\n%s", p.output.String())
+		}
+	case "paused_kill":
+		control(p, "pause")
+		waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
+		if err := p.killAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
 		}
 	case "shutdown":
 		stopHeldActivityProcess(t, p)
@@ -1278,7 +1441,7 @@ event_name: {literal: raw}
 			t.Fatal(err)
 		}
 		return
-	case "unpublished_result":
+	case "unpublished_result", "result_schema_changed", "moved_stored_outcome":
 		resultName = "send.succeeded"
 		removeFault := blockActivityResultPublication(t, ctx, backend, location, run, true)
 		unblock()
@@ -1299,12 +1462,25 @@ event_name: {literal: raw}
 			t.Fatal(err)
 		}
 	}
+	if cut == "joined_kill" {
+		status, ok := p.cmd.ProcessState.Sys().(syscall.WaitStatus)
+		if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+			t.Fatalf("serve did not end by SIGKILL: %v", p.waitError())
+		}
+	}
 	afterShutdown, found, err := readAttempt(ctx)
 	if err != nil || !found || !reflect.DeepEqual(prior, afterShutdown) || calls.Load() != wantCalls {
 		t.Fatalf("shutdown changed the intended recovery cut: %+v found=%t err=%v", afterShutdown, found, err)
 	}
 	t.Logf("original writer cut: request=%s case=%s status=%s calls=%d", request.EventID, cut, prior.Status, calls.Load())
 	unblock()
+	if joined {
+		select {
+		case <-replied:
+		case <-ctx.Done():
+			t.Fatal("local service did not finish its late reply")
+		}
+	}
 
 	if cut == "foreign_decision" {
 		if err := storetest.ReplaceServedActivityFixtureDecision(ctx, backend, location, run, request.EventID, parent, foreignParent); err != nil {
@@ -1344,7 +1520,11 @@ event_name: {literal: raw}
 			t.Fatal(err)
 		}
 	}
+	var intermediateHash string
 	if cut == "publication_error" {
+		if changedSource {
+			writeReleaseFile(t, filepath.Join(source, "README.md"), "First unrelated source edit before recovery.\n")
+		}
 		removeFault := blockActivityResultPublication(t, ctx, backend, location, run, false)
 		failed := startReleaseServe(t, options)
 		ready, done := context.WithTimeout(ctx, goldenStartupTimeout)
@@ -1358,6 +1538,12 @@ event_name: {literal: raw}
 		case <-failed.exited:
 		default:
 			t.Fatal("publication refusal did not end startup")
+		}
+		if changedSource {
+			intermediateHash = activityRecoveryStoredBundle(t, inspection, run)
+			if intermediateHash == hash {
+				t.Fatal("interrupted startup did not commit the first source change")
+			}
 		}
 		removeFault()
 	}
@@ -1378,10 +1564,39 @@ event_name: {literal: raw}
 		}
 	}
 
+	if changedSource {
+		writeReleaseFile(t, filepath.Join(source, "README.md"), "Unrelated source edit after the exact activity cut.\n")
+	}
+	if moved {
+		moveActivity()
+		if cut == "moved_removed_outcome" {
+			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, "send.failed: outcome handler removed")
+			return
+		}
+		if cut == "moved_other_node" {
+			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, "activity no longer stands under activity.requested on node producer")
+			return
+		}
+		verifyMove()
+	}
+	if cut == "removed_handler" || cut == "result_schema_changed" || cut == "replaced_activity" {
+		proveStrandedActivityOutcomeRefusesUpgrade(t, ctx, options, inspection, run, hash, prior, readAttempt, cut, true)
+	}
 	var recovered fullLifecycleEvent
-	for restart := 1; restart <= 2; restart++ {
+	restarts := 2
+	if joined {
+		restarts = 1
+	}
+	for restart := 1; restart <= restarts; restart++ {
 		p = start()
-		if cut == "paused_shutdown" && restart == 1 {
+		if changedSource {
+			current := goldenServedBundleHash(t, p.rpc, "live")
+			if current == hash || current == intermediateHash {
+				t.Fatal("restart did not load the latest changed source")
+			}
+			waitForFullLifecycleStandingRun(t, p.rpc, current, run)
+		}
+		if paused && restart == 1 {
 			waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
 			if seen := eventsOf(p, run, "activity.observed"); len(seen) != 0 {
 				t.Fatalf("paused flow handled its result before Continue: %+v", seen)
@@ -1411,7 +1626,7 @@ event_name: {literal: raw}
 				t.Fatalf("recovery rewrote original terminal evidence: %+v", retained)
 			}
 		}
-		if cut != "unpublished_result" && (retained.Status != "uncertain" || retained.Failure == nil || retained.Failure.Detail.Code != "activity_provider_outcome_uncertain") {
+		if resultName == "send.failed" && (retained.Status != "uncertain" || retained.Failure == nil || retained.Failure.Detail.Code != "activity_provider_outcome_uncertain") {
 			t.Fatalf("held request lost typed uncertainty: %+v", retained)
 		}
 		if restart == 1 {
@@ -1428,7 +1643,16 @@ event_name: {literal: raw}
 			}
 			return false, nil
 		})
-		if cut == "paused_shutdown" {
+		if cut == "removed_handler" && restart == 1 {
+			await("outcome handled before removing its handler", func() (bool, error) {
+				seen := eventsOf(p, run, "activity.observed")
+				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
+			})
+		}
+		if moved {
+			assertMovedOutcome(p, recovered, parent)
+		}
+		if cut == "paused_kill" {
 			if restart == 1 {
 				if len(eventsOf(p, run, "activity.observed")) != 0 {
 					t.Fatal("paused flow processed the result while the sibling progressed")
@@ -1440,8 +1664,30 @@ event_name: {literal: raw}
 				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
 			})
 		}
+		if cut == "paused_shutdown" {
+			if restart == 1 {
+				if len(eventsOf(p, run, "activity.observed")) != 0 {
+					t.Fatal("paused flow processed the result while the sibling progressed")
+				}
+				control(p, "continue")
+			}
+		}
+		if cut == "paused_shutdown" || joined {
+			await("activity flow handled the recovered outcome once", func() (bool, error) {
+				seen := eventsOf(p, run, "activity.observed")
+				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
+			})
+		}
+		if joined && (len(eventsOf(p, run, resultName)) != 1 || len(eventsOf(p, run, "send.succeeded")) != 0 || calls.Load() != 1) {
+			t.Fatal("late reply changed the sole uncertain outcome or repeated the HTTP request")
+		}
 		if err := p.stopAndWait(12 * time.Second); err != nil {
 			t.Fatal(err)
+		}
+		if cut == "removed_handler" && restart == 1 {
+			_, restore := strandActivityOutcomeFixture(t, source, cut)
+			t.Cleanup(restore)
+			changedSource = true
 		}
 	}
 }
@@ -1451,6 +1697,147 @@ func isPausedStepStillWorking(err error, runID string) bool {
 	return errors.As(err, &refusal) && refusal.code >= -32099 && refusal.code <= -32000 &&
 		refusal.appCode == "RUN_STEP_STILL_WORKING" &&
 		refusal.retryable && refusal.runID == runID && refusal.currentStatus == "paused"
+}
+
+func proveStrandedActivityOutcomeRefusesUpgrade[T any](t *testing.T, ctx context.Context, options releaseProcessSpec, inspection storetest.ReleaseProcessReadOnlyInspection, run, hash string, prior T, readAttempt func(context.Context) (T, bool, error), cut string, wantAttempt bool) {
+	t.Helper()
+	if cut == "replaced_activity" {
+		defer replaceActivityUpgradeFixture(t, options.Source)()
+		proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, "send.failed")
+		return
+	}
+	result, restore := strandActivityOutcomeFixture(t, options.Source, cut)
+	defer restore()
+	if !wantAttempt {
+		proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, false, result, "outcome handler removed")
+		return
+	}
+	proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, result)
+}
+
+func strandActivityOutcomeFixture(t *testing.T, source, cut string) (string, func()) {
+	t.Helper()
+	file, from, to, result := "nodes.yaml", "  send.failed:\n    guard: payload.activity_id == 'send'\n    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", "", "send.failed"
+	if cut == "result_schema_changed" {
+		file, from, to, result = "tools.yaml", "properties: {delivered: {type: boolean}}", "properties: {delivered: {type: boolean}, receipt: {type: string}}", "send.succeeded"
+	}
+	path := filepath.Join(source, file)
+	old, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(old), from) != 1 {
+		t.Fatalf("cannot edit exact activity fixture: %v", err)
+	}
+	writeReleaseFile(t, path, strings.Replace(string(old), from, to, 1))
+	restore := func() { writeReleaseFile(t, path, string(old)) }
+	if cut != "removed_handler" {
+		return result, restore
+	}
+	eventPath := filepath.Join(source, "events.yaml")
+	events, err := os.ReadFile(eventPath)
+	withoutMarker, found := strings.CutSuffix(string(events), "activity.observed:\n")
+	if err != nil || !found {
+		t.Fatalf("cannot remove the exact observer marker declaration: %v", err)
+	}
+	writeReleaseFile(t, eventPath, withoutMarker)
+	return result, func() {
+		restore()
+		writeReleaseFile(t, eventPath, string(events))
+	}
+}
+
+func replaceActivityUpgradeFixture(t *testing.T, source string) func() {
+	t.Helper()
+	var restore []func()
+	for _, file := range []string{"nodes.yaml", "schema.yaml", "sink/nodes.yaml", "sink/schema.yaml"} {
+		path := filepath.Join(source, file)
+		old, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rewrite := strings.NewReplacer("id: send\n", "id: replacement\n", "'send'", "'replacement'", "  send.", "  replacement.", "event: send.", "event: replacement.", "- send.", "- replacement.")
+		writeReleaseFile(t, path, rewrite.Replace(string(old)))
+		restore = append(restore, func() { writeReleaseFile(t, path, string(old)) })
+	}
+	return func() {
+		for _, reset := range restore {
+			reset()
+		}
+	}
+}
+
+func proveActivityUpgradeRefusal[T any](t *testing.T, ctx context.Context, options releaseProcessSpec, inspection storetest.ReleaseProcessReadOnlyInspection, run, hash string, prior T, readAttempt func(context.Context) (T, bool, error), wantAttempt bool, want ...string) {
+	t.Helper()
+	if portable := verifyActivityUpgrade(t, options, "--portable"); portable.err != nil {
+		t.Fatalf("candidate is not independently valid: %v\n%s", portable.err, portable.output)
+	}
+	report := verifyActivityUpgrade(t, options)
+	requireActivityUpgradeRefusal(t, run, report.err, report.output, want...)
+	refused := startReleaseServe(t, options)
+	requireActivityUpgradeRefusal(t, run, refused.waitReady(ctx), refused.output.String(), want...)
+	if actual, found, err := readAttempt(ctx); err != nil || found != wantAttempt || !reflect.DeepEqual(prior, actual) {
+		t.Fatalf("upgrade refusal changed the original attempt: found=%t, err=%v", found, err)
+	}
+	if stored := activityRecoveryStoredBundle(t, inspection, run); stored != hash {
+		t.Fatalf("refusal moved run %s: %s", run, stored)
+	}
+}
+
+func verifyActivityUpgrade(t *testing.T, options releaseProcessSpec, args ...string) releaseCommandResult {
+	t.Helper()
+	cmd := append([]string{"verify", options.Source, "--config", options.ConfigPath}, args...)
+	return runReleaseCommand(t, goldenStartupTimeout, options.WorkingDir, options.Env, "", options.BinaryPath, cmd...)
+}
+
+func requireActivityUpgradeRefusal(t *testing.T, run string, err error, output string, want ...string) {
+	t.Helper()
+	if err == nil || !strings.Contains(output, "run "+run) || !strings.Contains(output, "activity send") || !strings.Contains(output, ".yaml:") {
+		t.Fatalf("expected the exact stranded outcome and location: %v\n%s", err, output)
+	}
+	for _, fact := range want {
+		if !strings.Contains(output, fact) {
+			t.Fatalf("upgrade refusal omitted %q: %s", fact, output)
+		}
+	}
+}
+
+func activityRecoveryStoredBundle(t *testing.T, inspection storetest.ReleaseProcessReadOnlyInspection, run string) string {
+	t.Helper()
+	rows, err := storetest.DecodeSelectedForkSnapshotRows(providerCrashFullRows(t, inspection)["runs"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		id, _ := row["run_id"].Text()
+		if id == run {
+			stored, err := row["bundle_hash"].Text()
+			if err != nil || stored == "" {
+				t.Fatalf("run %s has no stored bundle: %s (%v)", run, stored, err)
+			}
+			return stored
+		}
+	}
+	t.Fatalf("no stored run %s", run)
+	return ""
+}
+
+func requirePausedLandingRunUnchanged(t *testing.T, backend, location, run, hash string) {
+	t.Helper()
+	inspection, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := storetest.DecodeSelectedForkSnapshotRows(providerCrashFullRows(t, inspection)["runs"])
+	if closeErr := inspection.Close(); err != nil || closeErr != nil {
+		t.Fatalf("inspect refused run: %v / %v", err, closeErr)
+	}
+	for _, row := range rows {
+		id, _ := row["run_id"].Text()
+		stored, _ := row["bundle_hash"].Text()
+		status, _ := row["status"].Text()
+		if id == run && stored == hash && status == "paused" {
+			return
+		}
+	}
+	t.Fatal("refusal changed the paused landing run or its source")
 }
 
 func bindActivityRecoverySnapshot[T any](inspection storetest.ReleaseProcessReadOnlyInspection, id string, read func(context.Context, storetest.ReleaseProcessReadOnlyInspection, string) (T, bool, error)) func(context.Context) (T, bool, error) {

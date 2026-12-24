@@ -4,14 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
+	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/runbundle"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/tools"
 	"github.com/division-sh/swarm/internal/store/storetest"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"github.com/division-sh/swarm/tests/support/testutil/sourceartifactfixture"
 	"github.com/google/uuid"
 )
@@ -27,6 +33,86 @@ type scenarioSetupAckSelectedStore interface {
 	runtimepipeline.WorkflowInstancePersistenceReader
 }
 
+type scenarioSetupPriceStore interface {
+	scenarioSetupAckSelectedStore
+	runtimebus.EventStore
+	runtimebus.ScenarioSetupCommitOwner
+}
+
+func TestOperatorScenarioSetupPriceAdmissionBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			var selected scenarioSetupPriceStore
+			if backend == "sqlite" {
+				selected = storetest.StartSQLiteRuntimeStoreWithContext(t, context.Background())
+			} else {
+				selected = storetest.StartPostgresRuntimeStore(t)
+			}
+			bundle := testSetupValidationBundle(t)
+			source := semanticview.Wrap(bundle)
+			rooted, err := bundle.RootedSource()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := admittedAPICompiledSourceContext(t, context.Background(), selected, source)
+			var priceGap = runlifecycle.MissingModelPrice{Flow: "operating", Model: "unlisted", Provider: "openai", Cap: "budget.system_monthly_cap"}
+			handler := func(posture executionposture.Posture, gaps ...runlifecycle.MissingModelPrice) *Handler {
+				t.Helper()
+				prices, err := runlifecycle.NewSourcePriceFact(rooted.Admission().Reference(), map[string][]runlifecycle.MissingModelPrice{".": gaps, "operating": nil})
+				if err != nil {
+					t.Fatal(err)
+				}
+				bus, err := newScopedAPITestEventBus(t, selected, runtimebus.EventBusOptions{
+					ContractBundle: source, SourceArtifactFact: sourceartifactfixture.FactFor(rooted.Artifact()),
+					ExecutionPosture: posture, SourcePrices: prices, Durable: runtimebus.DurableDependencies{ScenarioSetup: selected},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return testHandlerWithOriginalContext(t, Options{AuthTokens: []string{testToken}, Handlers: OperatorTestSetupHandlers(TestSetupHandlerOptions{
+					Idempotency: selected, RunBundleContext: selected, SourceArtifact: bus, Source: source, ExecutionPosture: posture,
+				})}, ctx)
+			}
+			unpriced := handler(executionposture.Live, priceGap)
+			run, entity := uuid.NewString(), uuid.NewString()
+			body := testSetupBody(bundle.SourceArtifact.BundleHash(), run, entity, "pending", "priced-retry")
+			refusal := rpcCall(t, unpriced, body)
+			if refusal.Error == nil {
+				t.Fatal("new live setup took its entity scope instead of the unpriced root")
+			}
+			data := asMap(t, refusal.Error.Data)
+			details := asMap(t, data["details"])
+			if data["code"] != WorkflowRunModelPriceMissingCode || data["retryable"] != false || details["model"] != priceGap.Model ||
+				!reflect.DeepEqual(details["caps"], []any{priceGap.Cap}) || details["setting"] != "budget.model_prices.openai.unlisted" {
+				t.Fatalf("operator did not receive the price refusal: %+v", refusal.Error)
+			}
+			if header, err := selected.LoadRunBundleAvailability(ctx, run); !errors.Is(err, runbundle.ErrRunNotFound) || countAPIIdempotencyRows(t, selected) != 0 {
+				t.Fatalf("refusal left a run or accepted API answer: %+v (%v)", header, err)
+			}
+			priced := handler(executionposture.Live)
+			accepted := rpcCall(t, priced, body)
+			if accepted.Error != nil {
+				t.Fatalf("same key after a priced source occurrence: %+v", accepted.Error)
+			}
+			assertScenarioSetupAckRows(t, selected, run, entity)
+			replay := rpcCall(t, unpriced, body)
+			if replay.Error != nil || !reflect.DeepEqual(replay.Result, accepted.Result) {
+				t.Fatalf("accepted answer changed with price: %+v", replay)
+			}
+			another := uuid.NewString()
+			request := testSetupBody(bundle.SourceArtifact.BundleHash(), run, another, "still accepted", "")
+			if result := rpcCall(t, unpriced, request); result.Error != nil {
+				t.Fatalf("existing run could not seed another entity: %+v", result.Error)
+			}
+			assertTestSetupImportedEntity(t, selected, run, another, "still accepted")
+			mock := handler(executionposture.MockOnly, priceGap)
+			if result := rpcCall(t, mock, testSetupBody(bundle.SourceArtifact.BundleHash(), uuid.NewString(), uuid.NewString(), "mock", "")); result.Error != nil {
+				t.Fatalf("mock setup took the live price gate: %+v", result.Error)
+			}
+		})
+	}
+}
+
 type scenarioSetupPostCommitFaultStore struct {
 	TestSetupStore
 	fault error
@@ -38,6 +124,11 @@ type scenarioSetupPostCommitFaultStore struct {
 type scenarioSetupImportPublisher struct {
 	bundleScopedFailingEventPublisher
 	TestSetupStore
+	t *testing.T
+}
+
+func (s scenarioSetupImportPublisher) SetupScenarioEntities(ctx context.Context, req runtimepipeline.ScenarioSetupRequest) (runtimepipeline.ScenarioSetupResult, error) {
+	return s.TestSetupStore.SetupScenarioEntities(runlifecyclefixture.WithUncappedSource(s.t, ctx, "."), req)
 }
 
 func (s *scenarioSetupPostCommitFaultStore) SetupScenarioEntities(ctx context.Context, req runtimepipeline.ScenarioSetupRequest) (runtimepipeline.ScenarioSetupResult, error) {
@@ -91,6 +182,7 @@ func TestOperatorTestSetupAcknowledgedCleanupErrorCompletesIdempotencyBothStores
 				SourceArtifact: scenarioSetupImportPublisher{
 					bundleScopedFailingEventPublisher: bundleScopedFailingEventPublisher{fact: fact, root: rooted.Admission()},
 					TestSetupStore:                    setup,
+					t:                                 t,
 				},
 				Source: source,
 			}

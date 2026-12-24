@@ -27,6 +27,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/tests/support/store/testutil/agentfixture"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"github.com/google/uuid"
 )
 
@@ -125,6 +126,7 @@ func newReceiverConfigActivationFixtureForStore(t *testing.T, selected agentFixt
 	}
 	ctx := correlation.WithRunID(storeTestWorkContext(t, testAuthorActivityContextForBundle(fact.BundleHash())), uuid.NewString())
 	ctx = correlation.WithRootAdmission(ctx, rooted.Admission())
+	ctx = runlifecyclefixture.WithUncappedSource(t, ctx, ".")
 	ctx = originalStoreFixtureContext(t, ctx, selected)
 	ctx = requireRunFixtureForTest(t, ctx, selected, semanticRunFixture{Origin: semanticScenarioSetupRunOriginForTest(), RunID: correlation.RunIDFromContext(ctx), Artifact: bundle.SourceArtifact, BundleHash: fact.BundleHash(), RootAdmission: rooted.Admission()})
 	bus := &sqliteFlowActivationBus{}

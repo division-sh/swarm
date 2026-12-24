@@ -9,6 +9,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"github.com/google/uuid"
 )
 
@@ -16,6 +17,7 @@ func TestQ10DataOnlySetupAdmissionAndEmptyBirthBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			selected, db, ctx, _ := openStateOnlyAcquisitionStore(t, backend)
+			ctx = runlifecyclefixture.WithUncappedSource(t, ctx, ".")
 			setup, ok := selected.(interface {
 				SetupScenarioEntities(context.Context, pipeline.ScenarioSetupRequest) (pipeline.ScenarioSetupResult, error)
 			})

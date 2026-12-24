@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/agentmemory"
+	"github.com/division-sh/swarm/internal/runtime/budgetspend"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
@@ -133,6 +134,30 @@ func TestMockCompletionSpendDoesNotConsumeLiveAdmissionCap(t *testing.T) {
 			}
 			if mockSpend != 1 || liveReservations != 1 {
 				t.Fatalf("mock spend rows=%d live reservations=%d, want 1/1", mockSpend, liveReservations)
+			}
+		})
+	}
+}
+
+func TestUnpricedCompletionUsesExistingBudgetRefusalBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			fixture := newCompletionBudgetRaceFixture(t, backend == "sqlite")
+			authority := fixture.normal.authority
+			authority.Target.ID = uuid.NewString()
+			authority.CompletionUnpriced = true
+			authority.BudgetScopes = []runtimeeffects.BudgetAdmissionScope{{Kind: "system", CapUSD: 1}}
+			ctx := fixture.normal.contextFor(authority)
+			ctx = withManagedCompletionTestSurface(t, ctx, authority, "openai_responses")
+			ctx = runtimeeffects.WithLogicalOperationIdentity(ctx, "unpriced-with-live-cap")
+			handle, err := beginManagedCompletionForTest(t, ctx, "openai_responses", []byte("unpriced completion"))
+			failure, ok := runtimefailures.As(err)
+			if handle != nil || !ok || failure.Failure.Class != runtimefailures.ClassBudgetExhausted || failure.Failure.Detail.Code != "completion_model_price_missing" {
+				t.Fatalf("unpriced capped completion admission = %v, %v", handle, err)
+			}
+			var reservations int
+			if err := fixture.db.QueryRow(`SELECT COUNT(*) FROM runtime_effect_budget_reservations`).Scan(&reservations); err != nil || reservations != 0 {
+				t.Fatalf("unpriced refusal left reservations: rows=%d err=%v", reservations, err)
 			}
 		})
 	}
@@ -315,6 +340,7 @@ func TestCompletionBudgetSettlementAccounting(t *testing.T) {
 		state          runtimeeffects.State
 		scopes         []runtimeeffects.BudgetAdmissionScope
 		cost           float64
+		costMode       string
 		wantSpend      int
 		wantCost       float64
 		wantAccounting string
@@ -327,19 +353,22 @@ func TestCompletionBudgetSettlementAccounting(t *testing.T) {
 		{name: "postprovider_failure", exactness: runtimeeffects.CompletionUsageExact, state: runtimeeffects.StateTerminalFailure, scopes: []runtimeeffects.BudgetAdmissionScope{{Kind: "system", CapUSD: 1}}, cost: 0.3, wantSpend: 1, wantCost: 0.3, wantAccounting: "exact"},
 		{name: "unavailable_no_cap", exactness: runtimeeffects.CompletionUsageUnavailable, state: runtimeeffects.StateOutcomeUncertain, wantSpend: 0},
 		{name: "exact_no_cap", exactness: runtimeeffects.CompletionUsageExact, state: runtimeeffects.StateSettled, cost: 0.15, wantSpend: 1, wantCost: 0.15, wantAccounting: "exact"},
+		{name: "unpriced_counts", exactness: runtimeeffects.CompletionUsageExact, state: runtimeeffects.StateSettled, costMode: "unpriced", wantSpend: 1, wantAccounting: "exact"},
+		{name: "reported_zero_without_counts", exactness: runtimeeffects.CompletionUsageUnavailable, state: runtimeeffects.StateSettled, costMode: "reported", wantSpend: 1, wantAccounting: "estimated", wantBasis: "reported_cost_without_counts"},
+		{name: "terminal_reported_zero_without_counts", exactness: runtimeeffects.CompletionUsageUnavailable, state: runtimeeffects.StateTerminalFailure, costMode: "reported", scopes: []runtimeeffects.BudgetAdmissionScope{{Kind: "system", CapUSD: 1}}, wantSpend: 1, wantAccounting: "estimated", wantBasis: "reported_cost_without_counts"},
 	}
 	for _, tc := range cases {
 		tc := tc
 		for _, backend := range []string{"sqlite", "postgres"} {
 			backend := backend
 			t.Run(tc.name+"/"+backend, func(t *testing.T) {
-				proveCompletionBudgetSettlementAccounting(t, backend == "sqlite", tc.exactness, tc.state, tc.scopes, tc.cost, tc.wantSpend, tc.wantCost, tc.wantAccounting, tc.wantBasis)
+				proveCompletionBudgetSettlementAccounting(t, backend == "sqlite", tc.exactness, tc.state, tc.scopes, tc.cost, tc.costMode, tc.wantSpend, tc.wantCost, tc.wantAccounting, tc.wantBasis)
 			})
 		}
 	}
 }
 
-func proveCompletionBudgetSettlementAccounting(t *testing.T, sqlite bool, exactness runtimeeffects.CompletionUsageExactness, state runtimeeffects.State, scopes []runtimeeffects.BudgetAdmissionScope, cost float64, wantSpend int, wantCost float64, wantAccounting, wantBasis string) {
+func proveCompletionBudgetSettlementAccounting(t *testing.T, sqlite bool, exactness runtimeeffects.CompletionUsageExactness, state runtimeeffects.State, scopes []runtimeeffects.BudgetAdmissionScope, cost float64, costMode string, wantSpend int, wantCost float64, wantAccounting, wantBasis string) {
 	t.Helper()
 	var fixture completionSettlementFixture
 	if sqlite {
@@ -365,24 +394,33 @@ func proveCompletionBudgetSettlementAccounting(t *testing.T, sqlite bool, exactn
 		t.Fatalf("observe budget-accounted completion: %v", err)
 	}
 	settlement := budgetAccountingSettlement(authority.Target, exactness, state, cost)
+	switch costMode {
+	case "reported":
+		settlement.Usage.ProviderReportedCostUSD = &cost
+	case "unpriced":
+		settlement.Usage.Evidence.CostProvenance = runtimeeffects.CompletionCostUnavailable
+	}
 	bindCompletionEvidenceForTest(&settlement, handle.Attempt().Authority.CompletionRequest, []runtimeeffects.CompletionModelObservation{{Model: "budget-test", Source: runtimeeffects.CompletionModelResponse}})
 	applyManagedCompletionTestSurface(t, settlement.AgentTurn, authority, "openai_compatible")
 	if _, err := handle.SettleCompletion(ctx, settlement); err != nil {
 		t.Fatalf("settle budget-accounted completion: %v", err)
 	}
 
-	query := `SELECT COUNT(*),COALESCE(MAX(cost_usd),0),COALESCE(MAX(usage_accounting),''),COALESCE(MAX(accounting_basis),'') FROM spend_ledger WHERE external_effect_attempt_id=?`
+	query := `SELECT COUNT(*),MAX(cost_usd),COALESCE(MAX(usage_accounting),''),COALESCE(MAX(accounting_basis),'') FROM spend_ledger WHERE external_effect_attempt_id=?`
 	if !sqlite {
-		query = `SELECT COUNT(*),COALESCE(MAX(cost_usd),0),COALESCE(MAX(usage_accounting),''),COALESCE(MAX(accounting_basis),'') FROM spend_ledger WHERE external_effect_attempt_id=$1::uuid`
+		query = `SELECT COUNT(*),MAX(cost_usd),COALESCE(MAX(usage_accounting),''),COALESCE(MAX(accounting_basis),'') FROM spend_ledger WHERE external_effect_attempt_id=$1::uuid`
 	}
 	var spend int
-	var gotCost float64
+	var gotCost sql.NullFloat64
 	var accounting, basis string
 	if err := fixture.db.QueryRow(query, handle.Attempt().AttemptID).Scan(&spend, &gotCost, &accounting, &basis); err != nil {
 		t.Fatalf("load completion accounting: %v", err)
 	}
-	if spend != wantSpend || gotCost != wantCost || accounting != wantAccounting || basis != wantBasis {
+	if spend != wantSpend || gotCost.Valid != (wantSpend != 0 && costMode != "unpriced") || gotCost.Float64 != wantCost || accounting != wantAccounting || basis != wantBasis {
 		t.Fatalf("completion accounting rows=%d cost=%v accounting=%q basis=%q, want %d/%v/%q/%q", spend, gotCost, accounting, basis, wantSpend, wantCost, wantAccounting, wantBasis)
+	}
+	if costMode != "" {
+		requireMonthlyCompletionSpend(t, ctx, fixture.store.(budgetspend.MonthlyReader), authority.Target.RunID, settlement.Now, costMode)
 	}
 	var reservations int
 	placeholder := "?"
@@ -391,6 +429,24 @@ func proveCompletionBudgetSettlementAccounting(t *testing.T, sqlite bool, exactn
 	}
 	if err := fixture.db.QueryRow(`SELECT COUNT(*) FROM runtime_effect_budget_reservations WHERE attempt_id=`+placeholder, handle.Attempt().AttemptID).Scan(&reservations); err != nil || reservations != 0 {
 		t.Fatalf("completion reservations after settlement=%d err=%v, want 0", reservations, err)
+	}
+}
+
+func requireMonthlyCompletionSpend(t *testing.T, ctx context.Context, reader budgetspend.MonthlyReader, runID string, now time.Time, mode string) {
+	t.Helper()
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	query := budgetspend.MonthlyQuery{RunID: runID, Start: start, System: 1, Global: 2}
+	for i := 0; i < 2; i++ {
+		rows, err := reader.ReadMonthlySpend(ctx, query)
+		wantUnpriced := 0
+		if i == 0 && mode == "unpriced" {
+			wantUnpriced = 1
+		}
+		if err != nil || len(rows) != 2 || rows[0].Scope != budgetspend.ScopeGlobal || rows[1].Scope != budgetspend.ScopeSystem ||
+			rows[0].UnpricedCalls != wantUnpriced || rows[1].UnpricedCalls != wantUnpriced || rows[0].KnownSpendUSD != 0 || rows[1].KnownSpendUSD != 0 {
+			t.Fatalf("monthly cap readback %s: rows=%+v err=%v", query.Start, rows, err)
+		}
+		query.Start = query.Start.AddDate(0, 1, 0)
 	}
 }
 

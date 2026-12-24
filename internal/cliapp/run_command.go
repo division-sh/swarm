@@ -235,7 +235,6 @@ func runRunCommand(ctx context.Context, root InvocationRoot, out, errOut io.Writ
 		writeCLIAPIError(errOut, err)
 		return commandExitError{code: 2}
 	}
-	apiOpts.disableLocalTargeting = true
 	opts.apiOptions = apiOpts
 
 	if strings.TrimSpace(opts.reattachRunID) != "" {
@@ -410,6 +409,7 @@ func (o runCommandOptions) runtimeEndpoints() (rootCommandOptions, string, error
 			if err != nil {
 				return opts, "", err
 			}
+			opts.guardRunStartDefault = strings.TrimSpace(o.reattachRunID) == ""
 		}
 		var err error
 		wsEndpoint, err = runCommandWebSocketEndpoint(rpcEndpoint)

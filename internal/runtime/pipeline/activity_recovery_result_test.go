@@ -123,7 +123,7 @@ func TestDisplacedActivityResultRefusesChangedTerminalEvidence(t *testing.T) {
 
 func TestDisplacedActivityResultRequiresLiveApprovedRequest(t *testing.T) {
 	request, record, bundle := activityRecoveryContentForTest(t)
-	recovered := RecoveredHTTPActivity{ActivityAttemptRecord: record, Request: request, BundleHash: bundle, Approval: &ActivityRecoveryApproval{request: request}}
+	recovered := RecoveredHTTPActivity{ActivityAttemptRecord: record, Request: request, OriginBundleHash: bundle, Approval: &ActivityRecoveryApproval{request: request}}
 	if _, err := recovered.PrepareResult(); err != nil {
 		t.Fatal(err)
 	}

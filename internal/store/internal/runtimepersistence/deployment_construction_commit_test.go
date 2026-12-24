@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runcontrol"
@@ -81,6 +83,39 @@ func TestDeploymentConstructionNativeCommitBothStores(t *testing.T) {
 					Root:        runtimebus.FlowInstanceActivationCommand{Plan: plan},
 				}
 				owner := selected.(runtimebus.DeploymentRunCreationCommitOwner)
+				fixtureRoot, err := f.bundle.RootedSource()
+				if err != nil {
+					t.Fatal(err)
+				}
+				rootRef := fixtureRoot.Admission().Reference()
+				allow, err := runlifecycle.NewSourcePriceFact(rootRef, map[string][]runlifecycle.MissingModelPrice{".": nil})
+				if err != nil {
+					t.Fatal(err)
+				}
+				deny, err := runlifecycle.NewSourcePriceFact(rootRef, map[string][]runlifecycle.MissingModelPrice{
+					".": {{Provider: "openai", Model: "unpriced", Cap: "budget.system_monthly_cap", Flow: "."}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				unpriced := deny.ForRun(runID, ".")
+				command.RunPrice = allow.ForRun(runID, ".")
+				for index, decision := range []runlifecycle.RunPriceDecision{{}, allow.ForRun(uuid.NewString(), "."), unpriced} {
+					refused := command
+					refused.RunPrice = decision
+					result, err := owner.CommitDeploymentRunCreation(ctx, refused)
+					failure, typed := failures.As(err)
+					priceRefusal := typed && failure.Failure.Detail.Code == "run_model_price_missing"
+					if result.Acknowledged || (index == 2 && !priceRefusal) || (index != 2 && !errors.Is(err, runlifecycle.ErrSourcePriceFactMissing)) {
+						t.Fatalf("refused creation returned authority: %+v err=%v", result, err)
+					}
+				}
+				for _, table := range []string{"runs", "events", "resource_version_pins", "fan_out_intents", "resource_run_creation_operations", "flow_instances"} {
+					var rows int
+					if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE run_id=$1", runID).Scan(&rows); err != nil || rows != 0 {
+						t.Fatalf("price refusal changed %s: rows=%d err=%v", table, rows, err)
+					}
+				}
 				fault := errors.New("injected deployment physical COMMIT acknowledgment loss")
 				var commits atomic.Int32
 				connector.arm(func(tx driver.Tx) error {
@@ -115,7 +150,9 @@ func TestDeploymentConstructionNativeCommitBothStores(t *testing.T) {
 					t.Fatalf("exact deployment reconciliation: %+v err=%v", result, err)
 				}
 				before := snapshotForkHistoricalExecutionTables(t, db, backend == "postgres")
-				if replay, err := owner.CommitDeploymentRunCreation(ctx, command); err != nil || !replay.Acknowledged || !replay.Replay || len(replay.Activations) != 0 || !reflect.DeepEqual(before, snapshotForkHistoricalExecutionTables(t, db, backend == "postgres")) {
+				unpricedReplay := command
+				unpricedReplay.RunPrice = unpriced
+				if replay, err := owner.CommitDeploymentRunCreation(ctx, unpricedReplay); err != nil || !replay.Acknowledged || !replay.Replay || len(replay.Activations) != 0 || !reflect.DeepEqual(before, snapshotForkHistoricalExecutionTables(t, db, backend == "postgres")) {
 					t.Fatalf("permanent receipt repeated construction: %+v err=%v", replay, err)
 				}
 				var occurrences int
@@ -180,7 +217,7 @@ func TestDeploymentConstructionNativeCommitBothStores(t *testing.T) {
 				if err != nil || firstSource.VersionID == imported.Candidate.VersionID {
 					t.Fatalf("new rows did not retain their own version: %+v err=%v", firstSource, err)
 				}
-				served, err := selected.(runlifecycle.FlowRunOwner).ReconcileFlowRun(f.ctx,
+				served, err := selected.(runlifecycle.FlowRunOwner).ReconcileFlowRun(runlifecyclefixture.WithUncappedSource(t, f.ctx, "nested"),
 					runlifecycle.LiveRunScope{FlowPath: "nested"}, mustStoreTestSourceArtifactFact(catalog.BundleHash))
 				if err != nil || !served.Created {
 					t.Fatalf("reconcile served run at publication head: %+v err=%v", served, err)

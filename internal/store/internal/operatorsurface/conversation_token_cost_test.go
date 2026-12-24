@@ -5,6 +5,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/llm/selection"
 )
 
 func TestProjectConversationTokenCost(t *testing.T) {
@@ -21,6 +22,12 @@ func TestProjectConversationTokenCost(t *testing.T) {
 	}{
 		{"haiku", func(*turn) {}, 0.0123},
 		{"sonnet", func(v *turn) { setModel(v, sonnet) }, 0.0369},
+		{"sonnet_5_6", func(v *turn) { setModel(v, "claude-sonnet-5-6") }, 0.0246},
+		{"opus_5_6", func(v *turn) { setModel(v, "claude-opus-5-6") }, 0.0492},
+		{"haiku_5_5_upper", func(v *turn) {
+			setModel(v, "claude-haiku-5-5")
+			v.Tokens.Input = 100001
+		}, 0.0550005},
 		{"zero", func(v *turn) { v.Tokens.Input, v.Tokens.Output = 0, 0 }, 0},
 		{"unlisted_model", func(v *turn) { setModel(v, "custom-"+haiku) }, -1},
 		{"no_alias", func(v *turn) { setModel(v, "claude-haiku-4-5") }, -1},
@@ -28,7 +35,11 @@ func TestProjectConversationTokenCost(t *testing.T) {
 			r := &v.CompletionEvidence.Request
 			r.Provider, r.BackendProfile = "openai_compatible", "openai_compatible"
 		}, -1},
-		{"compaction", func(v *turn) { v.CompletionEvidence.Request.Purpose = effects.ContextCompactionPurpose }, -1},
+		{"compaction", func(v *turn) {
+			setModel(v, "claude-haiku-5-5")
+			v.Tokens.Input = 100001
+			v.CompletionEvidence.Request.Purpose = effects.ContextCompactionPurpose
+		}, -1},
 		{"mock", func(v *turn) { v.ExecutionMode = "mock" }, -1},
 		{"absent_model", func(v *turn) { v.CompletionEvidence.Models = nil }, -1},
 		{"mixed_models", func(v *turn) {
@@ -59,7 +70,7 @@ func TestProjectConversationTokenCost(t *testing.T) {
 				if got != nil {
 					t.Fatalf("uncovered evidence priced: %+v", got)
 				}
-			} else if got == nil || got.USD != tc.usd || got.RateVersion != "anthropic-standard-2026-11-09" {
+			} else if got == nil || got.USD != tc.usd || got.RateVersion != selection.PublishedAnthropicTokenRateVersion {
 				t.Fatalf("estimate = %+v, want USD %v at the published version", got, tc.usd)
 			}
 		})

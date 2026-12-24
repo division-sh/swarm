@@ -13420,7 +13420,7 @@ tool_model:
         nil-catalog reconstruction, per-kind path loader, or partial development inventory. Generators consume explicit
         source profiles only at build time, produce checked-in bodies named by the explicit inventory manifest, and provide
         no runtime discovery or membership authority. `swarm describe pack` reports facts from the admitted bodies and
-        their enforcement owners; `swarm packs show` prints exact files. Channel BODY capabilities remain declarations
+        their enforcement owners. Channel BODY capabilities remain declarations
         of `channel.yaml`, not provider manifest fields.
       non_goals:
       - pack signing, remote distribution, ownership transfer, or marketplace trust economics
@@ -20180,8 +20180,8 @@ platform_tables:
         Run-scoped LLM token and API cost tracking. external_effect_attempt_id is the exactly-once charge key
         for new completion work. An ordinary-agent row snapshots the complete run-scoped agent identity
         without retaining a live foreign-key selector; fork-chat rows retain their distinct actor token
-        evidence without pretending it is a concrete live agent. accounting_basis distinguishes ordinary accounting from the one
-        pessimistic unavailable-usage exhaustion row without adding a third usage_accounting value.
+        evidence without pretending it is a concrete live agent. A null cost_usd retains measured tokens with no known price;
+        zero is a known amount. accounting_basis marks missing counts for a reported charge or pessimistic reservation exhaustion.
       ddl: |
         CREATE TABLE spend_ledger (
             ledger_id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -20205,10 +20205,10 @@ platform_tables:
             resolved_model             TEXT,
             input_tokens               INTEGER NOT NULL DEFAULT 0,
             output_tokens              INTEGER NOT NULL DEFAULT 0,
-            cost_usd                   NUMERIC(10,6) NOT NULL DEFAULT 0,
+            cost_usd                   NUMERIC(10,6),
             invocation_type            TEXT NOT NULL,
             usage_accounting            TEXT NOT NULL DEFAULT 'estimated' CHECK (usage_accounting IN ('exact', 'estimated')),
-            accounting_basis            TEXT CHECK (accounting_basis IS NULL OR accounting_basis = 'accounting_unavailable_exhaustion'),
+            accounting_basis            TEXT CHECK (accounting_basis IN ('accounting_unavailable_exhaustion', 'reported_cost_without_counts')),
             created_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             CHECK (external_effect_attempt_id IS NOT NULL OR accounting_basis IS NULL),
             CHECK ((external_effect_attempt_id IS NULL) = (completion_evidence IS NULL)),
@@ -24319,12 +24319,13 @@ configuration_source_authority:
           owner: provider_trigger_adapters.pack_envelope_source_authority
           path_rule: >
             The per-kind provider-trigger pack keys are retired and fail closed with guidance to the embedded default,
-            `swarm import <pack-id>`, or `platform.packs.platform_dirs`. They confer no compatibility behavior.
+            `swarm import <name>`, or `platform.packs.platform_dirs`. They confer no compatibility behavior.
         budget:
           keys:
             global_monthly_cap: supported
             per_entity_monthly_cap: supported
             system_monthly_cap: supported
+            model_prices: supported
             human_tasks.max_tasks_per_week: supported
             human_tasks.budget_reset: supported
             human_tasks.auto_expire_hours: supported
@@ -24334,6 +24335,18 @@ configuration_source_authority:
             Human task budget controls remain under `budget.human_tasks`, matching the implemented
             `BudgetConfig.HumanTasks` shape. A separate top-level `human_tasks` section is not part of the unified
             schema unless a future migration explicitly promotes and gates that shape.
+            Each `budget.model_prices.<provider>.<model>` entry has required nonnegative numeric
+            `input` and `output` prices in US dollars per million tokens. Zero is a price.
+            Configured prices have no tiers or separate cache prices; configure the higher price if the provider raises it with request size.
+            The configured input price counts all reported input tokens, including cache reads and writes.
+            Swarm does not ask Anthropic to cache; OpenAI and DeepSeek already include cached input in the input count read by Swarm.
+            Thus a configured flat input price can overcount discounted cache reads or undercount priced cache writes.
+            A provider-reported amount, including zero, takes precedence over a configured or published price.
+            Otherwise settlement uses the requested model's available price; it does not store a price with the attempt.
+            Built-in Claude Haiku 5.5 pricing uses the higher input and output rates for the whole call above 100,000 input tokens, including cache.
+            Native Anthropic compaction uses the combined count of its provider steps, so it can count too much toward a cap, not too little.
+            Calls made to test a model at boot are not part of a run and do not count against run spending caps.
+            The pre-1.0 store compatibility check refuses an incompatible ledger schema without rewriting saved amounts.
         sharding:
           admission: split_unsupported
           keys:
@@ -27681,8 +27694,8 @@ cli_specification:
           event_list_subscriber: {command: swarm event list, selector: 'flag:subscriber-id', family: subscriber, mode: full_only}
           event_follow_subscriber: {command: swarm event follow, selector: 'flag:subscriber-id', family: subscriber, mode: full_only}
           run_trace_subscriber: {command: swarm run trace, selector: 'flag:subscriber-id', family: subscriber, mode: full_only}
-          import_pack: {command: swarm import, selector: 'arg:pack-id', family: pack, mode: full_only, safety: mutating}
-          packs_show_pack: {command: swarm packs show, selector: 'arg:pack-id', family: pack, mode: full_only}
+          import_pack: {command: swarm import, selector: 'arg:name', family: pack, mode: full_only, safety: mutating}
+          describe_pack_provider: {command: swarm describe pack, selector: 'arg:provider', family: pack, mode: full_only}
           channel_connect_provider: {command: swarm channel connect, selector: 'arg:provider', family: none, mode: different_concept, scope_rule: admitted provider shorthand resolved through the exact onboarding candidate catalog, safety: mutating}
           channel_connect_source: {command: swarm channel connect, selector: 'flag:source', family: none, mode: different_concept, scope_rule: explicit local directory admitted once for exact source identity, safety: mutating}
           channel_connect_interface: {command: swarm channel connect, selector: 'flag:interface', family: operator_channel, mode: full_only, safety: mutating}
@@ -28015,28 +28028,20 @@ cli_specification:
             import_pack:
               command: swarm import
               classification: shared_output
-              fact_owner: embedded pack inventory plus selected project packs/manifest.yaml mutation owner
-              json_shape: object with id, changed, and source
+              fact_owner: selected admitted package and selected project directory publication owner
+              json_shape: object with id, changed, source, version, directory, and optional events, tools, secrets, and next
               quiet_values:
               - imported pack id
-            packs:
-              command: swarm packs
-              classification: exception
-              exception_rule: group_help
-            packs_list:
-              command: swarm packs list
+            hive:
+              command: swarm hive
               classification: shared_output
-              fact_owner: exact selected bundle EffectivePackInventory
-              json_shape: object with base_mode, base_digest, base_directories, effective_digest, and ordered packs
+              fact_owner: embedded provider and starter inventory and one published Hive index snapshot
+              json_shape: >
+                List and search return complete, ordered entries, and optional warning or message. An exact name returns
+                the entry's name, type, version, category, description, and commands, plus any needs_platform, inputs,
+                outputs, tools, providers, setup, github and brought_by facts.
               quiet_values:
-              - selected pack ids in canonical order
-            packs_show:
-              command: swarm packs show
-              classification: shared_output
-              fact_owner: exact selected bundle EffectivePackInventory entry
-              json_shape: object with id, type, version, manifest_hash, source, directory, origin, modified, and shadows_base
-              quiet_values:
-              - selected pack id
+              - entry names in category and name order
             doctor:
               command: swarm doctor
               classification: split
@@ -28537,6 +28542,7 @@ cli_specification:
               fact_owner: local authoring view over the same admitted effective source and structural validation report as verify
               json_shape: >
                 describe authoring view result object with validation_scope: structural and live_readiness: not_evaluated.
+                When nonempty, providers lists the admitted project provider names, paths, and versions. Inherited copies and the embedded inventory are excluded.
                 workspace_backend is retired. Preserve source identity/authority, graph, routing topology, diagnostics,
                 root, flows and approvals. Diagnostic views retain invalid-source findings instead of asserting live readiness.
                 Root and flow policy fields expose cloned effective literal values; rules fields expose the nearest
@@ -28732,6 +28738,8 @@ cli_specification:
       source_free_rule: >
         Receiving the invocation root to resolve config or an explicit file/output operand does not authorize contracts
         discovery. Help, version, completion, remote/API, and other source-free forms remain source-free.
+        For API target selection only, the CLI may check for the presence of manifest.yaml in the invocation directory
+        or its ancestors to tell inside from outside a project, without reading any source or changing the invocation root.
     local_target_resolution_authority:
       implementation_status: implemented_first_slice
       implementation_owner: internal/cliapp local target diagnostic resolver
@@ -29346,34 +29354,37 @@ cli_specification:
           - remote server commit
           - remote server build date
           - server-local bundle path
-    import_pack:
-      command: swarm import <pack-id> [directory] [--json|--quiet]
+    hive:
+      command: swarm hive [query...] [--category <folder>] [--json|--quiet]
       group: author_validate
       tier: must_have
-      owner: provider_trigger_adapters.pack_envelope_source_authority
+      owner: internal/cliapp
       behavior: >
-        Copies one exact embedded pack into the selected project, records strict membership and immutable embedded origin in
-        `packs/manifest.yaml`, including the exact emitted project-envelope baseline digest, returns idempotently for an
-        identical import, and refuses every conflicting existing path or row without overwriting project edits. The project
-        inventory transaction serializes cross-process imports and validated readers so successful concurrent imports
-        preserve all rows and readers never observe partial publication.
-    packs:
-      command: swarm packs
+        Lists built-in starters and providers and published Hive entries by category and name. The built-in category
+        requires no network; the published list reads only the fixed branch head and index at that commit. Incompatible
+        entries remain listed with the platform ranges they need. An unreachable Hive yields an incomplete built-in
+        list and nonzero exit; a broken index never yields partial published entries.
+        Search narrows by category first, then matches every word case-insensitively against the entry name, category,
+        description, events or tools. Results retain list order and require no additional reads.
+        An exact name opens an entry page with directional events and fields, tools, brought providers, setup and copy
+        commands, and a pinned GitHub link for published entries. Built-in pages stay offline; their provider reverse
+        links cover built-ins only.
+    import_pack:
+      command: swarm import <name> [--flow <path>] [--json|--quiet]
       group: author_validate
       tier: must_have
-      behavior: render pack command help
-    packs_list:
-      command: swarm packs list [directory] [--json|--quiet]
-      group: author_validate
-      tier: must_have
-      owner: provider_trigger_adapters.pack_envelope_source_authority
-      behavior: Render the exact selected base/effective digests and ordered effective pack inventory with source, origin, modified, and shadow facts.
-    packs_show:
-      command: swarm packs show <pack-id> [directory] [--json|--quiet]
-      group: author_validate
-      tier: must_have
-      owner: provider_trigger_adapters.pack_envelope_source_authority
-      behavior: Render one exact selected pack identity and provenance; unknown or unselected ids fail closed.
+      owner: internal/packartifact
+      behavior: >
+        Copies an embedded provider or a published Hive flow or provider into the invocation flow, or the exact flow
+        selected by `--flow`. Published acquisition reads the fixed Hive branch, then the index and each listed file at
+        that one commit. Hive names are unique across the repository; the entry path is a direct child of a category folder,
+        not the reserved `built-in` folder. Its index carries the description, with grouping derived from the path.
+        No alternate address, version pin or dependency resolution is offered. Every copied manifest,
+        including nested manifests, must admit this binary's platform version. Identical bytes are a no-op; differing
+        members refuse with a backup recipe under `.swarm`, never an overwrite. Directory publication is staged and
+        serialized by the existing project writer. Credential guidance reports the copied declarations, not deployment
+        demand: use channel connect for connections, connections connect for managed sign-ins, and secrets set for
+        other declared secrets. Import does not configure or claim provider credentials; swarm serve names what is missing.
     doctor:
       command: swarm doctor [--backend claude_cli] [--target] [--schema-inventory] [--gateway-probe] [--json]
       group: getting_started
@@ -29551,18 +29562,19 @@ cli_specification:
         - entity current_state, fields, and gates expectations either resolve setup aliases through entity.get or resolve unmatched rows through paginated entity.list, fail closed on zero/multiple detail matches, and read canonical detail through entity.get
         - no live LLM credentials, ProviderContract mock/local activation, or cataloge2e private scenario format is required
         - derived execution persists exact canonical profile bytes and effective-source digest through event.publish or test.setup_entities on SQLite and PostgreSQL; mismatches fail before mutation, process restart cannot substitute a current profile, and PostgreSQL fork inheritance compares the exact effective identity
-        - every admitted swarm new archetype verifies, boots, and completes its public mock-only smoke scenario without credentials or Docker in less than 60 seconds
+        - every built-in swarm new starter with an admitted mock-only smoke scenario verifies, boots, and completes that scenario without credentials or Docker in less than 60 seconds
     new:
-      command: swarm new <archetype> [--output <path>]
+      command: swarm new <flow> [--output <path>]
       group: getting_started
       tier: should_have
       implementation_status: implemented_first_slice
       owner: platform-spec.yaml#test_specification.derived_scenario_compilation
       behavior: >-
-        Scaffolds one exact admitted archetype into a new destination directory. The admitted set is closed and consists of
-        zero-agent-automation and webhook-responder. Every scaffold contains a complete contract, explicit mock-only runtime
-        posture, and public swarm test smoke scenario. Existing destinations and unknown archetypes fail before mutation; no
-        aliases, remote templates, fallback archetypes, or legacy layouts are accepted.
+        Scaffolds a built-in starter, a published Hive flow, or an explicitly addressed local flow directory into a new
+        destination. The source contract and its resources are copied as admitted; deployment configuration is separate.
+        Built-in starters carry exact embedded provider bytes. Existing destinations and provider entries refuse before
+        publication. Credential guidance follows the copied declarations as for import. The command does not claim that a
+        third-party flow has a smoke scenario or requires no credentials.
         Zero-agent automation declares its flow at the selected root. The webhook responder has direct telegram-ingress
         and telegram-chat children, separating standing ingress from conversation instances without an intermediate bot wrapper.
     workspace_build:
@@ -33255,6 +33267,20 @@ api_specification:
           attributions:
             type: array
             items: {$ref: '#/components/schemas/RunStallAttribution'}
+          monthly_budget_scopes:
+            type: array
+            description: UTC-month live spending by configured cap scope, not this run's subtotal. Unpriced calls are counted but do not consume known spend.
+            items:
+              type: object
+              additionalProperties: false
+              required: [scope, month_start_utc, cap_usd, known_spend_usd, unpriced_calls]
+              properties:
+                scope: {type: string, enum: [system, global, entity]}
+                entity_id: {$ref: '#/components/schemas/OpaqueId'}
+                month_start_utc: {$ref: '#/components/schemas/Timestamp'}
+                cap_usd: {type: integer, minimum: 1}
+                known_spend_usd: {type: number, minimum: 0}
+                unpriced_calls: {type: integer, minimum: 0}
       EntitySummary:
         description: >-
           Authored-data membership and clocks with nullable header lifecycle. Data-only imports have null for every
@@ -35159,9 +35185,8 @@ api_specification:
         additionalProperties: false
         required:
         - ledger_entries
-        - input_tokens
-        - output_tokens
-        - cost_usd
+        - unpriced_entries
+        - entries_without_token_counts
         - estimated_cost_usd
         - provider_reported_cost_usd
         - reservation_exhaustion_usd
@@ -35170,6 +35195,14 @@ api_specification:
           ledger_entries:
             type: integer
             minimum: 0
+          unpriced_entries:
+            type: integer
+            minimum: 0
+            description: Calls omitted from the known cost subtotal because their price is unavailable.
+          entries_without_token_counts:
+            type: integer
+            minimum: 0
+            description: Calls omitted from the token totals because their counts are unavailable.
           input_tokens:
             type: integer
             minimum: 0
@@ -35183,7 +35216,7 @@ api_specification:
           cost_usd:
             type: number
             minimum: 0
-            description: Total canonical ledger amount. It is not certified provider billing and does not imply token or price exactness.
+            description: Subtotal of known canonical ledger amounts, omitted when no entry has an amount. It is not certified provider billing.
           provider_reported_cost_usd:
             type: number
             minimum: 0
@@ -37832,6 +37865,16 @@ api_specification:
         required: [run_id]
         properties:
           run_id: {type: string, format: uuid}
+      WORKFLOW_RUN_MODEL_PRICE_MISSING:
+        type: object
+        additionalProperties: false
+        required: [model, provider, flow, caps, setting]
+        properties:
+          model: {type: string}
+          provider: {type: string}
+          flow: {type: string}
+          caps: {type: array, items: {type: string}}
+          setting: {type: string}
       RUN_DATA_REJECTED:
         type: object
         additionalProperties: false
@@ -38942,6 +38985,7 @@ api_specification:
       - BUNDLE_DATA_INTEGRITY_ERROR
       - UNSUPPORTED_BUNDLE_HASH
       - IDEMPOTENCY_CONFLICT
+      - WORKFLOW_RUN_MODEL_PRICE_MISSING
     event.replay:
       tier: should_have
       description: "Canonical operator-facing event redelivery primitive.\n\nRedelivers one existing persisted event to all\
@@ -43552,9 +43596,7 @@ filesystem_source_model:
       - swarm test [directory|scenario-label] [scenario-label]
       - swarm run start [directory]
       - swarm serve [directory]
-      - swarm packs list [directory]
-      - swarm packs show <pack-id> [directory]
-      - swarm import <pack-id> [directory]
+      - swarm import <name> [--flow <path>]
     source_free_commands: |
       Under `run start --connect`, the CLI reads no local flow source, except a directory passed to `--expect-bundle`, which it reads only to compute its bundle hash. Payload and data files are still read relative to the working directory.
       Remote connect and reattach modes, doctor, workspace build, secrets, connections and operational API commands do not inspect a local source root. A local positional root is mutually exclusive with remote authority. Fork and channel connect/reconnect/rebind/status inspect a directory only when their optional --source identity selector is supplied; operation-ID resume remains source-free.
@@ -43755,6 +43797,14 @@ filesystem_source_model:
         names every blocked instance and source location using verify's text, and exits 3 without starting serve.
         One blocked instance prevents deployment startup until the directory is fixed. The admitted run source and
         retained state remain unchanged on refusal; held values are validated, never migrated by this policy.
+        This check and the ordinary move also apply to paused landing runs that serve would move, not to paused runs
+        that keep their source. A still-owed HTTP activity prevents the move if its activity identity, outcome handler,
+        or outcome event schema would no longer accept the result. Verify checks both possible events for an open
+        call; startup checks the event it must publish. An ordinary request not yet started requires both outcomes.
+        An approved request not yet started retains its exact issued source pins; a refusal names the run and card.
+        A published outcome or ended run does not block the move. For a recovered outcome, the original grant and
+        request prove origin; publication uses the run's current source and authority, with the original result
+        identity, time and content. Recovery never sends the original external call again.
         The retained source-set transition rechecks native state before writing. Run source bindings, removed-rule
         workflow timer cancellation and their facts commit or roll back with the source head. Removed-rule timers
         are canceled with cause rule_removed, not blockers; parked instances retain their existing timer holds.

@@ -11,12 +11,15 @@ import (
 	"github.com/division-sh/swarm/internal/apiidempotency"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/entityruntime"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/scenarioexecution"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
 
 const testSetupEntitiesMethod = "test.setup_entities"
+const WorkflowRunModelPriceMissingCode = "WORKFLOW_RUN_MODEL_PRICE_MISSING"
 
 type testSetupEntitiesResult struct {
 	RunID    string                  `json:"run_id"`
@@ -112,7 +115,7 @@ func executeTestSetupEntities(ctx context.Context, req Request, opts TestSetupHa
 		}
 		result, setupErr := setup.SetupScenarioEntities(ctx, request)
 		if !result.Acknowledged || result.RunID != request.RunID {
-			return apiidempotency.Completion{}, errors.Join(setupErr, fmt.Errorf("test.setup_entities commit was not acknowledged for the selected run"))
+			return apiidempotency.Completion{}, unacknowledgedScenarioSetupError(setupErr)
 		}
 		if setupErr != nil {
 			postCommitErr = setupErr
@@ -138,6 +141,17 @@ func executeTestSetupEntities(ctx context.Context, req Request, opts TestSetupHa
 		return nil, errors.Join(fmt.Errorf("decode test.setup_entities response: %w", err), postCommitErr)
 	}
 	return result, postCommitErr
+}
+
+func unacknowledgedScenarioSetupError(err error) error {
+	if _, ok := runlifecycle.SourcePriceRefusalDetail(err); ok && failures.OnlyBranches(err, func(branch error) bool {
+		failure, ok := branch.(*failures.Error)
+		return ok && failure.Failure.Detail.Code == "run_model_price_missing"
+	}) {
+		failure, _ := failures.As(err)
+		return NewApplicationError(WorkflowRunModelPriceMissingCode, false, failure.Failure.Detail.Attributes)
+	}
+	return errors.Join(err, fmt.Errorf("test.setup_entities commit was not acknowledged for the selected run"))
 }
 
 func testSetupEntitiesRequestFromParams(params map[string]any, now time.Time) (runtimepipeline.ScenarioSetupRequest, bundleIdentityParam, error) {

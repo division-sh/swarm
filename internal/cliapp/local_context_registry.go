@@ -327,6 +327,10 @@ func (r localContextRegistry) ListDescriptors() ([]localContextEntry, error) {
 
 func (r localContextRegistry) Inspect(ctx context.Context, caller runtimeIdentityCaller) (localContextRegistryReport, error) {
 	entries, err := r.ListDescriptors()
+	return r.inspectEntries(ctx, caller, entries, err)
+}
+
+func (r localContextRegistry) inspectEntries(ctx context.Context, caller runtimeIdentityCaller, entries []localContextEntry, err error) (localContextRegistryReport, error) {
 	if err != nil {
 		status := localContextStatusPermissionDenied
 		if !errors.Is(err, os.ErrPermission) {
@@ -386,10 +390,14 @@ func (r localContextRegistry) ProjectEntries(ctx context.Context, canonicalProje
 	if err != nil {
 		return nil, err
 	}
-	canonicalProjectRoot = filepath.Clean(strings.TrimSpace(canonicalProjectRoot))
+	return projectContextEntries(ctx, canonicalProjectRoot, caller, entries), nil
+}
+
+func projectContextEntries(ctx context.Context, canonicalProjectRoot string, caller runtimeIdentityCaller, entries []localContextEntry) []localContextEntry {
+	canonicalProjectRoot = filepath.Clean(canonicalProjectRoot)
 	out := make([]localContextEntry, 0, len(entries))
 	for _, entry := range entries {
-		projectRoot := filepath.Clean(strings.TrimSpace(entry.Descriptor.ProjectRoot))
+		projectRoot := filepath.Clean(entry.Descriptor.ProjectRoot)
 		if projectRoot != canonicalProjectRoot {
 			if projectRoot == "." && (entry.Status == localContextStatusCorruptDescriptor || entry.Status == localContextStatusPermissionDenied) {
 				out = append(out, entry)
@@ -398,7 +406,7 @@ func (r localContextRegistry) ProjectEntries(ctx context.Context, canonicalProje
 		}
 		out = append(out, validateLocalContextEntry(ctx, entry, caller))
 	}
-	return out, nil
+	return out
 }
 
 func (r localContextRegistry) Prune(ctx context.Context, caller runtimeIdentityCaller) (localContextPruneResult, error) {

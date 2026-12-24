@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
@@ -73,9 +74,7 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 				return out, err
 			}
 			defer cutTransition.Done()
-			point := current.plan.ForkPoint
-			req.fixedPoint = &point
-			req.ForkOperation = current.forkOperation
+			req = liveForkPostWaitRequest(req, current)
 			refreshed, err := req.Owner.refreshPrepared(ctx, req, current)
 			if err != nil {
 				return out, err
@@ -138,6 +137,20 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 		finalErr = errors.Join(finalErr, reconcileCommittedLiveFork(context.WithoutCancel(ctx), req.LiveContexts, out.Materialization.ForkRunID))
 	}
 	return out, finalErr
+}
+
+func liveForkPostWaitRequest(req SelectedContractExecutionRequest, preview *PreparedSelectedFork) SelectedContractExecutionRequest {
+	point := preview.plan.ForkPoint
+	if point.Kind == runfork.RunForkPointStateRevision && strings.TrimSpace(req.At) == "" && !req.AtStart &&
+		req.fixedPoint == nil && (req.ForkOperation == nil || (req.ForkOperation.ResolvedPoint == nil &&
+		req.ForkOperation.ForkEventID == "" && req.ForkOperation.PublicationID == "" && !req.ForkOperation.AtStart)) {
+		// The initial plan was only a preview. Resolve now under the source cut
+		// fence using the unbound operation; materialization binds that one point.
+		return req
+	}
+	req.fixedPoint = &point
+	req.ForkOperation = preview.forkOperation
+	return req
 }
 
 func acquireSelectedLivePredecessor(ctx context.Context, contexts *runtimepkg.RuntimeContextManager, live runlifecycle.LiveRun, current *PreparedSelectedFork) (*runtimepkg.RuntimeContextUse, error) {

@@ -13674,6 +13674,63 @@
             ],
             "type": "object"
           }
+        },
+        {
+          "code": -32070,
+          "message": "Application error: WORKFLOW_RUN_MODEL_PRICE_MISSING",
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "const": "WORKFLOW_RUN_MODEL_PRICE_MISSING",
+                "type": "string"
+              },
+              "correlation_id": {
+                "type": "string"
+              },
+              "details": {
+                "additionalProperties": false,
+                "properties": {
+                  "caps": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "flow": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "setting": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "model",
+                  "provider",
+                  "flow",
+                  "caps",
+                  "setting"
+                ],
+                "type": "object"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "details",
+              "retryable",
+              "correlation_id"
+            ],
+            "type": "object"
+          }
         }
       ]
     }
@@ -15240,9 +15297,14 @@
         "additionalProperties": false,
         "properties": {
           "cost_usd": {
-            "description": "Total canonical ledger amount. It is not certified provider billing and does not imply token or price exactness.",
+            "description": "Subtotal of known canonical ledger amounts, omitted when no entry has an amount. It is not certified provider billing.",
             "minimum": 0,
             "type": "number"
+          },
+          "entries_without_token_counts": {
+            "description": "Calls omitted from the token totals because their counts are unavailable.",
+            "minimum": 0,
+            "type": "integer"
           },
           "estimated_cost_usd": {
             "description": "Guardrail cost estimate from BudgetTracker pricing, not provider billing truth.",
@@ -15273,13 +15335,17 @@
             "description": "Explicit manual/non-completion spend has no provider-attempt evidence; no reported model or price is inferred.",
             "minimum": 0,
             "type": "number"
+          },
+          "unpriced_entries": {
+            "description": "Calls omitted from the known cost subtotal because their price is unavailable.",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "ledger_entries",
-          "input_tokens",
-          "output_tokens",
-          "cost_usd",
+          "unpriced_entries",
+          "entries_without_token_counts",
           "estimated_cost_usd",
           "provider_reported_cost_usd",
           "reservation_exhaustion_usd",
@@ -22802,6 +22868,49 @@
             },
             "type": "array"
           },
+          "monthly_budget_scopes": {
+            "description": "UTC-month live spending by configured cap scope, not this run's subtotal. Unpriced calls are counted but do not consume known spend.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "cap_usd": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "entity_id": {
+                  "$ref": "#/components/schemas/OpaqueId"
+                },
+                "known_spend_usd": {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "month_start_utc": {
+                  "$ref": "#/components/schemas/Timestamp"
+                },
+                "scope": {
+                  "enum": [
+                    "system",
+                    "global",
+                    "entity"
+                  ],
+                  "type": "string"
+                },
+                "unpriced_calls": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "scope",
+                "month_start_utc",
+                "cap_usd",
+                "known_spend_usd",
+                "unpriced_calls"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "next_wake_at": {
             "$ref": "#/components/schemas/Timestamp",
             "description": "Earliest active timer due from the same canonical run timer-obligation snapshot. Future wakes are shown by the CLI, never awaited by test quiescence."
@@ -27517,6 +27626,63 @@
                   "type": "string"
                 }
               },
+              "type": "object"
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "details",
+            "retryable",
+            "correlation_id"
+          ],
+          "type": "object"
+        }
+      },
+      "WORKFLOW_RUN_MODEL_PRICE_MISSING": {
+        "code": -32070,
+        "message": "Application error: WORKFLOW_RUN_MODEL_PRICE_MISSING",
+        "data": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "const": "WORKFLOW_RUN_MODEL_PRICE_MISSING",
+              "type": "string"
+            },
+            "correlation_id": {
+              "type": "string"
+            },
+            "details": {
+              "additionalProperties": false,
+              "properties": {
+                "caps": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "flow": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "setting": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "model",
+                "provider",
+                "flow",
+                "caps",
+                "setting"
+              ],
               "type": "object"
             },
             "retryable": {

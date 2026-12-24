@@ -513,5 +513,12 @@
     ]
   },
   "validation_scope": "structural",
-  "live_readiness": "not_evaluated"
+  "live_readiness": "not_evaluated",
+  "providers": [
+    {
+      "name": "telegram",
+      "path": "telegram",
+      "version": "0.1.0"
+    }
+  ]
 }

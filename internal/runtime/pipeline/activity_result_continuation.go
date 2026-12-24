@@ -13,6 +13,45 @@ import (
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 )
 
+type activityReplayEvidenceReader interface {
+	LoadActivityReplayEvidence(context.Context, events.Event) (RecoveredHTTPActivity, error)
+}
+
+type activityReplayResultReader interface {
+	LoadActivityReplayResult(context.Context, string, string) (events.Event, bool, error)
+}
+
+// Only already-settled work can cross the old contract pin. This path does not
+// dispatch, publish, or turn the historical approval into current authority.
+func (pc *PipelineCoordinator) alreadyPublishedApprovedActivity(ctx context.Context, request events.Event) bool {
+	if pc.workflowStore == nil {
+		return false
+	}
+	if _, selected := request.SelectedForkLineage(); selected {
+		return false
+	}
+	journal, hasJournal := pc.workflowStore.activityJournal.(activityReplayEvidenceReader)
+	results, hasResults := pc.bus.(activityReplayResultReader)
+	if !hasJournal || !hasResults {
+		return false
+	}
+	proof, err := journal.LoadActivityReplayEvidence(ctx, request)
+	if err != nil || proof.Approval == nil || proof.Status == ActivityAttemptStatusStarted {
+		return false
+	}
+	proof.Request = request
+	record, err := proof.PrepareResult()
+	if err != nil {
+		return false
+	}
+	result, found, err := results.LoadActivityReplayResult(ctx, request.RunID(), record.ResultEventID)
+	if err != nil || !found || !result.CreatedAt().Equal(*record.CompletedAt) || string(result.Type()) != record.ResultEventType {
+		return false
+	}
+	payload, err := canonicaljson.MarshalPreservingNumberKinds(record.ResultPayload)
+	return err == nil && ValidateRecordedActivityPublication(request, result, record.ResultEventID, payload) == nil
+}
+
 // ValidateRecordedActivityPublication consumes the canonical activity lineage,
 // not names or payload similarity. The caller supplies only facts at its cut.
 func ValidateRecordedActivityPublication(request, result events.Event, journalResultID string, journalPayload json.RawMessage) error {

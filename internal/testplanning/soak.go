@@ -61,8 +61,11 @@ func validateSoakSelection(packages []string, run, skip, timeout, count, budget 
 	if isConformanceReporterExclusion(packages, run, skip, count, budget) {
 		return nil
 	}
+	if isReleaseActivityUpgradeExclusion(packages, run, skip, count, budget) {
+		return nil
+	}
 	if skip != "" && (skip != SoakRun || len(packages) != 1 || packages[0] != SoakPackage) {
-		return fmt.Errorf("only the exact separately executed soak, pipeline or conformance reporter families may be excluded")
+		return fmt.Errorf("only exact separately executed proof families may be excluded")
 	}
 	return nil
 }

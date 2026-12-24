@@ -321,19 +321,20 @@ func TestCatalogRequiredCIProofSelection(t *testing.T) {
 	if !regexp.MustCompile(policy.Units["catalog-required-inventory"].Run).MatchString("TestCatalogExternalProofPartitionsThroughInventory") {
 		t.Fatal("required inventory unit omits the partition mutation proof")
 	}
-	releaseUnits := []string{"hitl-releasee2e-rest", "hitl-releasee2e-s", "hitl-releasee2e-burst-1", "hitl-releasee2e-burst-2", "hitl-releasee2e-golden", "hitl-releasee2e-journeys"}
+	releaseUnits := []string{"hitl-releasee2e-rest", "hitl-releasee2e-activity-upgrade", "hitl-releasee2e-s", "hitl-releasee2e-burst-1", "hitl-releasee2e-burst-2", "hitl-releasee2e-golden", "hitl-releasee2e-journeys"}
 	for shard := 1; shard <= 6; shard++ {
 		releaseUnits = append(releaseUnits, fmt.Sprintf("hitl-releasee2e-invocation-%d", shard))
 	}
-	var runs []string
+	var releaseProofs []testplanning.ProofUnit
 	for _, id := range releaseUnits {
 		unit, ok := policy.Units[id]
 		if !ok || len(unit.Packages) != 1 || unit.Packages[0] != releasePackage || unit.CountMode != "count-1" || unit.BudgetClass != "full" {
 			t.Fatalf("%s = %#v, want count-1 release partition with unchanged full budget", id, unit)
 		}
-		runs = append(runs, unit.Run)
+		releaseProofs = append(releaseProofs, testplanning.ProofUnit{ID: id, Packages: unit.Packages, Run: unit.Run, Skip: unit.Skip,
+			GoTimeout: unit.GoTimeout, CountMode: unit.CountMode, BudgetClass: unit.BudgetClass})
 	}
-	if err := testplanning.ValidateGoProofPartition(filepath.Join(catalogRepoRoot(t), "internal/releasee2e"), runs); err != nil {
+	if err := testplanning.ValidateGoProofUnitPartition(filepath.Join(catalogRepoRoot(t), "internal/releasee2e"), releaseProofs); err != nil {
 		t.Fatal(err)
 	}
 	serveUnits := []string{

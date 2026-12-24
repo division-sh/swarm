@@ -792,8 +792,7 @@ func TestCLISourceAwareLocalCommandsAcceptOmittedDirectoryAsInvocationRoot(t *te
 		{name: "describe", args: []string{"describe"}},
 		{name: "describe routes", args: []string{"describe", "routes"}},
 		{name: "test", args: []string{"test"}},
-		{name: "packs list", args: []string{"packs", "list"}},
-		{name: "packs show", args: []string{"packs", "show", "telegram"}},
+		{name: "describe pack", args: []string{"describe", "pack", "telegram"}},
 		{name: "import", args: []string{"import", "telegram"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

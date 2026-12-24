@@ -19,6 +19,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/gateruntime"
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/store/internal/backend/activityjournal"
 	"github.com/division-sh/swarm/internal/store/internal/backend/decisionpersistence"
 	eventrecordpostgres "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/postgres"
 	eventrecordsqlite "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/sqlite"
@@ -28,6 +29,36 @@ import (
 type bundleUpgradeReadOwner interface {
 	ReadActiveRunDeliverySnapshotsTx(context.Context, *sql.Tx, string) ([]deliverylifecycle.Snapshot, error)
 	ListDecisionCardsTx(context.Context, *sql.Tx, decisioncard.ListOptions) ([]decisioncard.ListItem, string, error)
+}
+
+func (s *PipelinePostgresOwner) ReadBundleUpgradeActivities(ctx context.Context, runID string, source semanticview.Source, moved bool) ([]runbundle.UpgradeActivity, error) {
+	return readBundleUpgradeActivities(ctx, s.backend.RunReadTransaction, false, runID, source, moved)
+}
+
+func (s *PipelineSQLiteOwner) ReadBundleUpgradeActivities(ctx context.Context, runID string, source semanticview.Source, moved bool) ([]runbundle.UpgradeActivity, error) {
+	return readBundleUpgradeActivities(ctx, s.backend.RunReadTransaction, true, runID, source, moved)
+}
+
+func readBundleUpgradeActivities(ctx context.Context, read func(context.Context, func(context.Context, *sql.Tx) error) error, sqlite bool, runID string, source semanticview.Source, moved bool) (activities []runbundle.UpgradeActivity, err error) {
+	err = read(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		activities, err = readBundleUpgradeActivitiesTx(ctx, tx, sqlite, runID, source, moved)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return activities, nil
+}
+
+func readBundleUpgradeActivitiesTx(ctx context.Context, tx *sql.Tx, sqlite bool, runID string, source semanticview.Source, moved bool) ([]runbundle.UpgradeActivity, error) {
+	if err := requireUpgradeSourceTx(ctx, tx, sqlite, runID, source); err != nil {
+		return nil, err
+	}
+	dialect := activityjournal.DialectPostgres
+	if sqlite {
+		dialect = activityjournal.DialectSQLite
+	}
+	return activityjournal.ReadRunUpgradeActivitiesTx(ctx, tx, dialect, runID, moved)
 }
 
 func (s *PipelinePostgresOwner) ReadBundleUpgradeState(ctx context.Context, runID string, source semanticview.Source) (state runbundle.UpgradeState, err error) {

@@ -376,7 +376,7 @@ func TestConversationTurnOutputsOnlyAuthorSafeFrameFacts(t *testing.T) {
 
 func TestConversationTurnTokenCostOutput(t *testing.T) {
 	setCLIAPITestToken(t, "test-token")
-	const version = "anthropic-standard-2026-11-09"
+	const version = "fixture-rate-v1"
 	const turnID = "00000000-0000-4000-8000-000000000002"
 	for _, tc := range []struct {
 		name, raw, amount string

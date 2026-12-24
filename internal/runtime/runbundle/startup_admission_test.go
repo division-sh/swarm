@@ -31,6 +31,10 @@ func (r admissionAvailabilityReader) ReadBundleUpgradeState(_ context.Context, r
 	return UpgradeState{RunID: runID}, nil
 }
 
+func (r admissionAvailabilityReader) ReadBundleUpgradeActivities(context.Context, string, semanticview.Source, bool) ([]UpgradeActivity, error) {
+	return nil, nil
+}
+
 func admittedUpgradeSource(t *testing.T, label string) semanticview.Source {
 	t.Helper()
 	artifact, err := sourceartifact.AdmitMembers(map[string][]byte{
@@ -88,12 +92,22 @@ func TestAdmitPinnedSourcesUsesExactActiveSourceOwner(t *testing.T) {
 	}
 	hash := first.Admission().BundleHash()
 	other := second.Admission().BundleHash()
-	for _, state := range []string{"running", "live", "paused"} {
+	scope := flowidentity.ScopeKey(candidate, candidate.FlowScopes()[0].ID)
+	for _, seat := range []struct {
+		state, landing string
+		moves          bool
+	}{
+		{state: "running", moves: true},
+		{state: "live", moves: true},
+		{state: "paused"},
+		{state: "paused", landing: "not-served"},
+		{state: "paused", landing: scope, moves: true},
+	} {
 		for _, mismatch := range []bool{false, true} {
 			calls := 0
 			reader := admissionAvailabilityReader(func(context.Context) ([]Availability, error) {
 				calls++
-				active := Availability{RunID: "ordinary-run", Status: state, BundleHash: hash, RootReference: first.Admission().Reference(), RootAdmissionPresent: true, SourceArtifactPresent: true}
+				active := Availability{RunID: "ordinary-run", Status: seat.state, LandingFlowPath: seat.landing, BundleHash: hash, RootReference: first.Admission().Reference(), RootAdmissionPresent: true, SourceArtifactPresent: true}
 				if mismatch {
 					active.BundleHash = other
 					active.RootReference = second.Admission().Reference()
@@ -109,13 +123,13 @@ func TestAdmitPinnedSourcesUsesExactActiveSourceOwner(t *testing.T) {
 				return current, nil
 			})
 			if calls != 1 || err != nil {
-				t.Fatalf("state %s mismatch %t: reads %d, error %v", state, mismatch, calls, err)
+				t.Fatalf("seat %+v mismatch %t: reads %d, error %v", seat, mismatch, calls, err)
 			}
-			if _, upgraded := plan.Runs["ordinary-run"]; upgraded != (mismatch && state != "paused") {
-				t.Fatalf("state %s mismatch %t: wrong upgrade population %v", state, mismatch, plan.Runs)
+			if _, upgraded := plan.Runs["ordinary-run"]; upgraded != (mismatch && seat.moves) {
+				t.Fatalf("seat %+v mismatch %t: wrong upgrade population %v", seat, mismatch, plan.Runs)
 			}
-			if (loads != 0) != (mismatch && state != "paused") {
-				t.Fatalf("state %s mismatch %t: unexpected retained loads %d", state, mismatch, loads)
+			if (loads != 0) != (mismatch && seat.moves) {
+				t.Fatalf("seat %+v mismatch %t: unexpected retained loads %d", seat, mismatch, loads)
 			}
 		}
 	}

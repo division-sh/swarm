@@ -41,6 +41,7 @@ func inspectSelectedRecoveryTx(ctx context.Context, tx *sql.Tx, snapshot runlife
 		return inspection, err
 	}
 	inspection.Plan, inspection.ExecutionState = record.SelectedForkRecoveryResult, record.state
+	inspection.SourceRevised = snapshot.RootReference != record.binding.TargetRootReference
 	if !record.hasExecution {
 		if record.Disposition == runfork.SelectedForkRecoveryResume {
 			plan, err := planSelectedRecoveryTx(ctx, tx, snapshot, record, sqlite, false)

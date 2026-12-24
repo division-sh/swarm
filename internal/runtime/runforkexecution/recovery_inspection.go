@@ -52,10 +52,17 @@ func InspectSelectedForkRecoveries(ctx context.Context, reader SelectedForkRecov
 		if err != nil {
 			return nil, err
 		}
-		selected, err := loader.InspectRunForkSelectedContractSourceForRequest(ctx, SelectedContractSourceLoadRequest{
+		request := SelectedContractSourceLoadRequest{
 			Responsibility: RetainedForkSource(entry.Binding.ForkRunID), BundleHash: entry.BundleHash,
 			SourceArtifactFact: fact, Selection: entry.Binding.ContractSelection,
-		})
+		}
+		// Native inspection has already proved that a revised fork cannot resume
+		// its old executor. Inspect the current run's source, not its fork target.
+		if evidence.SourceRevised {
+			request.Responsibility = OriginalRunSource(entry.Binding.ForkRunID)
+			request.Selection = runfork.RunForkContractSelection{Mode: runfork.RunForkContractSelectionModeSelectedContracts}
+		}
+		selected, err := loader.InspectRunForkSelectedContractSourceForRequest(ctx, request)
 		if err != nil {
 			return nil, err
 		}

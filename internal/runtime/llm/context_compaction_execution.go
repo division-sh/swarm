@@ -206,22 +206,12 @@ func executeContextCompaction(ctx context.Context, session *Session, lease *sess
 	if dispatch.invocation == completionProviderInvocationNotStarted {
 		return ContextCompactionResult{}, errors.Join(callErr, dispatch.handle.Settle(ctx, runtimeeffects.StateTerminalFailure, failure, nil))
 	}
+	cost := priceCompletionUsage(ctx, adapter.profile, model.ConcreteModel, &usage)
 	usage, err = bindCompletionUsageEvidence(dispatch.handle.Attempt().Authority.CompletionRequest, usage)
 	if err != nil {
 		return ContextCompactionResult{}, errors.Join(callErr, err)
 	}
 	target := dispatch.handle.Attempt().Authority.Target
-	inputTokens, outputTokens := int64(0), int64(0)
-	if usage.InputTokens != nil {
-		inputTokens = *usage.InputTokens
-	}
-	if usage.OutputTokens != nil {
-		outputTokens = *usage.OutputTokens
-	}
-	cost := estimateCompletionCostUSD(model.ConcreteModel, inputTokens, outputTokens)
-	if usage.ProviderReportedCostUSD != nil {
-		cost = *usage.ProviderReportedCostUSD
-	}
 	settled, settleErr := dispatch.handle.SettleCompletion(ctx, runtimeeffects.CompletionSettlement{
 		MaintenanceSurfaceID: managed.frame.Turn.Capability.SurfaceID,
 		Settlement:           runtimeeffects.Settlement{State: state, Failure: failure, Evidence: map[string]any{"context_compaction": result}}, Usage: usage,

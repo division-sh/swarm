@@ -358,6 +358,11 @@ type ActivityIntent struct {
 	ExecutionMode               executionmode.Mode
 }
 
+// HasNativeChannelEvidence includes partial bindings, not just admissible ones.
+func (i ActivityIntent) HasNativeChannelEvidence() bool {
+	return i.NativeSessionTarget != "" || i.PlanGeneration.Valid() || i.ChannelActivationGeneration.Valid()
+}
+
 func (i ActivityIntent) Normalized() ActivityIntent {
 	i.Context = i.Context.Normalized()
 	i.ActivityID = strings.TrimSpace(i.ActivityID)

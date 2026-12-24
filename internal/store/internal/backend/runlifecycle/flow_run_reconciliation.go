@@ -16,7 +16,6 @@ import (
 
 type flowRunMutation interface {
 	Create(context.Context, runtimerunlifecycle.CreateRequest) (runtimerunlifecycle.MutationDisposition, error)
-	ReviseSource(context.Context, runtimerunlifecycle.SourceRevisionRequest) (runtimerunlifecycle.MutationDisposition, error)
 }
 
 func (s *RunLifecyclePostgresOwner) ReconcileFlowRun(ctx context.Context, scope runtimerunlifecycle.LiveRunScope, source runtimecorrelation.SourceArtifactFact) (runtimerunlifecycle.FlowRunReconciliation, error) {
@@ -32,18 +31,9 @@ func (s *RunLifecycleSQLiteOwner) ReconcileFlowRun(ctx context.Context, scope ru
 }
 
 func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutation, scope runtimerunlifecycle.LiveRunScope, source runtimecorrelation.SourceArtifactFact, postgres bool) (runtimerunlifecycle.FlowRunReconciliation, error) {
-	if err := source.Validate(); err != nil {
-		return runtimerunlifecycle.FlowRunReconciliation{}, err
-	}
-	root, present, err := runtimecorrelation.RootAdmissionFromContext(ctx)
+	root, err := requireFlowReconciliationRoot(ctx, source)
 	if err != nil {
 		return runtimerunlifecycle.FlowRunReconciliation{}, err
-	}
-	if !present {
-		return runtimerunlifecycle.FlowRunReconciliation{}, sourceartifact.ErrRootAdmissionMissing
-	}
-	if root.BundleHash() != source.BundleHash() {
-		return runtimerunlifecycle.FlowRunReconciliation{}, fmt.Errorf("live flow root admission does not match the supplied source")
 	}
 	current, found, err := loadLandingRun(ctx, tx, scope)
 	if err != nil {
@@ -56,21 +46,7 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 	}
 	if found {
 		if !current.Source.Matches(source) && current.State.Active() {
-			prior, err := LoadRunRootedSourceTx(ctx, tx, current.RunID, postgres)
-			if err != nil {
-				return runtimerunlifecycle.FlowRunReconciliation{}, err
-			}
-			if prior.Admission().BundleHash() != current.Source.BundleHash() {
-				return runtimerunlifecycle.FlowRunReconciliation{}, fmt.Errorf("live flow source changed before its rooted revision")
-			}
-			// The mutation admits the retained prior root before installing the
-			// independently admitted incoming root carried by the request.
-			priorContext := runtimecorrelation.WithRootAdmission(runtimecorrelation.WithSourceArtifactFact(ctx, current.Source), prior.Admission())
-			out.CommittedMutation, err = mutation.ReviseSource(priorContext, runtimerunlifecycle.SourceRevisionRequest{RunID: current.RunID, Source: source, RootAdmission: root})
-			if err != nil {
-				return runtimerunlifecycle.FlowRunReconciliation{}, err
-			}
-			out.Source = source
+			return out, fmt.Errorf("landing run %s has not completed its bundle upgrade", current.RunID)
 		}
 		if current.State == runtimerunlifecycle.StateLive {
 			if err := storedata.BindLiveRunHeadsTx(ctx, tx, current.RunID, source.BundleHash(), postgres, time.Now().UTC()); err != nil {
@@ -78,6 +54,9 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 			}
 		}
 		return out, nil
+	}
+	if err := runtimerunlifecycle.SourcePricesFromContext(ctx).Check(root.Reference(), scope.FlowPath); err != nil {
+		return runtimerunlifecycle.FlowRunReconciliation{}, err
 	}
 	request := runtimerunlifecycle.CreateRequest{RunID: uuid.NewString(), Origin: runtimerunlifecycle.DeploymentRunOrigin(), Source: source, RootAdmission: root, StartedAt: time.Now().UTC(), LiveScope: scope}
 	out.CommittedMutation, err = mutation.Create(ctx, request)
@@ -96,6 +75,23 @@ func reconcileFlowRunTx(ctx context.Context, tx *sql.Tx, mutation flowRunMutatio
 	}
 	out.Created = true
 	return out, nil
+}
+
+func requireFlowReconciliationRoot(ctx context.Context, source runtimecorrelation.SourceArtifactFact) (sourceartifact.RootAdmission, error) {
+	if err := source.Validate(); err != nil {
+		return sourceartifact.RootAdmission{}, err
+	}
+	root, present, err := runtimecorrelation.RootAdmissionFromContext(ctx)
+	if err != nil {
+		return sourceartifact.RootAdmission{}, err
+	}
+	if !present {
+		return sourceartifact.RootAdmission{}, sourceartifact.ErrRootAdmissionMissing
+	}
+	if root.BundleHash() != source.BundleHash() {
+		return sourceartifact.RootAdmission{}, fmt.Errorf("live flow root admission does not match the supplied source")
+	}
+	return root, nil
 }
 
 func observeStandingLandingHandoff(ctx context.Context, tx sourceadmission.RowQueryer, landing runtimerunlifecycle.LandingRun, source runtimecorrelation.SourceArtifactFact) (bool, error) {
