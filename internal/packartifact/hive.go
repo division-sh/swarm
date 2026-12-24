@@ -106,7 +106,7 @@ func (c HiveCatalog) BrowseEntries() ([]HiveBrowseEntry, error) {
 			return nil, fmt.Errorf("invalid Hive entry name or type")
 		}
 		if !entry.supported() {
-			continue
+			return nil, fmt.Errorf("unsupported Hive entry type %q for %q", entry.Type, entry.Name)
 		}
 		row := HiveBrowseEntry{HiveEntry: entry}
 		if entry.metadata == nil || entry.metadata.Decode(&row.PackageFacts) != nil {

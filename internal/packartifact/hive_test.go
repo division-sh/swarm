@@ -64,6 +64,7 @@ func TestHiveIndexRequiresUniqueNamesAndCategoryFolders(t *testing.T) {
 }
 
 func TestHiveBrowseRequiresCompleteFactsButImportIgnoresThem(t *testing.T) {
+	index := strings.Replace(testHiveIndex, "- {name: future, type: future-kind, future_entry_key: true}\n", "", 1)
 	const complete = `  platform_versions: ['*']
   events: []
   tools: []
@@ -74,11 +75,12 @@ func TestHiveBrowseRequiresCompleteFactsButImportIgnoresThem(t *testing.T) {
 		name, raw string
 		complete  bool
 	}{
-		{"legacy", testHiveIndex, false},
-		{"complete", testHiveIndex + complete, true},
-		{"malformed", testHiveIndex + strings.Replace(complete, "tools: []", "tools: wrong", 1), false},
-		{"null", testHiveIndex + strings.Replace(complete, "events: []", "events: null", 1), false},
-		{"broken later row", testHiveIndex + complete + "- {name: other}\n", false},
+		{"legacy", index, false},
+		{"complete", index + complete, true},
+		{"malformed", index + strings.Replace(complete, "tools: []", "tools: wrong", 1), false},
+		{"null", index + strings.Replace(complete, "events: []", "events: null", 1), false},
+		{"broken later row", index + complete + "- {name: other}\n", false},
+		{"unknown type after valid row", index + complete + "- {name: other, type: flwo}\n", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			entries, err := readHiveIndex([]byte(test.raw))
