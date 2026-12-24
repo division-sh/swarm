@@ -5,6 +5,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/llm/selection"
 )
 
 func TestProjectConversationTokenCost(t *testing.T) {
@@ -69,7 +70,7 @@ func TestProjectConversationTokenCost(t *testing.T) {
 				if got != nil {
 					t.Fatalf("uncovered evidence priced: %+v", got)
 				}
-			} else if got == nil || got.USD != tc.usd || got.RateVersion != "anthropic-standard-2026-12-24" {
+			} else if got == nil || got.USD != tc.usd || got.RateVersion != selection.PublishedAnthropicTokenRateVersion {
 				t.Fatalf("estimate = %+v, want USD %v at the published version", got, tc.usd)
 			}
 		})

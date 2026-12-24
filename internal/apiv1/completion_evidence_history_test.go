@@ -16,6 +16,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/actors"
 	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
 	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/llm/selection"
 	"github.com/division-sh/swarm/internal/runtime/manager"
 	"github.com/division-sh/swarm/internal/runtime/sessions"
 	"github.com/division-sh/swarm/internal/store/storetest"
@@ -84,7 +85,6 @@ func TestCompletion2270SubNanodollarPublicHistoryBothStores(t *testing.T) {
 }
 
 func TestConversationTurnTokenCostEstimateBothStores(t *testing.T) {
-	const version = "anthropic-standard-2026-11-09"
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			selected, reopen := completion2270HistoryStore(t, backend)
@@ -139,7 +139,7 @@ func TestConversationTurnTokenCostEstimateBothStores(t *testing.T) {
 						t.Fatalf("detail changed the retained facts: %+v", detail.Turn)
 					}
 					estimate, present := asMap(t, asMap(t, response.Result)["turn"])["token_cost_estimate"]
-					if f.want < 0 && present || f.want >= 0 && (!present || !reflect.DeepEqual(estimate, map[string]any{"usd": f.want, "rate_version": version})) {
+					if f.want < 0 && present || f.want >= 0 && (!present || !reflect.DeepEqual(estimate, map[string]any{"usd": f.want, "rate_version": selection.PublishedAnthropicTokenRateVersion})) {
 						t.Fatalf("detail estimate for %s: %v, present=%v, want %v", f.model, estimate, present, f.want)
 					}
 				}

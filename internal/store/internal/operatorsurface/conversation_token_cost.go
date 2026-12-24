@@ -6,10 +6,6 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/llm/selection"
 )
 
-// Standard global rates checked 2026-12-24; no separate cache prices.
-// https://platform.claude.com/docs/en/about-claude/pricing
-const conversationTokenRateVersion = "anthropic-standard-2026-12-24"
-
 func projectConversationTokenCost(turn operatorread.OperatorPublicConversationTurn) *operatorread.OperatorTokenCostEstimate {
 	tokens, evidence := turn.Tokens, turn.CompletionEvidence
 	request := evidence.Request
@@ -35,6 +31,6 @@ func projectConversationTokenCost(turn operatorread.OperatorPublicConversationTu
 	}
 	return &operatorread.OperatorTokenCostEstimate{
 		USD:         price.USD(tokens.Input, tokens.Output),
-		RateVersion: conversationTokenRateVersion,
+		RateVersion: selection.PublishedAnthropicTokenRateVersion,
 	}
 }

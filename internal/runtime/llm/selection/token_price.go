@@ -1,5 +1,8 @@
 package selection
 
+// PublishedAnthropicTokenRateVersion identifies the standard global Anthropic API prices below.
+const PublishedAnthropicTokenRateVersion = "anthropic-standard-2026-12-24"
+
 // TokenPrice is USD per million input and output tokens. Zero is a valid rate.
 type TokenPrice struct {
 	Input  float64
