@@ -8,10 +8,12 @@ import (
 
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
+	"github.com/division-sh/swarm/internal/runtime/llm/selection"
 	"github.com/division-sh/swarm/internal/runtime/manager"
+	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 )
 
-func applyLifecycleCellTx(ctx context.Context, tx *sql.Tx, req manager.AgentLifecycleTransition, previous manager.AgentLifecycleState, exists bool, result manager.AgentLifecycleTransitionResult, sqlite bool) error {
+func applyLifecycleCellTx(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, req manager.AgentLifecycleTransition, previous manager.AgentLifecycleState, exists bool, result manager.AgentLifecycleTransitionResult, sqlite bool) error {
 	fields, err := IdentityFields(req.Identity)
 	if err != nil {
 		return err
@@ -21,7 +23,7 @@ func applyLifecycleCellTx(ctx context.Context, tx *sql.Tx, req manager.AgentLife
 		return err
 	}
 	if !exists {
-		return insertLifecycleCellTx(ctx, tx, req, result, fields, topology, sqlite)
+		return insertLifecycleCellTx(ctx, tx, attempt, req, result, fields, topology, sqlite)
 	}
 	predecessorTopology, err := canonicaljson.Bytes(previous.Topology)
 	if err != nil {
@@ -76,7 +78,7 @@ func applyLifecycleCellTx(ctx context.Context, tx *sql.Tx, req manager.AgentLife
 	return executeLifecycleCAS(ctx, tx, lifecycleCellSQL(query, sqlite), args, req, previous, true)
 }
 
-func insertLifecycleCellTx(ctx context.Context, tx *sql.Tx, req manager.AgentLifecycleTransition, result manager.AgentLifecycleTransitionResult, fields agentidentity.StorageFields, topology []byte, sqlite bool) error {
+func insertLifecycleCellTx(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, req manager.AgentLifecycleTransition, result manager.AgentLifecycleTransitionResult, fields agentidentity.StorageFields, topology []byte, sqlite bool) error {
 	if req.Agent == nil {
 		return lifecycleConflict(req, manager.AgentLifecycleState{}, false)
 	}
@@ -113,7 +115,13 @@ func insertLifecycleCellTx(ctx context.Context, tx *sql.Tx, req manager.AgentLif
 		req.ProcessBinding.ProcessBootID, req.ProcessBinding.GenerationGrantID, req.ProcessBinding.BundleHash,
 		req.ProcessBinding.RuntimeInstanceID, req.ProcessBinding.RuntimeGeneration,
 		string(req.Topology.Authority.Kind), string(topology), string(req.Topology.Lifetime), fields.RunID}
-	return executeLifecycleCAS(ctx, tx, lifecycleCellSQL(query, sqlite), args, req, manager.AgentLifecycleState{}, false)
+	if err := executeLifecycleCAS(ctx, tx, lifecycleCellSQL(query, sqlite), args, req, manager.AgentLifecycleState{}, false); err != nil {
+		return err
+	}
+	if !projection.MemoryEnabled || projection.LLMBackend == selection.BackendClaudeCLI {
+		return nil
+	}
+	return copyForkMemoryTx(ctx, tx, attempt, fields, req.Now, sqlite)
 }
 
 func lifecycleCellSQL(query string, sqlite bool) string {

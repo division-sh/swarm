@@ -116,6 +116,36 @@ func cloneContextCompactionCheckpoints(checkpoints []ContextCompactionCheckpoint
 	return copy
 }
 
+// ForkMemoryState projects only conversation context, not the source's
+// provider session, retry, watchdog, last turn or execution authority.
+func ForkMemoryState(sourceID, targetID string, conversation, state []byte) ([]byte, error) {
+	var messages []Message
+	if err := json.Unmarshal(conversation, &messages); err != nil {
+		return nil, err
+	}
+	var memory struct {
+		Summary     string                        `json:"summary,omitempty"`
+		Checkpoints []ContextCompactionCheckpoint `json:"context_checkpoints,omitempty"`
+	}
+	if err := json.Unmarshal(state, &memory); err != nil {
+		return nil, err
+	}
+	if err := validateContextCompactionCheckpoints(sourceID, messages, memory.Checkpoints); err != nil {
+		return nil, err
+	}
+	parent := ""
+	for i := range memory.Checkpoints {
+		checkpoint := &memory.Checkpoints[i]
+		checkpoint.SessionID, checkpoint.ParentID = targetID, parent
+		id, err := checkpoint.Fingerprint()
+		if err != nil {
+			return nil, err
+		}
+		checkpoint.ID, parent = id, id
+	}
+	return json.Marshal(memory)
+}
+
 func validateContextCompactionCheckpoints(sessionID string, messages []Message, checkpoints []ContextCompactionCheckpoint) error {
 	parent := ""
 	covered, firstKept := 0, 0

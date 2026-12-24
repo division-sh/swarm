@@ -259,7 +259,7 @@ func (s *RunForkSQLiteOwner) ensureSQLiteRunForkSelectedContractExecutionForkSta
 			return fmt.Errorf("check selected deployment feed: %w", err)
 		}
 		if !feed {
-			return ensureRunForkActivationNoForkReplayState(ctx, tx, sqliteDeliveryAdapter, forkRunID)
+			return ensureRunForkActivationNoForkReplayState(ctx, tx, sqliteDeliveryAdapter, forkRunID, true)
 		}
 	}
 	for _, sourceEventID := range allowedEvents {

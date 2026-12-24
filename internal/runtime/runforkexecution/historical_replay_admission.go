@@ -160,7 +160,7 @@ func historicalReplayFactAdmissions(replay runfork.RunForkReplayResumeAdmission)
 			SourceOwner: runfork.RunForkMaterializedEntitySnapshotMetadataOwner,
 			Message:     "instance identity comes from admitted fixed construction and source declarations, never source route membership; selected execution separately requires its exact fork-local binding and recovery",
 		},
-		historicalReplayConversationFactAdmission(replay, runfork.RunForkHistoricalReplayFactSessions, runfork.RunForkReplayResumeFactSessionHistory, "source session rows admitted by the selected-contract lineage policy are lineage/no-action evidence only; fresh fork-local sessions must be created by normal runtime execution"),
+		historicalReplayConversationFactAdmission(replay, runfork.RunForkHistoricalReplayFactSessions, runfork.RunForkReplayResumeFactSessionHistory, "source session rows admitted by the selected-contract lineage policy are lineage/no-action evidence only; a latest fork may separately seed fresh agent memory"),
 		historicalReplayConversationFactAdmission(replay, runfork.RunForkHistoricalReplayFactTurns, runfork.RunForkReplayResumeFactActiveTurnHistory, "source turn rows admitted by the selected-contract lineage policy are lineage/no-action evidence only; fresh fork-local turns must be created by normal runtime execution"),
 		historicalReplayConversationFactAdmission(replay, runfork.RunForkHistoricalReplayFactAudits, runfork.RunForkReplayResumeFactConversationAuditHistory, "source task conversation audit rows admitted by the selected-contract lineage policy are lineage/no-action evidence only; fresh fork-local audits must be created by normal runtime execution"),
 		historicalReplayNonAgentAdmission(replay),

@@ -229,6 +229,7 @@ const (
 type RunForkPinInspection struct {
 	TargetBundleHash string
 	Overrides        []durabledata.ExplicitPin
+	LiveAgentPreview bool // Only the pre-drain inspection; never a materialization permission.
 }
 
 type RunForkMaterializeRequest struct {
