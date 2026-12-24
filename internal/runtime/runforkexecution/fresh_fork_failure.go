@@ -28,7 +28,7 @@ func finishPreparedSelectedFork(req SelectedContractExecutionRequest, p *Prepare
 // Keep the admitted preparation until the child has joined and its outcome
 // has been read. The caller's cancellation is not a disposition.
 func (p *PreparedSelectedFork) settleFreshFailure(pending *freshForkFailure) error {
-	if p.operation.stopOwnsDisposition() {
+	if p.operation.stopOwnsDisposition() || p.originalForkOwnerRetired() {
 		return nil
 	}
 	ctx, err := p.cleanupContext()
@@ -64,4 +64,15 @@ func (p *PreparedSelectedFork) settleFreshFailure(pending *freshForkFailure) err
 		pending.container = nil
 	}
 	return p.settleConstructionFailure(ctx, store, pending.runID, runfork.NewPreactivationFailure(pending.cause), false)
+}
+
+func (p *PreparedSelectedFork) originalForkOwnerRetired() bool {
+	if p.operation.process.Retired() {
+		return true
+	}
+	// Serve retires the process's selected owner before joining the process.
+	contexts := p.owner.ports.contexts
+	contexts.mu.Lock()
+	defer contexts.mu.Unlock()
+	return contexts.retired
 }
