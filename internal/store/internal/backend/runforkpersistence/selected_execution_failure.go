@@ -45,7 +45,7 @@ func settleActivatedSelectedExecutionFailure(ctx context.Context, attempt *mutat
 		if !snapshot.State.Terminal() {
 			// Retirement can cancel the wake from the last failed delivery.
 			// Record its outcome before the run loses the right to scan.
-			if err := pipelinepersistence.CloseFailedTransferredBarriersTx(ctx, tx, attempt, postgres, snapshot.RunID); err != nil {
+			if err := pipelinepersistence.CloseFailedTransferredBarriersTx(ctx, attempt, postgres, snapshot.RunID); err != nil {
 				return err
 			}
 			if _, _, err := owner.MarkTerminalTx(ctx, attempt, runlifecycle.TerminalRequest{
