@@ -311,7 +311,9 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 		if knownChild {
 			return nil, unconfirmedMaterializedFork(params, lookupErr)
 		}
-		if clean && errors.Is(lookupErr, runtimerunforkexecution.ErrHeldForkRecovery) {
+		if clean && runtimefailures.OnlyBranches(lookupErr, func(branch error) bool {
+			return branch == runtimerunforkexecution.ErrHeldForkRecovery
+		}) {
 			clean = false
 			return nil, &runForkReportedRefusal{error: lookupErr, remediation: "This server can't make the fork: Swarm was started while it was paused and has to be restarted first (if it is still paused, after swarm control continue --all). `swarm run list` shows the state of your runs."}
 		}
