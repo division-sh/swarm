@@ -160,17 +160,20 @@ func assertForkPinRefusesBeforePause(t *testing.T, ctx context.Context, process 
 	} else {
 		unknownVersion := "resource-version-v1:sha256:" + strings.Repeat("1", 64)
 		for _, tc := range []struct {
-			ref  map[string]any
-			code string
+			ref     map[string]any
+			code    string
+			rpcCode float64
 		}{
-			{map[string]any{"flow_path": ".", "event": "probe.unbound"}, "DATA_PIN_CONFLICT"},
-			{declaration, "DATA_VERSION_NOT_FOUND"},
+			{map[string]any{"flow_path": ".", "event": "probe.unbound"}, "DATA_PIN_CONFLICT", -32028},
+			{declaration, "DATA_VERSION_NOT_FOUND", -32030},
 		} {
 			var result map[string]any
 			err := process.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": runID,
 				"data_pin_overrides": []any{map[string]any{"declaration": tc.ref, "version_id": unknownVersion}}}, &result)
 			var refusal *releaseRPCRejection
-			if !errors.As(err, &refusal) || refusal.appCode != tc.code || refusal.remediation != wantStatus {
+			wantRemediation := "Application error: " + tc.code + "\n" + wantStatus
+			if !errors.As(err, &refusal) || refusal.code != tc.rpcCode || refusal.appCode != tc.code ||
+				refusal.retryable || refusal.remediation != wantRemediation {
 				t.Fatalf("expected %s: %v", tc.code, err)
 			}
 		}
