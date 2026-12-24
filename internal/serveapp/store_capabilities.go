@@ -119,6 +119,7 @@ func constructSelectedAPICapabilities(owner *storeselected.Owner, req selectedAP
 				NoticePresentation: req.NoticePresentation,
 				Credentials:        req.Credentials, ManagedCredentials: req.ManagedCredentials,
 				ProviderCredentials: req.ProviderCredentials, ProcessCapability: req.ProcessCapability,
+				RegisteredAccounts: owner.DeploymentChannels(),
 			},
 		}
 		caps.SelectedForkRecovery = runtimerunforkexecution.SelectedForkRecoveryEnvironment{

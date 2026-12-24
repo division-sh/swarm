@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/config"
 	swaruntime "github.com/division-sh/swarm/internal/runtime"
 	runtimeagents "github.com/division-sh/swarm/internal/runtime/agents"
@@ -60,6 +61,7 @@ type SelectedContractAgentRuntimeOptions struct {
 	Credentials         runtimecredentials.Store
 	ManagedCredentials  runtimemanagedcredentials.Store
 	ProviderCredentials runtimecredentials.Store
+	RegisteredAccounts  channelonboarding.OperationStore
 	LLMRuntime          runtimellm.Runtime
 	MCPClient           *runtimemcp.Client
 	AgentFactory        runtimemanager.AgentFactory
