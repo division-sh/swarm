@@ -7,7 +7,30 @@ import (
 	"testing"
 
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/workflowexpr"
+	celtypes "github.com/google/cel-go/common/types"
 )
+
+func TestNodeLocalFailureRequiresOneProvedOrigin(t *testing.T) {
+	for _, expr := range []string{"1 / 0", "1 % 0", "1.0 / 0.0", "0.0 / 0.0"} {
+		_, err := workflowexpr.EvalValueResultWithOptions(expr, workflowexpr.ValueContext{}, workflowexpr.ValueExpressionOptions{})
+		if !NodeLocalFailure(fmt.Errorf("emit field: %w", err)) {
+			t.Fatalf("%s: not a local arithmetic failure: %v", expr, err)
+		}
+		if NodeLocalFailure(fmt.Errorf("handler: %w", errors.Join(err, errors.New("store failure")))) {
+			t.Fatalf("%s: a second cause was hidden", expr)
+		}
+	}
+	for _, err := range []error{
+		celtypes.NewErr("division by zero").(*celtypes.Err),
+		&EmitPayloadContractError{Kind: EmitPayloadSchemaUnresolved},
+		&EmitPayloadContractError{Kind: EmitPayloadSchemaMismatch, Cause: errors.Join(errors.New("value"), errors.New("write"))},
+	} {
+		if NodeLocalFailure(err) {
+			t.Fatalf("unproved failure accepted: %v", err)
+		}
+	}
+}
 
 func TestNormalizeFailureAndDisposition(t *testing.T) {
 	if got := NormalizeFailure(nil, "test", "nil"); got != nil {

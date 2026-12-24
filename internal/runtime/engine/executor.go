@@ -2209,11 +2209,11 @@ func (e *Executor) collectionItems(frame *executionFrame, source runtimecontract
 func collectionFieldValue(item any, field runtimecontracts.WorkflowCollectionFieldResolution) (any, error) {
 	object, ok := asObject(item)
 	if !ok {
-		return nil, fmt.Errorf("collection item for field %s must be an object", field.Name)
+		return nil, &collectionItemFailure{fmt.Errorf("collection item for field %s must be an object", field.Name)}
 	}
 	value, present := object[field.Name]
 	if !present || value == nil {
-		return nil, fmt.Errorf("collection item missing required field %s", field.Name)
+		return nil, &collectionItemFailure{fmt.Errorf("collection item missing required field %s", field.Name)}
 	}
 	return value, nil
 }
@@ -2221,7 +2221,7 @@ func collectionFieldValue(item any, field runtimecontracts.WorkflowCollectionFie
 func projectCollectionItem(item any, fields []runtimecontracts.WorkflowCollectionFieldResolution) (map[string]any, error) {
 	object, ok := asObject(item)
 	if !ok {
-		return nil, fmt.Errorf("query select requires object collection items")
+		return nil, &collectionItemFailure{fmt.Errorf("query select requires object collection items")}
 	}
 	projected := make(map[string]any, len(fields))
 	for _, field := range fields {
@@ -2230,7 +2230,7 @@ func projectCollectionItem(item any, fields []runtimecontracts.WorkflowCollectio
 			if field.IsOptional {
 				continue
 			}
-			return nil, fmt.Errorf("query select item missing required field %s", field.Name)
+			return nil, &collectionItemFailure{fmt.Errorf("query select item missing required field %s", field.Name)}
 		}
 		projected[field.Name] = value
 	}
