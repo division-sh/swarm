@@ -10,7 +10,83 @@ import (
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/servedparity"
+	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 )
+
+func TestSelectedForkTelegramInputBothStores(t *testing.T) {
+	for _, backend := range servedparity.RequiredBackends {
+		t.Run(string(backend), func(t *testing.T) {
+			h := newChannelOnboardingE2EHarness(t, backend, true)
+			h.opts.SourceRoot = canonicalrouting.CopyExample(t, canonicalrouting.TelegramAgent)
+			writeChannelOnboardingLiveToolCredentials(t, h.credentialPath)
+			registerChannelFixtureAccount(t, h.opts.ConfigPath, "bot-token", "420079", h.provider)
+			h.start(t)
+			defer h.stop(t)
+			callback, signing, _ := h.provider.Registration()
+			const text = "finished customer input"
+			receipt := postResponsesChannelUpdate(t, callback, signing, map[string]any{
+				"update_id": 835101, "message": map[string]any{
+					"message_id": 835101, "from": map[string]any{"id": 2001},
+					"chat": map[string]any{"id": 2001, "type": "private"}, "text": text,
+				},
+			}, http.StatusAccepted)
+			const reply = "Swarm heard: " + text
+			waitUncertainCopyDelivery(t, h, 0, reply)
+			for deadline := time.Now().Add(servedProofPollDeadline); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				events := servedClockEvents(t, h.rpcEndpoint(), receipt.RunID, "inbound.telegram.text_message")
+				if len(events) == 1 && len(events[0].Deliveries) == 1 && events[0].Deliveries[0].Terminal {
+					break
+				}
+			}
+			events := servedClockEvents(t, h.rpcEndpoint(), receipt.RunID, "inbound.telegram.text_message")
+			if len(events) != 1 || len(events[0].Deliveries) != 1 || events[0].Deliveries[0].Status != "delivered" {
+				t.Fatalf("original Telegram input did not finish: %+v", events)
+			}
+			child := forkFinishedProviderEvent(t, h.rpcEndpoint(), receipt.RunID, events[0].EventID, "--at-event")
+			check := func() {
+				t.Helper()
+				requireServedRunStatus(t, h.rpcEndpoint(), child, "live")
+				requireServedRunStatus(t, h.rpcEndpoint(), receipt.RunID, "paused")
+				events := servedClockEvents(t, h.rpcEndpoint(), child, "inbound.telegram.text_message")
+				if len(events) != 1 || len(events[0].Deliveries) != 1 || events[0].Deliveries[0].Status != "delivered" {
+					t.Fatalf("child did not handle the chat once: %+v", events)
+				}
+				count := 0
+				for i := 0; h.provider.Delivery(i) != nil; i++ {
+					if h.provider.Delivery(i)["text"] == reply {
+						count++
+					}
+				}
+				if count != 2 {
+					t.Fatalf("want one reply per run, got %d", count)
+				}
+			}
+			check()
+			for range 2 {
+				h.stop(t)
+				listener := reserveChannelOnboardingListener(t)
+				h.opts.PublicWebhookListen, h.opts.PublicWebhookListener = listener.Addr().String(), listener
+				redirectExternalHosts(t, map[string]string{
+					"hooks.channel-onboarding.test": "http://" + h.opts.PublicWebhookListen, "api.telegram.org": h.telegram.URL,
+				})
+				h.start(t)
+				check()
+			}
+		})
+	}
+}
+
+func forkFinishedProviderEvent(t *testing.T, endpoint, original, event, selector string) string {
+	t.Helper()
+	out, stderr, code := runServedCLICommand(t, endpoint, []string{"run", "fork", original, selector, event, "--json"})
+	var child apiv1.RunForkExecutionResult
+	if code != 0 || json.Unmarshal([]byte(out), &child) != nil || child.SourceRunID != original ||
+		child.ForkRunID == original || child.ForkRunStatus != "live" || child.SourceRunStatus != "paused" || child.ForkEventID != event {
+		t.Fatalf("fork exit=%d stdout=%s stderr=%s", code, out, stderr)
+	}
+	return child.ForkRunID
+}
 
 func TestSelectedForkProviderInputBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
