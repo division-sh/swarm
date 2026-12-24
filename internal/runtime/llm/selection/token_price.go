@@ -10,8 +10,8 @@ func (p TokenPrice) USD(input, output int64) float64 {
 	return (float64(input)*p.Input + float64(output)*p.Output) / 1_000_000
 }
 
-// PublishedTokenPrice contains the two admitted ordinary Anthropic API prices.
-// The November 9, 2026 standard global rate card does not price cache terms here.
+// PublishedTokenPrice contains admitted standard global Anthropic API prices,
+// checked 2026-12-24: https://platform.claude.com/docs/en/about-claude/pricing
 func PublishedTokenPrice(profile Profile, requestedModel string) (TokenPrice, bool) {
 	if profile.ID != BackendAnthropic || profile.Provider != ProviderAnthropic || profile.Transport != TransportAPI {
 		return TokenPrice{}, false
@@ -21,6 +21,10 @@ func PublishedTokenPrice(profile Profile, requestedModel string) (TokenPrice, bo
 		return TokenPrice{Input: 1, Output: 5}, true
 	case "claude-sonnet-4-6":
 		return TokenPrice{Input: 3, Output: 15}, true
+	case "claude-sonnet-5-6":
+		return TokenPrice{Input: 2, Output: 10}, true
+	case "claude-opus-5-6":
+		return TokenPrice{Input: 4, Output: 20}, true
 	default:
 		return TokenPrice{}, false
 	}
