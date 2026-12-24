@@ -184,7 +184,7 @@ func TestChannelCLIProgressFixturesRetainExactDeclarations(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out, errOut bytes.Buffer
-			if err := renderChannelOnboardingResult(&out, &errOut, cliOutputOptions{}, result); err != nil || out.String() != "Registered "+provider+" account "+account+".\nTo use it, set operator_account in a flow's policy.yaml. Telegram and WhatsApp receive live when a flow holds the account.\nNext: swarm channel list\n" {
+			if err := renderChannelOnboardingResult(&out, &errOut, cliOutputOptions{}, result); err != nil || out.String() != "Registered "+provider+" account "+account+".\nTo use it, set operator_account in a flow's policy.yaml. A flow that only sends may use another name: see its README. Telegram and WhatsApp receive live when a flow holds the account.\nNext: swarm channel list\n" {
 				t.Fatal("registration invented runtime readiness", out.String(), errOut.String(), err)
 			}
 			result.Operation.AccountConfirmed = false

@@ -14,7 +14,7 @@ func TestChannelCLIExplicitDeploymentAccountApprovalOutputModes(t *testing.T) {
 	for _, reason := range []string{"network unreachable", "competing_holders"} {
 		status := channelonboarding.AccountStatus{Provider: "whatsapp", Account: "+15551234567", State: "refused", Linked: true, Health: "error", Cause: "connection reset", Reason: reason}
 		var output bytes.Buffer
-		writeDeploymentAccountStatus(&output, status)
+		writeDeploymentAccountStatus(&output, status, deploymentAccountStatusHint)
 		if !strings.Contains(output.String(), "error: connection reset") || strings.Contains(output.String(), "network unreachable") ||
 			(reason == "competing_holders") != strings.Contains(output.String(), " · competing_holders") {
 			t.Fatal("account line merged link failure and holder refusal", output.String())
