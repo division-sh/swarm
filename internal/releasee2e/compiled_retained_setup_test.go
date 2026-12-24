@@ -145,7 +145,7 @@ func writeJoinedStandingFork(t *testing.T, source string) {
 	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [inbound.simple.raw]\n")
 	writeReleaseFile(t, filepath.Join(root, "events.yaml"), "fork.answered:\n  key: text\n")
 	writeReleaseFile(t, filepath.Join(root, "nodes.yaml"), "answer-reader:\n  fork.answered: {}\n")
-	writeReleaseFile(t, filepath.Join(root, "simple/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [execute code]}\n")
+	writeReleaseFile(t, filepath.Join(root, "simple/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
 	writeReleaseFile(t, filepath.Join(root, "simple/trigger.yaml"), `transport: webhook
 payload_object_required: true
 secret: {required: true}
