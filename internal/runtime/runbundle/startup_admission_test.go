@@ -332,8 +332,8 @@ func testUpgradeRetainedInstances(t *testing.T) {
 			EntityID: child.EntityID, FlowID: "child", Status: "active", Stage: "ready",
 		}}}
 		blockers, err := CheckUpgrade(context.Background(), withChild, source("ready", "integer"), retained)
-		if err != nil || len(blockers) != 1 || blockers[0].Kind != "stage_removed" || blockers[0].Location != "schema.yaml" || blockers[0].FlowInstance != child.InstancePath {
-			t.Fatalf("removed flow lost its candidate location or exact instance: %+v, %v", blockers, err)
+		if err != nil || len(blockers) != 1 || blockers[0].Kind != "flow_removed" || blockers[0].Location != "child/schema.yaml" || blockers[0].FlowInstance != child.InstancePath {
+			t.Fatalf("removed flow lost its retained location or exact instance: %+v, %v", blockers, err)
 		}
 	})
 	ctx, cancel := context.WithCancel(context.Background())
