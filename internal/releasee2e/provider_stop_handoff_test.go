@@ -740,6 +740,18 @@ func providerCrashStatusCounts(output string) ([3]int, error) {
 	return counts, err
 }
 
+// Inject a transient blocked revision only while the real server is down.
+func blockStoppedNumericFeed(t *testing.T, store goldenStoreSelection, checkpoint numericFeedReadback) {
+	t.Helper()
+	location := store.inspectionSQLitePath
+	if store.name == "postgres" {
+		location = store.inspectionPostgresDSN
+	}
+	if err := storetest.BlockStoppedNumericFeed(t.Context(), store.name, location, checkpoint.Key.RunID, checkpoint.Key.FeedID, checkpoint.Cursor); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func openProviderCrashInspection(t *testing.T, backend, base string, document map[string]any, env []string) (storetest.ReleaseProcessReadOnlyInspection, error) {
 	t.Helper()
 	location := filepath.Join(base, "runtime.db")
