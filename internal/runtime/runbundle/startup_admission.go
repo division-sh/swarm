@@ -99,28 +99,14 @@ func admitPinnedSources(ctx context.Context, reader UpgradeReader, candidate sem
 		}
 		plan.Sources[available.BundleHash] = current
 		moved := available.BundleHash != hash
-		activities, err := reader.ReadBundleUpgradeActivities(ctx, available.RunID, current, moved)
-		if err != nil {
-			return nil, err
-		}
-		strandedActivities, err := checkUpgradeActivities(current, candidate, available.RunID, hash, activities, moved, observeOpen)
-		if err != nil {
-			return nil, err
-		}
-		blockers = append(blockers, strandedActivities...)
-		if !moved {
-			continue
-		}
-		state, err := reader.ReadBundleUpgradeState(ctx, available.RunID, current)
-		if err != nil {
-			return nil, runtimefailures.Wrap(runtimefailures.ClassDependencyUnavailable, "pinned_source_reader_unavailable", "run-bundle", "admit_sources", nil, err)
-		}
-		stranded, err := CheckUpgrade(ctx, current, candidate, state)
+		stranded, err := checkRunUpgrade(ctx, reader, current, candidate, available.RunID, hash, moved, observeOpen)
 		if err != nil {
 			return nil, err
 		}
 		blockers = append(blockers, stranded...)
-		plan.Runs[available.RunID] = available.BundleHash
+		if moved {
+			plan.Runs[available.RunID] = available.BundleHash
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -129,6 +115,26 @@ func admitPinnedSources(ctx context.Context, reader UpgradeReader, candidate sem
 		return nil, &UpgradeConflictError{Blockers: blockers}
 	}
 	return plan, nil
+}
+
+func checkRunUpgrade(ctx context.Context, reader UpgradeReader, current, candidate semanticview.Source, runID, hash string, moved, observeOpen bool) ([]UpgradeBlocker, error) {
+	activities, err := reader.ReadBundleUpgradeActivities(ctx, runID, current, moved)
+	if err != nil {
+		return nil, err
+	}
+	blockers, err := checkUpgradeActivities(current, candidate, runID, hash, activities, moved, observeOpen)
+	if err != nil || !moved {
+		return blockers, err
+	}
+	state, err := reader.ReadBundleUpgradeState(ctx, runID, current)
+	if err != nil {
+		return nil, runtimefailures.Wrap(runtimefailures.ClassDependencyUnavailable, "pinned_source_reader_unavailable", "run-bundle", "admit_sources", nil, err)
+	}
+	stranded, err := CheckUpgrade(ctx, current, candidate, state)
+	if err != nil {
+		return nil, err
+	}
+	return append(blockers, stranded...), nil
 }
 
 func upgradeSourceReference(source semanticview.Source) (sourceartifact.RootAdmissionReference, error) {
