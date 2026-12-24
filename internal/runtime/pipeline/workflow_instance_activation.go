@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -535,8 +536,8 @@ type FlowInstanceActivationPlanner interface {
 }
 
 // FlowInstanceActivationConflict preserves an occupied immutable constructor
-// as a hard error. Only a rolled-back inbound select-or-create plan may
-// reconcile this coordinate through the durable receipt owner.
+// as a hard error. Only a rolled-back select-or-create plan may reconcile this
+// coordinate through the durable receipt owner.
 type FlowInstanceActivationConflict struct {
 	Owner runtimeflowidentity.RunScopedFlowInstance
 	Cause error
@@ -566,6 +567,59 @@ func IsolatedFlowInstanceActivationConflict(err error) (runtimeflowidentity.RunS
 		}
 	}
 	return runtimeflowidentity.RunScopedFlowInstance{}, false
+}
+
+// RolledBackFlowConstruction is the selected store's evidence that a mutation
+// ended in a constructor conflict before COMMIT admission, with no independent
+// transaction or cleanup failure. A missing acknowledgment alone never yields it.
+func RolledBackFlowConstruction(beforeCommitAdmission bool, err error) *runtimeflowidentity.RunScopedFlowInstance {
+	if !beforeCommitAdmission {
+		return nil
+	}
+	if owner, isolated := IsolatedFlowInstanceActivationConflict(err); isolated {
+		return &owner
+	}
+	return nil
+}
+
+// ErrConstructionNotReusable reports a receiver whose declared resolution
+// refuses an existing instance; the original constructor conflict stands.
+var ErrConstructionNotReusable = errors.New("rolled-back construction is not select-or-create")
+
+// ConstructionElections bounds one publication to a single fresh plan for each
+// receiver that another publication constructed first. The caller has released
+// the failed plan and joined that cleanup into err, so a cleanup failure, an
+// uncertain COMMIT or a second loss of the same receiver ends in the error.
+type ConstructionElections struct{ elected map[string]struct{} }
+
+func (e *ConstructionElections) Next(rolledBack *runtimeflowidentity.RunScopedFlowInstance, err error, reconcile func(runtimeflowidentity.RunScopedFlowInstance) error) (bool, error) {
+	if !ConfirmsRolledBackFlowConstruction(rolledBack, err) {
+		return false, err
+	}
+	key := rolledBack.Key()
+	if _, repeated := e.elected[key]; repeated {
+		return false, errors.Join(err, errors.New("constructor reconciliation made no durable progress"))
+	}
+	if reconcileErr := reconcile(*rolledBack); reconcileErr == ErrConstructionNotReusable {
+		return false, err
+	} else if reconcileErr != nil {
+		return false, errors.Join(err, reconcileErr)
+	}
+	if e.elected == nil {
+		e.elected = make(map[string]struct{})
+	}
+	e.elected[key] = struct{}{}
+	return true, nil
+}
+
+// ConfirmsRolledBackFlowConstruction rechecks that evidence against the error
+// which reached the operation boundary, after its own cleanup joined.
+func ConfirmsRolledBackFlowConstruction(rolledBack *runtimeflowidentity.RunScopedFlowInstance, err error) bool {
+	if rolledBack == nil {
+		return false
+	}
+	owner, isolated := IsolatedFlowInstanceActivationConflict(err)
+	return isolated && owner == *rolledBack
 }
 
 // CommittedFlowInstanceActivationFinalizer consumes only durable activation

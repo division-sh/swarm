@@ -401,25 +401,37 @@ func (eb *EventBus) PublishAPIEventWithRunCreationAcknowledged(
 	if !ok || owner == nil {
 		return apiidempotency.Completion{}, false, errors.New("selected store does not support atomic API event publication")
 	}
-	preparedCtx, prepared, command, err := eb.preparePublishCommand(ctx, eventBusCommitPublishPlan{bus: eb, event: evt})
-	if err != nil {
-		return apiidempotency.Completion{}, false, err
-	}
-	if idempotency.Method == "event.publish" {
-		completion, err = withAPIEventPublicationDeliveryCompletion(completion, command)
-	}
-	if err != nil {
-		return apiidempotency.Completion{}, false, errors.Join(err, prepared.publicationClaim.Release(preparedCtx))
-	}
-	committed, commitErr := owner.CommitAPIEventPublication(preparedCtx, APIEventPublicationCommand{
-		Publication: command,
-		Idempotency: idempotency,
-		Completion:  completion,
-		RunCreation: runCreation,
-		LiveRun:     endpoint.liveRun,
-	})
-	if commitErr != nil && !committed.Acknowledged && !committed.Replay {
-		return apiidempotency.Completion{}, false, errors.Join(commitErr, prepared.publicationClaim.Release(preparedCtx))
+	var preparedCtx context.Context
+	var prepared PreparedPublish
+	var committed CommittedAPIEventPublication
+	var commitErr error
+	var elections runtimepipeline.ConstructionElections
+	for again := true; again; {
+		var command PublicationCommand
+		preparedCtx, prepared, command, err = eb.preparePublishCommand(ctx, eventBusCommitPublishPlan{bus: eb, event: evt})
+		if err != nil {
+			return apiidempotency.Completion{}, false, err
+		}
+		planned := completion
+		if idempotency.Method == "event.publish" {
+			planned, err = withAPIEventPublicationDeliveryCompletion(completion, command)
+		}
+		if err != nil {
+			return apiidempotency.Completion{}, false, errors.Join(err, prepared.publicationClaim.Release(preparedCtx))
+		}
+		committed, commitErr = owner.CommitAPIEventPublication(preparedCtx, APIEventPublicationCommand{
+			Publication: command,
+			Idempotency: idempotency,
+			Completion:  planned,
+			RunCreation: runCreation,
+			LiveRun:     endpoint.liveRun,
+		})
+		again = false
+		if commitErr != nil && !committed.Acknowledged && !committed.Replay {
+			if again, err = eb.nextConstructionPlan(preparedCtx, &elections, prepared, command, committed.Publication.RolledBackConstruction, commitErr); !again {
+				return apiidempotency.Completion{}, false, err
+			}
+		}
 	}
 	validationErr := committed.Validate()
 	if validationErr != nil && (!committed.Acknowledged || committed.Replay) {
@@ -494,22 +506,29 @@ func (eb *EventBus) commitPublish(ctx context.Context, plan eventBusCommitPublis
 	if !ok || owner == nil {
 		return PreparedPublish{}, false, errors.New("selected store does not support the closed CommitPublish operation")
 	}
-	preparedCtx, prepared, command, err := eb.preparePublishCommand(ctx, plan)
-	if err != nil {
-		return PreparedPublish{}, false, err
-	}
-	committed, commitErr := owner.CommitPublication(preparedCtx, command)
-	if !committed.Acknowledged {
-		if commitErr == nil {
-			commitErr = errors.New("publication commit was not acknowledged")
+	var elections runtimepipeline.ConstructionElections
+	for {
+		preparedCtx, prepared, command, err := eb.preparePublishCommand(ctx, plan)
+		if err != nil {
+			return PreparedPublish{}, false, err
 		}
-		return PreparedPublish{}, false, errors.Join(commitErr, prepared.publicationClaim.Release(preparedCtx))
+		committed, commitErr := owner.CommitPublication(preparedCtx, command)
+		if !committed.Acknowledged {
+			if commitErr == nil {
+				commitErr = errors.New("publication commit was not acknowledged")
+			}
+			again, err := eb.nextConstructionPlan(preparedCtx, &elections, prepared, command, committed.RolledBackConstruction, commitErr)
+			if again {
+				continue
+			}
+			return PreparedPublish{}, false, err
+		}
+		if err := committed.Validate(); err != nil {
+			return PreparedPublish{}, false, errors.Join(commitErr, err, prepared.publicationClaim.Release(publicationHandoffContext(preparedCtx, commitErr)))
+		}
+		prepared, ready, err := eb.applyCommittedPublication(publicationHandoffContext(preparedCtx, commitErr), prepared, committed)
+		return prepared, ready, errors.Join(commitErr, err)
 	}
-	if err := committed.Validate(); err != nil {
-		return PreparedPublish{}, false, errors.Join(commitErr, err, prepared.publicationClaim.Release(publicationHandoffContext(preparedCtx, commitErr)))
-	}
-	prepared, ready, err := eb.applyCommittedPublication(publicationHandoffContext(preparedCtx, commitErr), prepared, committed)
-	return prepared, ready, errors.Join(commitErr, err)
 }
 
 func publicationHandoffContext(ctx context.Context, commitErr error) context.Context {

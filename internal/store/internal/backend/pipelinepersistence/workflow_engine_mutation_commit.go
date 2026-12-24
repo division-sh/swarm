@@ -627,7 +627,9 @@ func commitWorkflowEngineMutation(
 	})
 	result, committed := outcome.Value()
 	if !committed {
-		return runtimepipeline.CommittedWorkflowEngineMutation{}, outcome.Err()
+		return runtimepipeline.CommittedWorkflowEngineMutation{
+			RolledBackConstruction: runtimepipeline.RolledBackFlowConstruction(outcome.Phase() == mutationprotocol.DomainWrite, outcome.Err()),
+		}, outcome.Err()
 	}
 	result.Committed = true
 	result.Lifecycle = result.Lifecycle.WithCommitAcknowledgment()
