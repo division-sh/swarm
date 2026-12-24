@@ -34,6 +34,16 @@ func (e *HiveFetchError) Error() string {
 	return fmt.Sprintf("Could not reach the Hive: %s. Nothing was changed. Try again, or copy the folder from %s.", e.cause, e.page)
 }
 
+// HiveIndexRefusal reports every incompatible manifest from the one package capture.
+func (e *PackageCompatibilityError) HiveIndexRefusal(entry string) error {
+	var refusals []error
+	for _, failure := range append([]PackageCompatibilityError{*e}, e.later...) {
+		refusals = append(refusals, fmt.Errorf("%s can't be listed: %s needs Swarm platform %s, and this is %s. Check the entry with this Swarm and change the range, or leave the entry out.",
+			entry, failure.member, failure.Range, failure.Platform))
+	}
+	return errors.Join(refusals...)
+}
+
 type HiveNameError struct {
 	Name  string
 	Names []string

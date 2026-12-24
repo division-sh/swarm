@@ -76,14 +76,23 @@ func packageFromArtifact(name string, source *sourceartifact.AdmittedSourceArtif
 	if !ok {
 		return Package{}, fmt.Errorf("package %q requires a manifest", name)
 	}
+	var incompatible *PackageCompatibilityError
 	for _, entry := range source.Entries() {
 		if manifest, ok := source.Manifest(entry.Label()); ok {
 			if err := manifest.ValidatePlatformVersion(version); err != nil {
-				return Package{}, &PackageCompatibilityError{
+				failure := PackageCompatibilityError{
 					Name: name, Version: root.Version, Range: manifest.PlatformVersion, Platform: version, member: entry.Label(), cause: err,
+				}
+				if incompatible == nil {
+					incompatible = &failure
+				} else {
+					incompatible.later = append(incompatible.later, failure)
 				}
 			}
 		}
+	}
+	if incompatible != nil {
+		return Package{}, incompatible
 	}
 	return Package{name: name, source: source}, nil
 }
@@ -92,6 +101,7 @@ type PackageCompatibilityError struct {
 	Name, Version, Range, Platform string
 	member                         string
 	cause                          error
+	later                          []PackageCompatibilityError
 }
 
 func (e *PackageCompatibilityError) Error() string {
