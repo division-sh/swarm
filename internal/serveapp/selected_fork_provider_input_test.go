@@ -2,6 +2,7 @@ package serveapp
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,22 +20,7 @@ import (
 func TestSelectedForkTelegramInputBothStores(t *testing.T) {
 	for _, backend := range servedparity.RequiredBackends {
 		t.Run(string(backend), func(t *testing.T) {
-			denyProviderJourneyExternalNetwork(t)
-			h := newChannelOnboardingE2EHarness(t, backend, true)
-			h.opts.SourceRoot = canonicalrouting.CopyExample(t, canonicalrouting.TelegramAgent)
-			h.opts.TestLLMRuntime = nil
-			model := httptest.NewServer(&receptionistAnthropicDouble{t: t, history: map[string][]string{}})
-			t.Cleanup(model.Close)
-			redirectExternalHosts(t, map[string]string{"api.anthropic.com": model.URL})
-			writeChannelOnboardingLiveToolCredentials(t, h.credentialPath)
-			store, err := credentials.NewFileStore(h.credentialPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := store.Set(t.Context(), "ANTHROPIC_API_KEY", "anthropic-key"); err != nil {
-				t.Fatal(err)
-			}
-			registerChannelFixtureAccount(t, h.opts.ConfigPath, "bot-token", "420079", h.provider)
+			h := prepareForkTelegram(t, backend, canonicalrouting.CopyExample(t, canonicalrouting.TelegramAgent))
 			h.start(t)
 			defer h.stop(t)
 			callback, signing, _ := h.provider.Registration()
@@ -66,15 +52,8 @@ func TestSelectedForkTelegramInputBothStores(t *testing.T) {
 				if len(events) != 1 || len(events[0].Deliveries) != 1 || events[0].Deliveries[0].Status != "delivered" {
 					t.Fatalf("child did not handle the chat once: %+v", events)
 				}
-				count := 0
-				for i := 0; h.provider.Delivery(i) != nil; i++ {
-					if h.provider.Delivery(i)["text"] == reply {
-						count++
-					}
-				}
-				if count != 2 {
-					t.Fatalf("want one reply per run, got %d", count)
-				}
+				requireForkTelegramSend(t, h, child, "", 1)
+				requireForkTelegramReplies(t, h, reply, 2)
 			}
 			check()
 			for range 2 {
@@ -89,6 +68,128 @@ func TestSelectedForkTelegramInputBothStores(t *testing.T) {
 			}
 		})
 	}
+}
+
+func prepareForkTelegram(t *testing.T, backend servedparity.Backend, root string) *channelOnboardingE2EHarness {
+	t.Helper()
+	denyProviderJourneyExternalNetwork(t)
+	h := newChannelOnboardingE2EHarness(t, backend, true)
+	h.opts.SourceRoot = root
+	h.opts.TestLLMRuntime = nil
+	model := httptest.NewServer(&receptionistAnthropicDouble{t: t, history: map[string][]string{}})
+	t.Cleanup(model.Close)
+	redirectExternalHosts(t, map[string]string{"api.anthropic.com": model.URL})
+	writeChannelOnboardingLiveToolCredentials(t, h.credentialPath)
+	store, err := credentials.NewFileStore(h.credentialPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(t.Context(), "ANTHROPIC_API_KEY", "anthropic-key"); err != nil {
+		t.Fatal(err)
+	}
+	registerChannelFixtureAccount(t, h.opts.ConfigPath, "bot-token", "420079", h.provider)
+	return h
+}
+
+func requireForkTelegramReplies(t *testing.T, h *channelOnboardingE2EHarness, text string, want int) {
+	t.Helper()
+	count := 0
+	for i := 0; h.provider.Delivery(i) != nil; i++ {
+		if message := h.provider.Delivery(i); message["text"] == text {
+			if fmt.Sprint(message["chat_id"]) != "2001" {
+				t.Fatal("reply reached another account")
+			}
+			count++
+		}
+	}
+	if count != want {
+		t.Fatalf("reply count %d, want %d", count, want)
+	}
+}
+
+func requireForkTelegramSend(t *testing.T, h *channelOnboardingE2EHarness, run, wantFailure string, want int) {
+	t.Helper()
+	isOutcome := func(name string) bool {
+		name = filepath.Base(name)
+		return name == "telegram_send_message.succeeded" || name == "telegram_send_message.failed" ||
+			name == "send_reply.succeeded" || name == "send_reply.failed"
+	}
+	var page operatorread.OperatorEventListResult
+	settled := false
+	for deadline := time.Now().Add(servedProofPollDeadline); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		requireServedJSONRPCResult(t, h.rpcEndpoint(), "event.list", map[string]any{"filter": map[string]any{"run_id": run}, "limit": 100}, &page)
+		complete := 0
+		settled = true
+		for _, event := range page.Events {
+			if event.Payload["tool"] == "telegram.send_message" && isOutcome(event.EventName) {
+				complete++
+			}
+			for _, delivery := range event.Deliveries {
+				if !delivery.Terminal {
+					settled = false
+					break
+				}
+			}
+		}
+		if complete >= want && settled {
+			break
+		}
+	}
+	var requests, outcomes int
+	var history []string
+	for _, event := range page.Events {
+		history = append(history, event.EventName)
+		for _, delivery := range event.Deliveries {
+			history = append(history, delivery.Status+":"+delivery.ReasonCode)
+		}
+		if event.Payload["tool"] != "telegram.send_message" {
+			continue
+		}
+		if event.EventName == "platform.activity_requested" {
+			requests++
+			continue
+		}
+		if !isOutcome(event.EventName) {
+			continue
+		}
+		outcomes++
+		failure, _ := event.Payload["failure"].(map[string]any)
+		detail, _ := failure["detail"].(map[string]any)
+		if wantFailure == "" && (!strings.HasSuffix(event.EventName, ".succeeded") || failure != nil) ||
+			wantFailure != "" && (!strings.HasSuffix(event.EventName, ".failed") || detail["code"] != wantFailure) {
+			t.Fatalf("unexpected Telegram send: %s %v", event.EventName, failure)
+		}
+	}
+	if !settled || requests != want || outcomes != want {
+		t.Fatalf("Telegram request/outcome count %d/%d, settled=%t; want %d/%d and settled: %v", requests, outcomes, settled, want, want, history)
+	}
+}
+
+func resumeForkTelegramSource(t *testing.T, h *channelOnboardingE2EHarness, child, original string) {
+	t.Helper()
+	for _, args := range [][]string{{"control", "pause", child}, {"control", "continue", original}} {
+		if _, stderr, code := runServedCLICommand(t, h.endpoint, args); code != 0 {
+			t.Fatalf("%s exit=%d: %s", args[1], code, stderr)
+		}
+	}
+	requireServedRunStatus(t, h.rpcEndpoint(), original, "live")
+	requireServedRunStatus(t, h.rpcEndpoint(), child, "paused")
+	// Continue acknowledges the transition before the process finishes loading the run.
+	for deadline := time.Now().Add(servedProofPollDeadline); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		var result struct {
+			RuntimeReadiness *apiv1.RunRuntimeReadiness `json:"runtime_readiness"`
+		}
+		requireServedJSONRPCResult(t, h.rpcEndpoint(), "run.get", map[string]any{"run_id": original}, &result)
+		if ready := result.RuntimeReadiness; ready != nil {
+			if ready.Ready {
+				return
+			}
+			if ready.Failure != nil {
+				t.Fatalf("Continue failed: %+v", ready)
+			}
+		}
+	}
+	t.Fatal("continued original did not become ready")
 }
 
 func forkFinishedProviderEvent(t *testing.T, endpoint, original, event, selector string) string {

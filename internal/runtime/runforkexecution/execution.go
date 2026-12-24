@@ -532,6 +532,8 @@ func selectedContractPipelineCoordinatorOptions(
 		DeliveryRuntime:           bus,
 		RunLifecycle:              ports.busDurable.RunLifecycle,
 		Credentials:               agentRuntime.Credentials,
+		ProviderCredentials:       agentRuntime.ProviderCredentials,
+		RegisteredAccounts:        agentRuntime.RegisteredAccounts,
 		ManagedCredentials:        agentRuntime.ManagedCredentials,
 		MockConnectorResponses:    loaded.MockConnectorResponses,
 		SourceArtifactFact:        loaded.SourceArtifactFact,
