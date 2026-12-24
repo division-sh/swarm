@@ -1060,6 +1060,7 @@ units:
       - github.com/division-sh/swarm/internal/serveapp
     run: '^Test(Served[D-L].*|InterruptedReadOnlyProviderTurnResumesOnlyInterruptedCallBothStores)$'
     required_children:
+      TestServedDecisionNodeRestartBothStores: [sqlite/before_followup, sqlite/after_followup, sqlite/normal_stop, sqlite/activity_request, sqlite/agent_unbegun, sqlite/agent_begun, postgres/before_followup, postgres/after_followup, postgres/normal_stop, postgres/activity_request, postgres/agent_unbegun, postgres/agent_begun]
       TestServedFieldlessGateDeferralBothStores: [default_sqlite/fields=false, default_sqlite/fields=true, explicit_postgres/fields=false, explicit_postgres/fields=true]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty

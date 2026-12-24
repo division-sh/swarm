@@ -3,11 +3,14 @@ package serveapp
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/events"
+	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
 	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/internal/store/storetest"
@@ -20,6 +23,14 @@ func TestHumanTaskRealRequesterTopologyBothStores(t *testing.T) {
 		for _, mode := range []string{"root", "static", "singleton", "template"} {
 			t.Run(string(backend)+"/"+mode, func(t *testing.T) {
 				root := canonicalrouting.CopyHumanTaskOwnership(t, mode)
+				if mode == "root" {
+					path := filepath.Join(root, "nodes.yaml")
+					source, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					writeWorkflowValidationFixtureFile(t, path, string(source)+"\nexpiry-observer:\n  mailbox.card_expired: {}\n")
+				}
 				rt, owner, restart := newRetainedMailboxCompletionRuntime(t, backend, root)
 				type completedRequest struct {
 					method, runID    string
@@ -136,6 +147,16 @@ func TestHumanTaskRealRequesterTopologyBothStores(t *testing.T) {
 							completed = append(completed, completedRequest{method, f.base.RunID, params, response})
 						}
 						waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, f.base.RunID)
+						if mode == "root" && method == "expiry_restart" {
+							var observed operatorread.OperatorEventListResult
+							requireServedJSONRPCResult(t, rt.Endpoint, "event.list", map[string]any{
+								"filter": map[string]any{"run_id": f.base.RunID, "event_name": "mailbox.card_expired"}, "limit": 2,
+							}, &observed)
+							if len(observed.Events) != 1 || len(observed.Events[0].Deliveries) != 1 ||
+								observed.Events[0].Deliveries[0].SubscriberType != "node" || observed.Events[0].Deliveries[0].Status != "delivered" {
+								t.Fatalf("expiry receiver not delivered exactly once: %+v", observed.Events)
+							}
+						}
 						rows, err := rt.DB.Query(`SELECT d.subscriber_id,d.status,CAST(d.delivery_target_route AS TEXT),d.agent_flow_scope_key,d.agent_flow_instance_path,e.event_id,e.source_event_id FROM event_deliveries d JOIN events e ON e.event_id=d.event_id WHERE e.run_id=$1 AND e.event_name=$2`, f.base.RunID, outcome)
 						if err != nil {
 							t.Fatal(err)
