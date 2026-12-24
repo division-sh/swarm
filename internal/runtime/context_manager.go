@@ -2311,8 +2311,7 @@ func (m *RuntimeContextManager) loadIngressLanding(ctx context.Context, alias, p
 	if err != nil {
 		return lookup, err
 	}
-	if !found || !landing.Source.Matches(lookup.Context.SourceArtifactFact) ||
-		(landing.State != runtimerunlifecycle.StateLive && landing.State != runtimerunlifecycle.StatePaused) {
+	if !found || !landing.Source.Matches(lookup.Context.SourceArtifactFact) || !landing.State.ReceivesIngress() {
 		lookup.State, lookup.Cause = RuntimeContextStateUnloaded, RuntimeContextCauseUnavailable
 		return lookup, nil
 	}

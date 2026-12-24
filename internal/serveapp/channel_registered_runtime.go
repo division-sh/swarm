@@ -248,7 +248,7 @@ func serveRegisteredBusinessSelector(manager *runtime.RuntimeContextManager) ses
 		fail := func(err error) (sessionprovider.RegisteredBusinessBinding, error) {
 			return absent, errors.Join(err, use.Done())
 		}
-		if !available.Available() || available.Status != string(runlifecycle.StateLive) || use.Context.BundleHash() != holder.BundleHash {
+		if !available.Available() || !runlifecycle.State(available.Status).ReceivesIngress() || use.Context.BundleHash() != holder.BundleHash {
 			return fail(channelonboarding.ErrRevisionConflict)
 		}
 		selected, declarations, err := exactRegisteredBusinessCandidate(use.Context, op.Provider, holder.Flow)

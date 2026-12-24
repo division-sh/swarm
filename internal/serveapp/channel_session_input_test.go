@@ -23,9 +23,12 @@ func TestServedWhatsAppOrderedInputRestartBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, held := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/deployment/held=%t", backend, held), func(t *testing.T) {
-				runDeploymentWhatsAppOrderedInput(t, backend, held)
+				runDeploymentWhatsAppOrderedInput(t, backend, held, false)
 			})
 		}
+		t.Run(backend+"/deployment/paused", func(t *testing.T) {
+			runDeploymentWhatsAppOrderedInput(t, backend, true, true)
+		})
 		t.Run(backend, func(t *testing.T) {
 			isolateCLIAPIConfigEnv(t)
 			t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))

@@ -18,6 +18,15 @@ import (
 
 func TestRegistrationHolderDiscoveryFailsClosedOnlyDuringRetainedStop(t *testing.T) {
 	t.Run("shared_expiry", testRetainedHolderJoinsAtControlledExpiry)
+	for _, state := range []runlifecycle.State{runlifecycle.StateLive, runlifecycle.StatePaused} {
+		t.Run(string(state), func(t *testing.T) {
+			testRetainedHolderUnavailable(t, state)
+		})
+	}
+}
+
+func testRetainedHolderUnavailable(t *testing.T, state runlifecycle.State) {
+	t.Helper()
 	source, err := correlation.NewSourceArtifactFact(runtimeContextTestHashA)
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +35,7 @@ func TestRegistrationHolderDiscoveryFailsClosedOnlyDuringRetainedStop(t *testing
 	manager := &RuntimeContextManager{
 		availability: fakeRunBundleAvailability{rows: map[string]runbundle.Availability{candidate.RunID: {ErrorCode: "unavailable"}}},
 		landingRuns: runtimeTestLandingRuns{candidate.FlowPath: {
-			LiveRun: runlifecycle.LiveRun{RunID: candidate.RunID, Source: source}, State: runlifecycle.StateLive,
+			LiveRun: runlifecycle.LiveRun{RunID: candidate.RunID, Source: source}, State: state,
 		}},
 	}
 	ref := channelonboarding.AccountReference{Provider: "telegram", Account: "420079"}
@@ -36,7 +45,7 @@ func TestRegistrationHolderDiscoveryFailsClosedOnlyDuringRetainedStop(t *testing
 	// Supply the retained phase directly to exercise only the failed read.
 	manager.inboundStopObservation = &InboundRuntimeStop{manager: manager}
 	if rows, err := manager.activationAccountHolders(t.Context(), candidate, ref, true); len(rows) != 0 || !errors.Is(err, channelonboarding.ErrRevisionConflict) {
-		t.Fatalf("retained currentness skipped an unchecked live contender: rows=%v err=%v", rows, err)
+		t.Fatalf("retained currentness skipped an unchecked %s contender: rows=%v err=%v", state, rows, err)
 	}
 }
 
