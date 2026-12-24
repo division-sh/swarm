@@ -75,6 +75,53 @@ func TestSelectedInputValidationExactEvidence(t *testing.T) {
 	}
 }
 
+func TestSelectedProviderPlanningRequiresExactInput(t *testing.T) {
+	original, err := eventtest.AdmitPayload(inboundRawSettlementEvent(inboundRawSettlementRoutingSource(t), events.RouteIdentity{}), "telegram-ingress", "inbound.telegram.raw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := RevalidateSelectedInput(inboundRawSettlementSource(t, true), original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeEvent := func(source, id string, payload []byte, route events.RoutingSource) events.Event {
+		t.Helper()
+		lineage, err := events.NewSelectedForkLineage(uuid.NewString(), source, id, "selected-owner", "", original.ExecutionMode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return eventtest.SelectedForkReplayWithRoutingSource(uuid.NewString(), original.Type(), eventtest.Producer(events.EventProducerPlatform, "selected-owner"), payload, lineage, events.EventEnvelope{}, route, time.Now().UTC())
+	}
+	route := original.RoutingSource()
+	exact := makeEvent(original.RunID(), original.ID(), original.Payload(), route)
+	ctx, err := input.bind(t.Context(), exact, input.bundleHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := &EventBus{}
+	if err := bus.authorizePublishRecipientPlanning(ctx, exact); err != nil {
+		t.Fatal(err)
+	}
+	if bus.authorizePublishRecipientPlanning(t.Context(), exact) == nil {
+		t.Fatal("a replay label alone authorized provider planning")
+	}
+	foreign, err := events.NewExternalIngressRoutingSource("other", events.RoutingSourceAuthorityProviderAdmissionPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forged := range []events.Event{
+		original,
+		makeEvent(uuid.NewString(), original.ID(), original.Payload(), route),
+		makeEvent(original.RunID(), uuid.NewString(), original.Payload(), route),
+		makeEvent(original.RunID(), original.ID(), []byte(`{"update_id":2}`), route),
+		makeEvent(original.RunID(), original.ID(), original.Payload(), foreign),
+	} {
+		if bus.authorizePublishRecipientPlanning(ctx, forged) == nil {
+			t.Fatalf("provider planning accepted foreign evidence: %s", forged.ID())
+		}
+	}
+}
+
 func TestSelectedInputValidationBindsStoreProjectedPayload(t *testing.T) {
 	source := selectedInputTestSource(t)
 	runID := uuid.NewString()
