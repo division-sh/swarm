@@ -152,7 +152,7 @@ func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, 
 	physical := readForkEngineExecutionProof(t, ctx, selected, proofRequest)
 	var ended runfork.ForkOperationRecord
 	if activationRefused {
-		ended = requireEndedPipelineFork(t, ctx, selected, family, operationID, sourceRun, claim.RunID(), physical)
+		ended = requireEndedPipelineFork(t, ctx, selected, family, operationID, sourceRun, claim.RunID(), runfork.ForkActivateChild, physical)
 	}
 	assertForkEnginePipelineSettlement(t, physical, settled)
 	if physical.DeadLetterCount != 1 || physical.DeliveryHandoff || physical.PipelineOutcome != "dead_letter" || physical.PipelineReason != settled.ReasonCode {
@@ -179,7 +179,7 @@ func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, 
 		t.Fatalf("retirement changed the exact DL or converted delivery terminality to run failure: %+v", joined)
 	}
 	if activationRefused {
-		again := requireEndedPipelineFork(t, cleanup, selected, family, operationID, sourceRun, claim.RunID(), joined)
+		again := requireEndedPipelineFork(t, cleanup, selected, family, operationID, sourceRun, claim.RunID(), runfork.ForkActivateChild, joined)
 		if !reflect.DeepEqual(ended, again) {
 			t.Fatalf("retirement changed the failed fork key: before=%+v after=%+v", ended, again)
 		}
@@ -196,11 +196,11 @@ func readPipelineForkKey(t *testing.T, ctx context.Context, family storeselected
 	return record
 }
 
-func requireEndedPipelineFork(t *testing.T, ctx context.Context, selected *storeselected.Owner, family storeselected.RunFork, operationID, source, child string, execution storetest.SelectedForkReceiverExecutionProof) runfork.ForkOperationRecord {
+func requireEndedPipelineFork(t *testing.T, ctx context.Context, selected *storeselected.Owner, family storeselected.RunFork, operationID, source, child, wantReason string, execution storetest.SelectedForkReceiverExecutionProof) runfork.ForkOperationRecord {
 	t.Helper()
 	record := readPipelineForkKey(t, ctx, family, operationID, source, child, runfork.ForkOperationFailed)
 	reason, _ := record.Failure.PreactivationReason()
-	if execution.ExecutionState != "closed" || execution.RunStatus != "cancelled" || reason != runfork.ForkActivateChild {
+	if execution.ExecutionState != "closed" || execution.RunStatus != "cancelled" || reason != wantReason {
 		t.Fatalf("expected a closed fork for the activation refusal: reason=%q execution=%+v", reason, execution)
 	}
 	original, err := selected.Runs().LoadRunHeader(ctx, source)
