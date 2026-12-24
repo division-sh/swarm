@@ -165,8 +165,10 @@ func prepareRestartedFlowInstance(ctx context.Context, planner FlowInstanceActiv
 		return FlowInstanceSelection{}, fmt.Errorf("instance restart requires its original attachment owner")
 	}
 	// Restart is another life of this physical instance, not another birth or
-	// another construction of its existing descendants.
+	// another construction of its existing descendants. The stored version names
+	// the files of that birth; the new life itself runs with the run's files.
 	plan.Instance.CreatedAt = instance.CreatedAt
+	plan.Instance.WorkflowVersion = instance.WorkflowVersion
 	plan.Instance.TemplateVersion = instance.TemplateVersion
 	plan.Instance.Status = instance.Status
 	plan.Instance.TransitionHistory = append([]WorkflowTransitionRecord(nil), instance.TransitionHistory...)
