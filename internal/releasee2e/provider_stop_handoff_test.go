@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -810,7 +811,7 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	binary := buildReleaseBinary(t, root)
 	cutBinary := sync.OnceValue(func() string { return buildOwnedMockLifecycleBinary(t, root) })
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error"} {
+		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut, false)
 			})
@@ -868,6 +869,10 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 			return
 		}
 		entered <- struct{}{}
+		if cut == "timeout_stop" {
+			<-r.Context().Done()
+			return
+		}
 		select {
 		case <-release:
 			w.Header().Set("Content-Type", "application/json")
@@ -879,6 +884,14 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 
 	source := filepath.Join(root, "activity")
 	copyReleaseTree(t, canonicalrouting.CopyPublicationActivity(t, "root", provider.URL, approved), source)
+	if cut == "timeout_stop" {
+		toolsPath := filepath.Join(source, "tools.yaml")
+		tools, err := os.ReadFile(toolsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeReleaseFile(t, toolsPath, string(tools)+"    timeout_seconds: 5\n")
+	}
 	nodes := filepath.Join(source, "nodes.yaml")
 	events := filepath.Join(source, "events.yaml")
 	original, err := os.ReadFile(nodes)
@@ -1052,6 +1065,58 @@ event_name: {literal: raw}
 		stopHeldActivityProcess(t, p)
 	case "shutdown":
 		stopHeldActivityProcess(t, p)
+	case "timeout_stop":
+		await("unanswered HTTP call settled as unknown", func() (bool, error) {
+			attempt, found, err := readAttempt(ctx)
+			if err != nil || !found || attempt.Status == "started" {
+				return false, err
+			}
+			if attempt.Status != "uncertain" || attempt.Failure == nil || attempt.Failure.Detail.Code != "activity_provider_outcome_uncertain" ||
+				attempt.CompletedAt == nil || attempt.ResultEventID == "" {
+				return false, fmt.Errorf("unexpected timeout settlement: %+v", attempt)
+			}
+			seen := eventsOf(p, run, "activity.observed")
+			return len(seen) == 1 && seen[0].SourceEventID == attempt.ResultEventID, nil
+		})
+		control(p, "pause")
+		waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
+		// The first Stop can refuse while the publication claim is still held
+		// after settlement (#3189, comment 8014124501). Only retry that refusal.
+		stopCtx, stopDeadline := context.WithTimeout(ctx, 20*time.Second)
+		stops := 0
+		stopErr := pollReleaseCondition(stopCtx, 100*time.Millisecond, func() (bool, error) {
+			stops++
+			params := map[string]any{"run_id": run, "idempotency_key": fmt.Sprintf("stop-3189-%d", stops)}
+			err := p.rpc.call(stopCtx, "run.stop", params, new(map[string]any))
+			var refusal *releaseRPCRejection
+			if errors.As(err, &refusal) && refusal.code == -32603 && refusal.failureCode == "pipeline_parent_claim_busy" {
+				return false, nil
+			}
+			return err == nil, err
+		})
+		stopDeadline()
+		if stopErr != nil {
+			t.Fatalf("stop after %d requests: %v", stops, stopErr)
+		}
+		t.Logf("Stop accepted on request %d (%d pipeline_parent_claim_busy refusals)", stops, stops-1)
+		waitForFullLifecycleRunStatus(t, p.rpc, run, "cancelled")
+		if err := p.stopAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		p = start()
+		waitForFullLifecycleRunStatus(t, p.rpc, run, "cancelled")
+		health := postActivityRecoverySibling(t, ctx, p.apiBase, sibling, signature, 1)
+		await("healthy flow handled a message after restart", func() (bool, error) {
+			seen := eventsOf(p, sibling, "healthy/health.observed")
+			return len(seen) == 1 && seen[0].SourceEventID == health, nil
+		})
+		if calls.Load() != 1 {
+			t.Fatalf("restart repeated the stopped run's activity: calls=%d", calls.Load())
+		}
+		if err := p.stopAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		return
 	case "unpublished_result":
 		resultName = "send.succeeded"
 		removeFault := blockActivityResultPublication(t, ctx, backend, location, run, true)

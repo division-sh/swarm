@@ -460,6 +460,14 @@ type releaseRPCClient struct {
 	onFailure    func(string, map[string]any)
 }
 
+type releaseRPCRejection struct {
+	evidence    string
+	code        float64
+	failureCode string
+}
+
+func (e *releaseRPCRejection) Error() string { return e.evidence }
+
 func (c *releaseRPCClient) call(ctx context.Context, method string, params map[string]any, result any) (err error) {
 	started := time.Now()
 	contextAtEntry := ctx.Err()
@@ -516,7 +524,21 @@ func (c *releaseRPCClient) call(ctx context.Context, method string, params map[s
 		return fmt.Errorf("%s response identity mismatch; %s", method, c.failureEvidence(method, response.StatusCode, body))
 	}
 	if envelope.Error != nil {
-		return fmt.Errorf("%s failed; %s", method, c.failureEvidence(method, response.StatusCode, body))
+		var data struct {
+			Details struct {
+				Failure struct {
+					Detail struct {
+						Code string `json:"code"`
+					} `json:"detail"`
+				} `json:"failure"`
+			} `json:"details"`
+		}
+		code, _ := envelope.Error.Code.(float64)
+		rejection := &releaseRPCRejection{evidence: fmt.Sprintf("%s failed; %s", method, c.failureEvidence(method, response.StatusCode, body)), code: code}
+		if json.Unmarshal(envelope.Error.Data, &data) == nil {
+			rejection.failureCode = data.Details.Failure.Detail.Code
+		}
+		return rejection
 	}
 	if len(envelope.Result) == 0 || string(envelope.Result) == "null" {
 		return fmt.Errorf("%s returned no result; %s", method, c.failureEvidence(method, response.StatusCode, body))
