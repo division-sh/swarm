@@ -67,7 +67,14 @@ type EventPublisher interface {
 	ReleaseRuntimeIngressQueue(context.Context, int) (runtimepipelineobligation.SweepResult, error)
 }
 
+// RestartHold is shared by the runtimes of one serve process. Only a new
+// process may clear a hold, even if the durable pause has been lifted.
+type RestartHold struct {
+	required atomic.Bool
+}
+
 type Options struct {
+	RestartHold      *RestartHold
 	Now              func() time.Time
 	ReleaseLimit     int
 	ExecutionPosture executionposture.Posture
@@ -76,15 +83,15 @@ type Options struct {
 type Controller struct {
 	// A paused boot never starts recovery, and a safety pause stops the manager.
 	// Neither can be repaired by changing the durable ingress state alone.
-	restartRequired atomic.Bool
-	mu              sync.Mutex
-	store           Store
-	publisher       EventPublisher
-	now             func() time.Time
-	releaseLimit    int
-	posture         executionposture.Posture
-	memory          State
-	memoryInit      bool
+	restartHold  *RestartHold
+	mu           sync.Mutex
+	store        Store
+	publisher    EventPublisher
+	now          func() time.Time
+	releaseLimit int
+	posture      executionposture.Posture
+	memory       State
+	memoryInit   bool
 }
 
 func NewController(store Store, publisher EventPublisher, opts Options) *Controller {
@@ -96,7 +103,12 @@ func NewController(store Store, publisher EventPublisher, opts Options) *Control
 	if limit <= 0 {
 		limit = 200
 	}
+	hold := opts.RestartHold
+	if hold == nil {
+		hold = &RestartHold{}
+	}
 	return &Controller{
+		restartHold:  hold,
 		store:        store,
 		publisher:    publisher,
 		now:          now,
@@ -111,14 +123,14 @@ func (c *Controller) SyncState(ctx context.Context) error {
 		return err
 	}
 	if state.Status == StatusPaused {
-		c.restartRequired.Store(true)
+		c.restartHold.required.Store(true)
 	}
 	syncRuntimeBus(state.Status)
 	return nil
 }
 
 func (c *Controller) RestartRequired() bool {
-	return c != nil && c.restartRequired.Load()
+	return c != nil && c.restartHold != nil && c.restartHold.required.Load()
 }
 
 func (c *Controller) PauseStatus(ctx context.Context) (string, bool, error) {
@@ -164,7 +176,7 @@ func (c *Controller) Resume(ctx context.Context, req TransitionRequest) (Transit
 // idempotency/resource-state semantics.
 func (c *Controller) SafetyPause(ctx context.Context, req TransitionRequest) (TransitionResult, error) {
 	if c != nil {
-		c.restartRequired.Store(true)
+		c.restartHold.required.Store(true)
 	}
 	return c.transition(ctx, StatusPaused, req, nil)
 }
