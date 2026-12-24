@@ -3,13 +3,51 @@ package delivery
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/events/eventtest"
+	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/google/uuid"
 )
+
+func TestRecoveryInventoryIncludesOnlyEligibleMovedWorkBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			db, adapter, _ := selectionWriterFixture(t, backend)
+			current := "bundle-v2:sha256:" + strings.Repeat("a", 64)
+			source, err := correlation.NewSourceArtifactFact(current)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ddl := range []string{
+				`CREATE TABLE runs (run_id TEXT, bundle_hash TEXT, status TEXT, flow_path TEXT)`,
+				`CREATE TABLE event_deliveries (run_id TEXT, authority_bundle_hash TEXT, status TEXT, execution_authority_kind TEXT)`,
+				`CREATE TABLE run_fork_selected_contract_bindings (fork_run_id TEXT)`,
+				`INSERT INTO runs VALUES ('moved',$1,'running',NULL),('same',$1,'running',NULL),
+					('standing',$1,'live','root'),('foreign','other','running',NULL),('fork',$1,'running',NULL),('ended',$1,'ended',NULL)`,
+				`INSERT INTO event_deliveries SELECT run_id, CASE WHEN run_id='same' THEN bundle_hash ELSE 'old' END,
+					'in_progress','normal_runtime' FROM runs`,
+				`INSERT INTO run_fork_selected_contract_bindings VALUES ('fork')`,
+			} {
+				var args []any
+				if strings.Contains(ddl, "$1") {
+					args = append(args, current)
+				}
+				if _, err := db.ExecContext(t.Context(), ddl, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inventory, err := adapter.InspectRecovery(t.Context(), db, source)
+			if err != nil || len(inventory.Runs) != 2 || inventory.Runs[0].RunID != "moved" ||
+				inventory.Runs[1].RunID != "same" || inventory.Runs[0].InProgress != 1 || inventory.Runs[1].InProgress != 1 {
+				t.Fatalf("wrong recovery inventory: %+v (%v)", inventory, err)
+			}
+		})
+	}
+}
 
 // Invariant/reach: detached diagnostic attribution must prove the exact native
 // event/delivery/run join, including runless platform and substitution negatives.
