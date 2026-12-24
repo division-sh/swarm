@@ -836,12 +836,12 @@ func TestApprovedHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 
 func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary func() string, backend, cut string, approved bool) {
 	t.Helper()
+	joined := cut == "joined_shutdown" || cut == "joined_kill"
+	var nativeCutBinary string
 	cut, changedSource := strings.CutPrefix(cut, "changed_")
 	moved := strings.HasPrefix(cut, "moved_")
 	unstarted := cut == "unstarted" || cut == "moved_unstarted"
 	paused := cut == "paused_shutdown" || cut == "paused_kill"
-	joined := cut == "joined_shutdown" || cut == "joined_kill"
-	var nativeCutBinary string
 	if cut == "recovery_kill" {
 		nativeCutBinary = cutBinary()
 	}
@@ -1351,15 +1351,6 @@ event_name: {literal: raw}
 	if err != nil || !found || started.Status != "started" || started.ExecutionBinding.IsZero() || started.ResultEventID != "" || calls.Load() != wantCalls {
 		t.Fatalf("original journal not at its open cut: %+v found=%t err=%v", started, found, err)
 	}
-	prior := started
-	resultName := "send.failed"
-	if joined {
-		select {
-		case <-p.exited:
-			t.Fatalf("serve exited before the held-activity cut: %v", p.waitError())
-		default:
-		}
-	}
 	if cut == "removed_handler" {
 		func() {
 			_, restore := strandActivityOutcomeFixture(t, source, cut)
@@ -1371,6 +1362,15 @@ event_name: {literal: raw}
 				t.Fatalf("Verify did not observe the unchanged open attempt: found=%t err=%v calls=%d", found, err, calls.Load())
 			}
 		}()
+	}
+	prior := started
+	resultName := "send.failed"
+	if joined {
+		select {
+		case <-p.exited:
+			t.Fatalf("serve exited before the held-activity cut: %v", p.waitError())
+		default:
+		}
 	}
 	switch cut {
 	case "joined_shutdown":
@@ -1643,7 +1643,28 @@ event_name: {literal: raw}
 			}
 			return false, nil
 		})
-		if paused {
+		if cut == "removed_handler" && restart == 1 {
+			await("outcome handled before removing its handler", func() (bool, error) {
+				seen := eventsOf(p, run, "activity.observed")
+				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
+			})
+		}
+		if moved {
+			assertMovedOutcome(p, recovered, parent)
+		}
+		if cut == "paused_kill" {
+			if restart == 1 {
+				if len(eventsOf(p, run, "activity.observed")) != 0 {
+					t.Fatal("paused flow processed the result while the sibling progressed")
+				}
+				control(p, "continue")
+			}
+			await("Continue delivered the recovered outcome once", func() (bool, error) {
+				seen := eventsOf(p, run, "activity.observed")
+				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
+			})
+		}
+		if cut == "paused_shutdown" {
 			if restart == 1 {
 				if len(eventsOf(p, run, "activity.observed")) != 0 {
 					t.Fatal("paused flow processed the result while the sibling progressed")
@@ -1659,15 +1680,6 @@ event_name: {literal: raw}
 		}
 		if joined && (len(eventsOf(p, run, resultName)) != 1 || len(eventsOf(p, run, "send.succeeded")) != 0 || calls.Load() != 1) {
 			t.Fatal("late reply changed the sole uncertain outcome or repeated the HTTP request")
-		}
-		if cut == "removed_handler" && restart == 1 {
-			await("outcome handled before removing its handler", func() (bool, error) {
-				seen := eventsOf(p, run, "activity.observed")
-				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
-			})
-		}
-		if moved {
-			assertMovedOutcome(p, recovered, parent)
 		}
 		if err := p.stopAndWait(12 * time.Second); err != nil {
 			t.Fatal(err)
