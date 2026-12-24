@@ -544,24 +544,9 @@ func (c *Coordinator) DispatchPublished(event events.Event, routes []events.Deli
 	if c.workerFailure != nil {
 		return c.workerFailure
 	}
-	ids := make([]string, len(routes))
-	seen := make(map[string]struct{}, len(routes))
-	for index, route := range routes {
-		if !route.Recipient.IsNode() {
-			return errors.New("published continuation requires an exact node route")
-		}
-		id, err := runtimedelivery.DeliveryID(event.ID(), route)
-		if err != nil {
-			return err
-		}
-		if _, found := c.entries[id]; !found {
-			return fmt.Errorf("published delivery %s has no committed continuation evidence", id)
-		}
-		if _, duplicate := seen[id]; duplicate {
-			return fmt.Errorf("published delivery %s is duplicated", id)
-		}
-		seen[id] = struct{}{}
-		ids[index] = id
+	ids, err := c.publishedDispatchIDsLocked(event.ID(), routes)
+	if err != nil {
+		return err
 	}
 	if !c.started || c.runContext == nil {
 		// Startup's existing exhaustive scan consumes these committed handoffs.
@@ -606,6 +591,29 @@ func (c *Coordinator) DispatchPublished(event events.Event, routes []events.Deli
 		}()
 	}
 	return nil
+}
+
+func (c *Coordinator) publishedDispatchIDsLocked(eventID string, routes []events.DeliveryRoute) ([]string, error) {
+	ids := make([]string, len(routes))
+	seen := make(map[string]struct{}, len(routes))
+	for index, route := range routes {
+		if !route.Recipient.IsNode() {
+			return nil, errors.New("published continuation requires an exact node route")
+		}
+		id, err := runtimedelivery.DeliveryID(eventID, route)
+		if err != nil {
+			return nil, err
+		}
+		if _, found := c.entries[id]; !found {
+			return nil, fmt.Errorf("published delivery %s has no committed continuation evidence", id)
+		}
+		if _, duplicate := seen[id]; duplicate {
+			return nil, fmt.Errorf("published delivery %s is duplicated", id)
+		}
+		seen[id] = struct{}{}
+		ids[index] = id
+	}
+	return ids, nil
 }
 
 // Acquire transfers one exact coordinator-held continuation to a carrier.
