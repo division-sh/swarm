@@ -103,6 +103,7 @@ type serveLifecyclePresenter struct {
 	runtimeFailureName string
 	ownershipTerminal  string
 	shutdownErr        error
+	continuationCauses map[error]struct{}
 	warningsWritten    bool
 	bootWritten        bool
 	terminalWritten    bool
@@ -441,7 +442,7 @@ func (p *serveLifecyclePresenter) readyPresentation(facts serveLifecycleReadyFac
 	p.commitReady(facts, nil, nil)
 }
 
-func (p *serveLifecyclePresenter) commitReady(facts serveLifecycleReadyFacts, publish func(), exposure *runtimepublicingress.Controller) bool {
+func (p *serveLifecyclePresenter) commitReady(facts serveLifecycleReadyFacts, publish func() bool, exposure *runtimepublicingress.Controller) bool {
 	if p == nil {
 		return false
 	}
@@ -451,10 +452,10 @@ func (p *serveLifecyclePresenter) commitReady(facts serveLifecycleReadyFacts, pu
 	if p.failed || p.ready || exposure.ListenerFailure() != nil {
 		return false
 	}
-	p.ready = true
-	if publish != nil {
-		publish()
+	if publish != nil && !publish() {
+		return false
 	}
+	p.ready = true
 	if !p.verbose {
 		p.writeConciseReadyLocked(facts)
 	} else {
@@ -560,6 +561,9 @@ func (p *serveLifecyclePresenter) finish() {
 		return
 	}
 	p.terminalWritten = true
+	if p.continuationCauses != nil {
+		return
+	}
 	p.writeWarningsLocked()
 
 	if p.failed {

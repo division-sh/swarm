@@ -461,6 +461,19 @@ func ValidateRuntimeContextSet(contexts ...BundleContext) error {
 	return manager.refreshCapabilitySubjectsLocked()
 }
 
+// WithPublishedOccurrence serializes the stop latch with replacement. Latch
+// must not call the manager, join work, or perform I/O.
+func (m *RuntimeContextManager) WithPublishedOccurrence(rt *Runtime, latch func()) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, entry := range m.contexts {
+		if entry.runtime == rt && entry.workOwner == rt.WorkOccurrence() && entry.state == RuntimeContextStateLoaded {
+			latch()
+			return
+		}
+	}
+}
+
 func (m *RuntimeContextManager) Register(contextDef BundleContext) error {
 	if m == nil {
 		return fmt.Errorf("runtime context manager is required")

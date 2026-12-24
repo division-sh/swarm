@@ -181,6 +181,7 @@ type serveRuntimeBundleContextRequest struct {
 	ProcessWorkOwner    *worklifetime.Process
 	NoticePresentation  runtimetools.InformationalNoticePresentationSink
 	AccountHolderCommit func(context.Context, channelonboarding.AccountReference) error
+	ContinuationFailure func(*runtime.Runtime, error) bool
 }
 
 func (b serveRuntimeBundle) serveIdentityDetail() string {
@@ -590,6 +591,7 @@ func buildServeRuntimeBundleContext(req serveRuntimeBundleContextRequest) (resul
 		SourceArtifactFact:               sourceArtifactFact,
 		RuntimeInstanceID:                strings.TrimSpace(req.RuntimeInstanceID),
 		ProcessWorkOwner:                 req.ProcessWorkOwner,
+		ReportContinuationFailure:        req.ContinuationFailure,
 		FanOutWorkers:                    fanOutWorkers,
 		Credentials:                      req.Credentials,
 		ManagedCredentials:               req.ManagedCredentials,
@@ -1148,6 +1150,19 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 	var storyFollower *serveAuthorActivityFollower
 	var channelWorker *serveChannelDeliveryWorker
 	ready := runtimepublicingress.NewReadinessOwner(publicIngressEnabled)
+	var failedOccurrences sync.Map
+	reportContinuationFailure := func(rt *runtime.Runtime, err error) bool {
+		runtimeContextManager.WithPublishedOccurrence(rt, func() {
+			ready.MarkRuntimeFailed()
+			failedOccurrences.Store(rt, struct{}{})
+		})
+		if _, failed := failedOccurrences.Load(rt); !failed {
+			return false
+		}
+		cancelServe()
+		presenter.continuationFailure(err)
+		return true
+	}
 	webhook := serveWebhookOutput{owner: ready, mode: publicIngressMode, origin: opts.PublicWebhookBaseURL}
 	if tlsSettings != nil {
 		webhook.certificate = "automatic"
@@ -1227,7 +1242,12 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		} else if publicExposure.Generation().ID != "" {
 			presenter.publicWebhookStatus(webhook, ready.Snapshot(time.Now()), "listener closed")
 		}
-		presenter.shutdown(finalErr)
+		if ready.RuntimeFailed() {
+			presenter.continuationFailure(finalErr)
+			exitCode = 1
+		} else {
+			presenter.shutdown(finalErr)
+		}
 		if finalErr != nil || publicExposure.ListenerFailure() != nil {
 			exitCode = max(exitCode, 1)
 		}
@@ -1470,6 +1490,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 			ProcessWorkOwner:    processWorkOwner,
 			NoticePresentation:  noticePresentation,
 			AccountHolderCommit: supervisor.refreshRegisteredAccount,
+			ContinuationFailure: reportContinuationFailure,
 		}
 		contextDef, err := buildServeRuntimeBundleContext(request)
 		if err != nil {
@@ -2193,12 +2214,15 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		Accounts:                   accountRows,
 		Packs:                      serveLifecyclePackFacts(runtimeContexts),
 		UnreadInformationalNotices: unreadInformationalNotices,
-	}, func() {
+	}, func() bool {
 		supervisor.mu.Lock()
+		defer supervisor.mu.Unlock()
+		if !ready.SetRuntimeReady(true) {
+			return false
+		}
 		supervisor.apiReady = true
-		ready.Store(true)
 		close(channelWorkerReady)
-		supervisor.mu.Unlock()
+		return true
 	}, publicExposure) {
 		return 1
 	}

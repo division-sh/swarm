@@ -202,7 +202,9 @@ func TestCoordinatorRetirementScanOutcomeMatrix(t *testing.T) {
 					}
 				}}
 				reported := make(chan error, 2)
-				c, err := New(store, authority, owner, &coordinatorTestDispatcher{}, func(_ context.Context, err error) { reported <- err })
+				early := make(chan error, 1)
+				c, err := New(store, authority, owner, &coordinatorTestDispatcher{}, func(_ context.Context, err error) { reported <- err },
+					func(_ context.Context, err error) { early <- err })
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -235,6 +237,16 @@ func TestCoordinatorRetirementScanOutcomeMatrix(t *testing.T) {
 					want = nil
 				}
 				assertRetirementResult(t, c, owner, reported, want, stage != "initial")
+				select {
+				case err := <-early:
+					if !fatal || stage == "initial" || !errors.Is(err, want) {
+						t.Fatalf("unexpected early report: %v", err)
+					}
+				default:
+					if fatal && stage != "initial" {
+						t.Fatal("late-only report of a known failure")
+					}
+				}
 				requireCoordinatorRejectsPostFailureAdmission(t, c, authority)
 			})
 		}
@@ -340,7 +352,9 @@ func TestCoordinatorRetirementPreservesFatalDispatch(t *testing.T) {
 				return Fatal(workerFailure)
 			})
 			reported := make(chan error, 2)
-			c, err := New(store, authority, owner, dispatcher, func(_ context.Context, err error) { reported <- err })
+			early := make(chan error, 1)
+			c, err := New(store, authority, owner, dispatcher, func(_ context.Context, err error) { reported <- err },
+				func(_ context.Context, err error) { early <- err })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -374,6 +388,17 @@ func TestCoordinatorRetirementPreservesFatalDispatch(t *testing.T) {
 			case <-c.done:
 				t.Fatal("admission closure skipped accepted read/dispatch join")
 			default:
+			}
+			if cause == "dispatch" {
+				unblockScan()
+			}
+			select {
+			case known := <-early:
+				if !errors.Is(known, want) || cause == "scan" && errors.Is(known, workerFailure) {
+					t.Fatalf("early report should contain only known failures: %v", known)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("known failure waited for worker join")
 			}
 			unblockScan()
 			unblockDispatch()

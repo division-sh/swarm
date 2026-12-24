@@ -309,6 +309,7 @@ func cloneRegistrationProcessSnapshot(source registrationProcessSnapshot) regist
 type ReadinessOwner struct {
 	mu                                 sync.RWMutex
 	runtimeReady                       bool
+	runtimeFailed                      bool
 	enabled                            bool
 	registration                       *RegistrationSnapshotOwner
 	startupCurrent                     func(context.Context, string) (bool, error)
@@ -321,17 +322,30 @@ func NewReadinessOwner(enabled bool) *ReadinessOwner {
 	return &ReadinessOwner{enabled: enabled, registration: newRegistrationSnapshotOwner()}
 }
 
-func (o *ReadinessOwner) SetRuntimeReady(ready bool) {
-	if o == nil {
-		return
-	}
-	o.mu.Lock()
-	o.runtimeReady = ready
-	o.mu.Unlock()
-}
-
 func (o *ReadinessOwner) Store(ready bool) {
 	o.SetRuntimeReady(ready)
+}
+
+func (o *ReadinessOwner) SetRuntimeReady(ready bool) bool {
+	if o == nil {
+		return false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.runtimeReady = ready && !o.runtimeFailed
+	return o.runtimeReady
+}
+
+func (o *ReadinessOwner) MarkRuntimeFailed() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.runtimeFailed, o.runtimeReady = true, false
+}
+
+func (o *ReadinessOwner) RuntimeFailed() bool {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.runtimeFailed
 }
 
 func (o *ReadinessOwner) Load() bool {

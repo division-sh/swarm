@@ -88,6 +88,7 @@ type Coordinator struct {
 	workOwner         worklifetime.Occurrence
 	dispatcher        Dispatcher
 	report            ErrorReporter
+	earlyFailure      ErrorReporter
 	selectedReconcile func(context.Context) error
 
 	mu            sync.Mutex
@@ -123,11 +124,16 @@ func New(
 	workOwner worklifetime.Occurrence,
 	dispatcher Dispatcher,
 	report ErrorReporter,
+	early ...ErrorReporter,
 ) (*Coordinator, error) {
 	if authority.Kind() != runtimedelivery.ExecutionAuthorityNormalRuntime {
 		return nil, errors.New("normal delivery continuation coordinator requires normal execution authority")
 	}
-	return newCoordinator(store, authority, workOwner, dispatcher, report)
+	c, err := newCoordinator(store, authority, workOwner, dispatcher, report)
+	if err == nil && len(early) != 0 {
+		c.earlyFailure = early[0]
+	}
+	return c, err
 }
 
 // NewSelected reuses the durable continuation owner for one selected fork
@@ -650,6 +656,9 @@ func (c *Coordinator) run(ctx context.Context, next time.Duration, wake bool) er
 			timer = nil
 		}
 		next, wake, err = c.scan(ctx, synchronized != nil)
+		if _, exactFence := err.(*shutdownFenceRefusal); !exactFence {
+			err = c.observeFailure(err, "scan", nil)
+		}
 		if err == nil {
 			c.mu.Lock()
 			if c.retired {
@@ -684,7 +693,11 @@ func (c *Coordinator) finish(ctx context.Context, cancel context.CancelFunc, lea
 		c.admissionFailure = err
 	}
 	c.closeAdmissionLocked()
+	known := errors.Join(c.admissionFailure, c.workerFailure)
 	c.mu.Unlock()
+	if report && known != nil && c.earlyFailure != nil {
+		c.earlyFailure(ctx, known)
+	}
 	var drainErr error
 	if refusal, ownShutdownFence := err.(*shutdownFenceRefusal); ownShutdownFence && refusal.cause == worklifetime.ErrAdmissionFenced {
 		drainErr = c.workOwner.WaitForQuiescence(ctx)
@@ -696,7 +709,7 @@ func (c *Coordinator) finish(ctx context.Context, cancel context.CancelFunc, lea
 		case job := <-c.jobs:
 			if job.lease != nil {
 				if doneErr := job.lease.Done(); doneErr != nil {
-					err = errors.Join(err, doneErr)
+					err = errors.Join(err, c.observeFailure(doneErr, "queued lease cleanup", nil))
 				}
 			}
 		default:
@@ -712,12 +725,12 @@ drained:
 	if canceledAsOrdinary && workerFailure == nil {
 		failure = nil
 	}
-	failure = errors.Join(failure, drainErr)
+	failure = errors.Join(failure, c.observeFailure(drainErr, "drain", nil))
 	var cleanupErr error
 	if lease != nil {
 		cleanupErr = lease.Done()
 		if cleanupErr != nil {
-			failure = errors.Join(failure, cleanupErr)
+			failure = errors.Join(failure, c.observeFailure(cleanupErr, "standing lease cleanup", nil))
 		}
 	}
 	c.mu.Lock()
@@ -802,7 +815,7 @@ func (c *Coordinator) dispatch(ctx context.Context) {
 
 func (c *Coordinator) dispatchAttempt(ctx context.Context, job dispatchJob) (DispatchDisposition, error) {
 	if ctx.Err() != nil {
-		return 0, job.lease.Done()
+		return 0, c.observeFailure(job.lease.Done(), "worker lease cleanup", &job)
 	}
 	result := c.dispatcher.DispatchDeliveryContinuation(job.lease.Context(), job.event, job.route)
 	var disposition DispatchDisposition
@@ -827,7 +840,7 @@ func (c *Coordinator) dispatchAttempt(ctx context.Context, job dispatchJob) (Dis
 	if ordinaryCoordinatorStop(job.lease.Context(), err, retired) {
 		err = nil
 	}
-	return disposition, errors.Join(err, job.lease.Done())
+	return disposition, errors.Join(c.observeFailure(err, "dispatch", &job), c.observeFailure(job.lease.Done(), "worker lease cleanup", &job))
 }
 
 func (c *Coordinator) completeDispatchWithWake(deliveryID string, err error, disposition DispatchDisposition, wakeVersion uint64) {
