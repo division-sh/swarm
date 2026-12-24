@@ -699,7 +699,7 @@ func (c *Coordinator) finish(ctx context.Context, cancel context.CancelFunc, lea
 		c.admissionFailure = err
 	}
 	c.closeAdmissionLocked()
-	c.reportingStop = report && c.earlyFailure != nil
+	c.reportingStop = report
 	known := errors.Join(c.admissionFailure, c.workerFailure)
 	for _, pending := range c.dispatchFailures {
 		known = errors.Join(known, pending)
