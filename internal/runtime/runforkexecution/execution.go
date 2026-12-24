@@ -68,6 +68,7 @@ type SelectedContractExecutionResult struct {
 	ForkEvents                         []SelectedContractExecutionForkEvent               `json:"fork_events,omitempty"`
 	RefusedBeforePause                 bool                                               `json:"-"`
 	liveReconciliationAttempted        bool
+	failureContainer                   *selectedContractForkLocalRuntimeContainer
 }
 
 // ResumeRecoveredSelectedFork re-enters the selected execution sequence
@@ -124,18 +125,14 @@ func executeSelectedContractRunFork(ctx context.Context, req SelectedContractExe
 		}
 		return result, err
 	}
-	return executePreparedSelectedContractRunFork(ctx, req, prepared)
+	out, finalErr = executePreparedSelectedContractRunFork(ctx, req, prepared)
+	finalErr = finishPreparedSelectedFork(req, prepared, &out, finalErr)
+	return out, finalErr
 }
 
 func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedContractExecutionRequest, prepared *PreparedSelectedFork) (out SelectedContractExecutionResult, finalErr error) {
 	callerContext := ctx
 	var err error
-	disposed := false
-	defer func() {
-		if !disposed {
-			finalErr = errors.Join(finalErr, req.Owner.completePreparation(prepared))
-		}
-	}()
 	ports, operation, loadedSource := req.Owner.ports, prepared.operation, prepared.loadedSource
 	forkOperation := prepared.forkOperation
 	plan, frontier, routeAdmission := prepared.plan, prepared.frontier, prepared.routeAdmission
@@ -158,7 +155,9 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 		}
 	}
 	if !acknowledged {
-		disposed = true
+		if materialization.ForkRunID != "" {
+			return SelectedContractExecutionResult{Owner: runfork.RunForkSelectedContractExecutionOwner, Materialization: materialization}, materializationDiagnostic
+		}
 		return continueUnacknowledgedSelectedMaterialization(callerContext, req, prepared, materializationDiagnostic)
 	}
 	defer func() {
@@ -167,12 +166,19 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 		}
 	}()
 	ctx = operation.Context()
+	fresh := req.Recovery == nil && forkOperation != nil
+	cleanup := func(err error) error {
+		if fresh {
+			return err
+		}
+		return prepared.cleanupExecutionFailure(ctx, ports.fork, materialization.ForkRunID, forkOperation, err)
+	}
 	agentRuntime, err = agentRuntime.bindRun(materialization.ForkRunID, materialization.AgentTopologies)
 	if err != nil {
 		return SelectedContractExecutionResult{
 			Owner: runfork.RunForkSelectedContractExecutionOwner, Materialization: materialization,
 			AgentRuntimeMaterialization: &agentRuntime.Proof,
-		}, prepared.cleanupExecutionFailure(ctx, ports.fork, materialization.ForkRunID, forkOperation, err)
+		}, cleanup(err)
 	}
 	if _, err := RequireSelectedContractAgentDeliveryMaterialization(ctx, SelectedContractAgentDeliveryMaterializationRequest{
 		RunID:             materialization.ForkRunID,
@@ -182,7 +188,7 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 		return SelectedContractExecutionResult{
 			Owner: runfork.RunForkSelectedContractExecutionOwner, Materialization: materialization,
 			AgentRuntimeMaterialization: &agentRuntime.Proof,
-		}, prepared.cleanupExecutionFailure(ctx, ports.fork, materialization.ForkRunID, forkOperation, err)
+		}, cleanup(err)
 	}
 	admission, err := BuildSelectedContractExecutionAdmission(ctx, SelectedContractExecutionAdmissionRequest{
 		ForkRunID:             materialization.ForkRunID,
@@ -197,7 +203,7 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 		DeferredWorkAdmission: deferredWorkAdmission,
 	})
 	if err != nil {
-		return SelectedContractExecutionResult{Owner: runfork.RunForkSelectedContractExecutionOwner, Materialization: materialization}, prepared.cleanupExecutionFailure(ctx, ports.fork, materialization.ForkRunID, forkOperation, err)
+		return SelectedContractExecutionResult{Owner: runfork.RunForkSelectedContractExecutionOwner, Materialization: materialization}, cleanup(err)
 	}
 	container, err := buildSelectedContractForkLocalRuntimeContainer(ctx, publishSelectedContractForkEventsRequest{
 		OriginalLoopCarriage:  prepared.originalLoopCarriage,
@@ -224,6 +230,9 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 		SelectedContractExecutionAdmission: &admission,
 		AgentRuntimeMaterialization:        &agentRuntime.Proof,
 	}
+	if fresh && container.authority.Valid() {
+		result.failureContainer = &container
+	}
 	ctx = operation.Context()
 	containerProof := container.Proof()
 	if containerProof.RuntimeExecutionID != "" {
@@ -233,9 +242,12 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 		if container.authority.Valid() {
 			return result, err
 		}
-		return result, prepared.cleanupExecutionFailure(ctx, ports.fork, materialization.ForkRunID, forkOperation, err)
+		return result, cleanup(err)
 	}
 	if err := container.PrepareAttachment(ctx); err != nil {
+		if fresh {
+			return result, err
+		}
 		acknowledged, authorityErr := container.Fail(ctx, err)
 		err = errors.Join(err, authorityErr)
 		if acknowledged {
