@@ -56,7 +56,10 @@ func TestPausedStartupForkControlsBothStores(t *testing.T) {
 					var fork struct {
 						ID string `json:"fork_run_id"`
 					}
-					if err := p.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": source, "idempotency_key": "initial"}, &fork); err != nil || fork.ID == "" {
+					// The initial fork includes a full handoff, unlike a read RPC.
+					client := *p.rpc
+					client.client = &http.Client{Timeout: 30 * time.Second}
+					if err := client.call(ctx, "run.fork", map[string]any{"source_run_id": source, "idempotency_key": "initial"}, &fork); err != nil || fork.ID == "" {
 						t.Fatalf("first fork: %+v %v", fork, err)
 					}
 					live = fork.ID
