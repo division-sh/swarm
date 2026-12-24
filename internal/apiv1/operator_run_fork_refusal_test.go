@@ -10,6 +10,8 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 )
 
+const unrevisionedEventFacts = "run 11111111-1111-1111-1111-111111111111 has unsupported unrevisioned entity_metadata facts; recreate the store and retry"
+
 func TestForkRefusalUsesExactWordsAndCheckedLanding(t *testing.T) {
 	const sourceID = "11111111-1111-1111-1111-111111111111"
 	const landingID = "22222222-2222-2222-2222-222222222222"
@@ -29,6 +31,7 @@ func TestForkRefusalUsesExactWordsAndCheckedLanding(t *testing.T) {
 		{"files", "contract_frontier_route_unresolved", "The flow files and the work that is still waiting don't fit together: waiting work has no matching route in the selected files. Change the files, or choose another point.\n" + paused, runlifecycle.StatePaused, false, true, nil},
 		{"server", "live predecessor requires its exact admitted runtime", "This server can't make the fork: the runtime that currently receives messages is not loaded. `swarm run list` shows the state of your runs.\n" + unknown, runlifecycle.StatePaused, false, false, readErr},
 		{"records", "entity_snapshot_metadata_unproven", "Swarm can't confirm its own records of this run, so it made no fork. Don't delete anything. Please report this with the name below.\nentity_snapshot_metadata_unproven\nhttps://github.com/division-sh/swarm/issues\n" + unknown, runlifecycle.StateLive, false, true, nil},
+		{"unrevisioned records", unrevisionedEventFacts, "Swarm can't confirm its own records of this run, so it made no fork. Don't delete anything. Please report this with the name below.\nunsupported unrevisioned\nhttps://github.com/division-sh/swarm/issues\n" + unknown, runlifecycle.StateLive, false, true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			params := map[string]any{"source_run_id": sourceID}
@@ -74,6 +77,9 @@ func TestForkRefusalPreservesNamedAndUncertainOutcomes(t *testing.T) {
 	for _, err := range []error{
 		failures.WrapRunForkUnconfirmed(failures.RunForkExecutionFailure, failures.RunForkOutcomeReadback, errors.New("timer_history_unproven")),
 		errors.Join(errors.New("timer_history_unproven"), errors.New("independent cleanup error")),
+		errors.Join(errors.New(unrevisionedEventFacts), errors.New("independent cleanup error")),
+		errors.New("unsupported unrevisioned " + unrevisionedEventFacts),
+		errors.New(unrevisionedEventFacts + "; unrelated error"),
 		errors.New("selected-contract fork execution materialization blocked: timer_history_unproven, unknown_blocker"),
 	} {
 		if got := reportRunForkRefusal(t.Context(), req, opts, false, err); got != err || strings.Contains(got.Error(), "now paused") {
