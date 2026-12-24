@@ -76,12 +76,14 @@ func sqlitePossessionForConstruction(ctx context.Context, selectedPath string, c
 	if err != nil {
 		return nil, err
 	}
+	var created *os.File
 	if createDatabase {
-		if err := createSQLiteDatabaseFile(databasePath); err != nil {
+		created, err = createSQLiteDatabaseFile(databasePath)
+		if err != nil {
 			return nil, errors.Join(err, releaseSQLitePossessionCoordinate(coordinate))
 		}
 	}
-	databaseInfo, err := sqliteDatabaseIdentity(databasePath)
+	databaseInfo, err := sqliteDatabaseIdentity(databasePath, created)
 	if err != nil {
 		return nil, errors.Join(err, releaseSQLitePossessionCoordinate(coordinate))
 	}
@@ -215,22 +217,25 @@ func lockSQLitePossessionCoordinate(ctx context.Context, path string, create, wa
 }
 
 // createSQLiteDatabaseFile runs under the possession lock, before this process
-// opens the selected store, and never opens a file that is already there.
-func createSQLiteDatabaseFile(path string) error {
-	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0o600)
-	if errors.Is(err, unix.EEXIST) {
-		return nil
-	}
-	if err == nil {
-		err = unix.Close(fd)
+// opens the selected store, and never opens a file that is already there: then
+// it returns nil.
+func createSQLiteDatabaseFile(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil, nil
 	}
 	if err != nil {
-		return fmt.Errorf("open SQLite selected-store identity: %w", err)
+		return nil, fmt.Errorf("open SQLite selected-store identity: %w", err)
 	}
-	return nil
+	return file, nil
 }
 
-func sqliteDatabaseIdentity(path string) (os.FileInfo, error) {
+// sqliteDatabaseIdentity closes created, the file this acquisition has just
+// made, only after the path still names it.
+func sqliteDatabaseIdentity(path string, created *os.File) (_ os.FileInfo, resultErr error) {
+	if created != nil {
+		defer func() { resultErr = errors.Join(resultErr, created.Close()) }()
+	}
 	info, err := os.Lstat(path)
 	if err == nil && !isSingleLinkRegularFile(info) {
 		return nil, sqlitePriorOwnerAmbiguous(
@@ -246,6 +251,15 @@ func sqliteDatabaseIdentity(path string) (os.FileInfo, error) {
 	if err := requireSupportedLocalFilesystem(path); err != nil {
 		return nil, err
 	}
+	if created != nil {
+		own, err := created.Stat()
+		if err != nil {
+			return nil, fmt.Errorf("stat SQLite selected-store identity: %w", err)
+		}
+		if !os.SameFile(own, info) {
+			return nil, sqlitePriorOwnerAmbiguous("SQLite selected-store identity changed during acquisition")
+		}
+	}
 	return info, nil
 }
 
@@ -256,7 +270,7 @@ func CaptureSQLiteInspectionIdentity(path string) (*SQLiteBackendIdentity, error
 	if err != nil {
 		return nil, err
 	}
-	info, err := sqliteDatabaseIdentity(canonical)
+	info, err := sqliteDatabaseIdentity(canonical, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +298,7 @@ func probeSQLitePossession(ctx context.Context, selectedPath string, identity *S
 	if err := requireSupportedLocalFilesystem(filepath.Dir(path)); err != nil {
 		return false, err
 	}
-	databaseInfo, err := sqliteDatabaseIdentity(path)
+	databaseInfo, err := sqliteDatabaseIdentity(path, nil)
 	if err != nil {
 		return false, err
 	}

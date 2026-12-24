@@ -155,6 +155,49 @@ func TestSQLiteFilePossessionRejectsHardLinkIdentity(t *testing.T) {
 	}
 }
 
+func TestSQLiteCreatedDatabaseReplacedDuringAcquisitionIsRefused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.db")
+	created, err := createSQLiteDatabaseFile(path)
+	if err != nil || created == nil {
+		t.Fatalf("create database file=%v err=%v", created, err)
+	}
+	if err := os.Rename(path, path+".created"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("another file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := sqliteDatabaseIdentity(path, created); info != nil || !isSQLitePossessionFailure(err, runtimestartupownership.AcquisitionPriorOwnerAmbiguous) {
+		t.Fatalf("replaced new database identity=%v error=%v, want prior_owner_ambiguous", info, err)
+	}
+	if err := created.Close(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("descriptor of the new database stayed open: %v", err)
+	}
+	if existing, err := createSQLiteDatabaseFile(path); existing != nil || err != nil {
+		t.Fatalf("existing database was opened: file=%v err=%v", existing, err)
+	}
+}
+
+func TestSQLiteRefusedDatabaseIdentityReleasesCoordinate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.db")
+	if err := os.WriteFile(path, nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := acquireSQLiteConstructionPossession(path); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("read-only database acquisition error=%v, want permission refusal", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	possession, err := acquireSQLiteConstructionPossession(path)
+	if err != nil {
+		t.Fatalf("refused acquisition kept the coordinate: %v", err)
+	}
+	if err := possession.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLiteProcessCapabilityFileIdentityReplacement(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "runtime.db")
