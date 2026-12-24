@@ -63,6 +63,7 @@ var forkRefusalReasons = map[string]forkRefusalReason{
 	"live fork source differs from its exact admitted bundle":                                             {"server", "the exact source of the run is no longer available"},
 	"live fork source is not pausable":                                                                    {"server", "the run is no longer in a state that can be paused"},
 	"live fork source requires its original admitted runtime":                                             {"server", "the runtime needed by the source run is not loaded"},
+	"live fork source runtime was unloaded before its work joined":                                        {"server", "the runtime needed by the source run is not loaded"},
 	"live predecessor requires its exact admitted runtime":                                                {"server", "the runtime that currently receives messages is not loaded"},
 	"live predecessor has a different admitted root":                                                      {"server", "the run receiving messages has a different source root"},
 	"entity_snapshot_metadata_unproven":                                                                   {"records", ""},
@@ -72,6 +73,9 @@ var forkRefusalReasons = map[string]forkRefusalReason{
 	"publication feeds do not share one committed revision":                                               {"records", ""},
 	"unsupported unrevisioned":                                                                            {"records", ""},
 	"live fork source changed during paused readback":                                                     {"records", ""},
+	"live fork source changed during pause readback":                                                      {"records", ""},
+	"run start requires a positive committed revision":                                                    {"records", ""},
+	"run start first-turn reference differs from immutable creation origin":                               {"records", ""},
 	"retained paused fork source":                                                                         {"records", ""},
 }
 

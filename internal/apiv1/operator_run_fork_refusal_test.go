@@ -162,7 +162,7 @@ func TestForkRefusalKeepsUnderlyingReasonsThroughAPIMapping(t *testing.T) {
 			return runlifecycle.LandingRun{}, false, nil
 		},
 	}
-	req := Request{ActorTokenID: "test-agent", Params: map[string]any{"source_run_id": runForkTestSourceRunID}}
+	req := Request{ActorTokenID: "test-agent", RequestHash: "exact-transport-hash", Params: map[string]any{"source_run_id": runForkTestSourceRunID}}
 	_, err := executeRunFork(t.Context(), req, opts, time.Time{})
 	var app *ApplicationError
 	if !errors.As(err, &app) || app.Code != BundleUnavailableCode || app.Retryable {
