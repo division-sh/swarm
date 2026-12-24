@@ -986,7 +986,12 @@ event_name: {literal: raw}
 		t.Helper()
 		all, err := listFullLifecycleEvents(ctx, p.rpc, run)
 		if err != nil {
-			t.Fatal(err)
+			select {
+			case <-p.exited:
+				t.Fatalf("event.list(%s) after readiness, process exited: %v; %v\n%s", name, p.waitError(), err, p.output.String())
+			default:
+				t.Fatalf("event.list(%s) after readiness, process not joined: %v\n%s", name, err, p.output.String())
+			}
 		}
 		matches := []fullLifecycleEvent{}
 		for _, event := range all {
@@ -1215,6 +1220,9 @@ event_name: {literal: raw}
 		control(p, "pause")
 		waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
 		stopHeldActivityProcess(t, p)
+		if strings.Contains(p.output.String(), "Swarm stopped because of an internal failure") {
+			t.Fatalf("ordinary stop reported an internal failure:\n%s", p.output.String())
+		}
 	case "shutdown":
 		stopHeldActivityProcess(t, p)
 	case "timeout_stop":
