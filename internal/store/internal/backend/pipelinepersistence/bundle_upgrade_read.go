@@ -20,6 +20,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/store/internal/backend/activityjournal"
 	"github.com/division-sh/swarm/internal/store/internal/backend/decisionpersistence"
+	"github.com/division-sh/swarm/internal/store/internal/backend/effectpersistence"
 	eventrecordpostgres "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/postgres"
 	eventrecordsqlite "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/sqlite"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/sourceadmission"
@@ -115,6 +116,10 @@ func readBundleUpgradeStateTx(ctx context.Context, tx *sql.Tx, owner bundleUpgra
 		}
 	}
 	state.Deliveries, err = owner.ReadActiveRunDeliverySnapshotsTx(ctx, tx, runID)
+	if err != nil {
+		return runbundle.UpgradeState{}, err
+	}
+	state.OpenTurnActors, err = effectpersistence.ReadUpgradeTurnActorsTx(ctx, tx, runID)
 	if err != nil {
 		return runbundle.UpgradeState{}, err
 	}

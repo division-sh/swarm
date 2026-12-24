@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/actors"
+	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/pinrouting"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
@@ -167,6 +168,7 @@ type UpgradeState struct {
 	RunID              string
 	Instances          []UpgradeInstance
 	Deliveries         []deliverylifecycle.Snapshot
+	OpenTurnActors     []agentidentity.Identity
 	Cards              []decisioncard.ListItem
 	CommittedGateCards []decisioncard.Card
 	Barriers           []fanoutbarrier.Barrier
@@ -284,6 +286,11 @@ func CheckUpgrade(ctx context.Context, current, candidate semanticview.Source, s
 	}
 	if err := check.waitingWork(state); err != nil {
 		return nil, err
+	}
+	for _, actor := range state.OpenTurnActors {
+		if err := check.openTurn(actor, state.Instances); err != nil {
+			return nil, err
+		}
 	}
 	for _, card := range state.Cards {
 		if err := check.card(card); err != nil {
@@ -501,11 +508,57 @@ func (c *upgradeCheck) openFeeds(feeds []UpgradeFeed, currentHash string) {
 	c.blockers = append(c.blockers, UpgradeBlocker{RunID: c.runID, Kind: "feed_open", Detail: text})
 }
 
+func (c *upgradeCheck) openTurn(actor agentidentity.Identity, instances []UpgradeInstance) error {
+	if actor.RunID != c.runID || actor.Validate() != nil {
+		return errors.New("bundle upgrade turn lacks its exact run and actor")
+	}
+	for _, instance := range instances {
+		flow := flowidentity.RunScopedFlowInstance{RunID: c.runID, Route: instance.Route}
+		if !flow.MatchesAgentRoute(actor) {
+			continue
+		}
+		route := events.RouteIdentity{FlowID: instance.FlowID, FlowInstance: instance.Route.InstancePath, EntityID: instance.EntityID}
+		c.removedAgent(actors.AgentConfig{ID: actor.AgentID(), FlowID: instance.FlowID, Identity: actor}, route,
+			"unfinished turn or provider call", "let it finish")
+		return nil
+	}
+	return errors.New("bundle upgrade turn lacks its exact stored instance")
+}
+
+func (c *upgradeCheck) removedAgent(agent actors.AgentConfig, route events.RouteIdentity, work, advice string) {
+	local, _, present := semanticview.ResolveAgentRegistryEntry(c.current, agent)
+	if !present {
+		return
+	}
+	if _, _, survives := semanticview.ResolveAgentRegistryEntry(c.candidate, agent); survives {
+		return
+	}
+	detail := fmt.Sprintf("agent %s has an %s. Put the previous files back, start and %s before taking the agent out.", agent.ID, work, advice)
+	c.blockers = append(c.blockers, UpgradeBlocker{RunID: c.runID, FlowInstance: route.FlowInstance, EntityID: route.EntityID,
+		Kind: "agent_work_open", Detail: detail, Location: upgradeLocation(c.current, route.FlowID, "agents", "["+strconv.Quote(local)+"]")})
+}
+
 func (c *upgradeCheck) card(card decisioncard.ListItem) error {
 	if card.RunID != c.runID {
 		return errors.New("bundle upgrade decision card belongs to another run")
 	}
-	if card.Status != "pending" || card.Anchor.Kind() != decisioncard.AnchorKindStageGate {
+	if card.Status != "pending" {
+		return nil
+	}
+	if card.Anchor.Kind() == decisioncard.AnchorKindHumanTask {
+		task, err := card.Anchor.HumanTask()
+		if err != nil {
+			return err
+		}
+		route := task.Source.Route()
+		if task.Source.Kind() == events.RoutingSourceRoot {
+			route.FlowID, route.FlowInstance = semanticview.RootExecutionFlowID(c.current), c.runID
+		}
+		c.removedAgent(actors.AgentConfig{ID: task.RequesterAgentID, FlowID: route.FlowID}, route,
+			"open question "+card.CardID, "answer the question")
+		return nil
+	}
+	if card.Anchor.Kind() != decisioncard.AnchorKindStageGate {
 		return nil
 	}
 	anchor, err := card.Anchor.StageGate()

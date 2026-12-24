@@ -341,6 +341,32 @@ func peekProviderRecoveryIDsTx(ctx context.Context, tx *sql.Tx, runID string, ac
 	return ids, nil
 }
 
+// ReadUpgradeTurnActorsTx observes the recovery set without taking ownership
+// or settling it. A completed origin is not work merely because its lifetime
+// has not yet been observed as settled.
+func ReadUpgradeTurnActorsTx(ctx context.Context, tx *sql.Tx, runID string) ([]agentidentity.Identity, error) {
+	ids, err := peekProviderRecoveryIDsTx(ctx, tx, runID, nil)
+	if err != nil {
+		return nil, err
+	}
+	var actors []agentidentity.Identity
+	seen := map[agentidentity.Identity]bool{}
+	for _, id := range ids {
+		row, err := peekRetainedTurnTx(ctx, tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if row.actor.RunID != runID {
+			return nil, errors.New("upgrade turn crosses its exact native run")
+		}
+		if !seen[row.actor] {
+			seen[row.actor] = true
+			actors = append(actors, row.actor)
+		}
+	}
+	return actors, nil
+}
+
 func prepareProviderRecoveryOwnershipTx(ctx context.Context, tx *sql.Tx, postgres bool, owner providerDrainDirectiveOwner, runID string, actor *agentidentity.Identity) (context.Context, error) {
 	ids, err := peekProviderRecoveryIDsTx(ctx, tx, runID, actor)
 	if err != nil {
