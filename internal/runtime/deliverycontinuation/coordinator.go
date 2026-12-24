@@ -158,7 +158,10 @@ func NewSelected(
 	if authority.Kind() != runtimedelivery.ExecutionAuthoritySelectedContractFork {
 		return nil, errors.New("selected delivery continuation coordinator requires selected execution authority")
 	}
-	if reconcile == nil || len(deferNode) > 1 {
+	if len(deferNode) > 1 {
+		return nil, errors.New("selected delivery continuation requires a single deferral rule")
+	}
+	if reconcile == nil {
 		return nil, errors.New("selected delivery continuation requires barrier reconciliation")
 	}
 	c, err := newCoordinator(store, authority, workOwner, dispatcher, report)
@@ -351,8 +354,8 @@ func (c *Coordinator) SelectedScanStamp() uint64 {
 	return c.selectedScanStamp
 }
 
-// SealQuietSelectedScans begins retirement only if no scan entered during or
-// after the quiet check. The caller still joins through Retire.
+// SealQuietSelectedScans requires the same completed exhaustive scan and no
+// subsequent work signal. The caller still joins through Retire.
 func (c *Coordinator) SealQuietSelectedScans(stamp uint64) bool {
 	c.mu.Lock()
 	if stamp != c.selectedScanStamp || len(c.selectedProviderRetries) != 0 ||
@@ -1196,7 +1199,17 @@ func (c *Coordinator) scan(ctx context.Context, exhaustive bool) (delay time.Dur
 	}
 	if quiet && !wake {
 		c.mu.Lock()
-		c.quietScanStamp, c.quietWakeVersion = c.selectedScanStamp, wakeVersion
+		// A continuation accepted during the pass may be outside its cursor.
+		for id, entry := range c.entries {
+			_, observed := seen[id]
+			if entry.state != ownershipTerminal && (!observed || entry.state != ownershipCoordinator) {
+				quiet = false
+				break
+			}
+		}
+		if quiet {
+			c.quietScanStamp, c.quietWakeVersion = c.selectedScanStamp, wakeVersion
+		}
 		c.mu.Unlock()
 	}
 	return next, wake, nil

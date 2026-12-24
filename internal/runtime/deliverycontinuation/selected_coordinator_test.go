@@ -79,6 +79,52 @@ func TestSelectedQuietSealJoinsExactProviderRecovery(t *testing.T) {
 	}
 }
 
+func TestSelectedQuietPassIncludesLateSibling(t *testing.T) {
+	normal, owner, cleanup := coordinatorTestAuthorityAndOwner(t)
+	defer cleanup()
+	selected, err := runtimedelivery.NewSelectedExecutionAuthority(normal.SourceArtifact(), uuid.NewString(), uuid.NewString(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := runtimedelivery.ContinuationItem{
+		DeliveryID: "session", Disposition: runtimedelivery.ClaimAcquired,
+		Snapshot: runtimedelivery.Snapshot{Authority: selected, Status: runtimedelivery.StatusPending, SubscriberClass: runtimedelivery.SubscriberNode},
+	}
+	sibling := runtimedelivery.ContinuationItem{DeliveryID: "sibling", Disposition: runtimedelivery.ClaimBusy}
+	first := runtimedelivery.ContinuationPage{Items: []runtimedelivery.ContinuationItem{node}}
+	last := runtimedelivery.ContinuationPage{Items: []runtimedelivery.ContinuationItem{sibling}, Exhausted: true}
+	store := &coordinatorTestStore{pages: []runtimedelivery.ContinuationPage{first, last}}
+	c, err := NewSelected(store, selected, owner, &coordinatorTestDispatcher{}, nil,
+		func(context.Context) error { return nil },
+		func(item runtimedelivery.ContinuationItem) (bool, error) { return item.DeliveryID == node.DeliveryID, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.started = true
+	pass := func(exhaustive bool) uint64 {
+		t.Helper()
+		if _, wake, err := c.scan(t.Context(), exhaustive); err != nil || wake || len(c.jobs) != 0 {
+			t.Fatalf("scan woke or dispatched the parked node: wake=%t err=%v", wake, err)
+		}
+		return c.SelectedScanStamp()
+	}
+	if c.SealQuietSelectedScans(pass(true)) || store.scanCalls() != 2 {
+		t.Fatal("late sibling did not block the seal")
+	}
+	last.Items[0].Disposition = runtimedelivery.ClaimTerminal
+	store.pages = []runtimedelivery.ContinuationPage{first, last}
+	stamp := pass(true)
+	c.Signal()
+	if c.SealQuietSelectedScans(stamp) {
+		t.Fatal("intervening signal did not invalidate the pass")
+	}
+	first.Exhausted = true
+	store.pages = []runtimedelivery.ContinuationPage{first, first}
+	if c.SealQuietSelectedScans(pass(false)) || !c.SealQuietSelectedScans(pass(true)) {
+		t.Fatal("only the completed exhaustive session-only pass can seal")
+	}
+}
+
 func TestSelectedContinuationUsesExactSelectedScanAndElection(t *testing.T) {
 	normal, owner, cleanup := coordinatorTestAuthorityAndOwner(t)
 	defer cleanup()

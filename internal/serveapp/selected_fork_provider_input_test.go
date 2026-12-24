@@ -172,19 +172,24 @@ func requireForkTelegramSend(t *testing.T, h *channelOnboardingE2EHarness, run, 
 
 func resumeForkTelegramSource(t *testing.T, h *channelOnboardingE2EHarness, child, original string) {
 	t.Helper()
+	resumeForkProviderSource(t, h.rpcEndpoint(), child, original)
+}
+
+func resumeForkProviderSource(t *testing.T, endpoint, child, original string) {
+	t.Helper()
 	for _, args := range [][]string{{"control", "pause", child}, {"control", "continue", original}} {
-		if _, stderr, code := runServedCLICommand(t, h.endpoint, args); code != 0 {
+		if _, stderr, code := runServedCLICommand(t, endpoint, args); code != 0 {
 			t.Fatalf("%s exit=%d: %s", args[1], code, stderr)
 		}
 	}
-	requireServedRunStatus(t, h.rpcEndpoint(), original, "live")
-	requireServedRunStatus(t, h.rpcEndpoint(), child, "paused")
+	requireServedRunStatus(t, endpoint, original, "live")
+	requireServedRunStatus(t, endpoint, child, "paused")
 	// Continue acknowledges the transition before the process finishes loading the run.
 	for deadline := time.Now().Add(servedProofPollDeadline); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		var result struct {
 			RuntimeReadiness *apiv1.RunRuntimeReadiness `json:"runtime_readiness"`
 		}
-		requireServedJSONRPCResult(t, h.rpcEndpoint(), "run.get", map[string]any{"run_id": original}, &result)
+		requireServedJSONRPCResult(t, endpoint, "run.get", map[string]any{"run_id": original}, &result)
 		if ready := result.RuntimeReadiness; ready != nil {
 			if ready.Ready {
 				return
@@ -197,9 +202,9 @@ func resumeForkTelegramSource(t *testing.T, h *channelOnboardingE2EHarness, chil
 	t.Fatal("continued original did not become ready")
 }
 
-func forkFinishedProviderEvent(t *testing.T, endpoint, original, event, selector string) string {
+func forkFinishedProviderEvent(t *testing.T, endpoint, original, event, selector string, extra ...string) string {
 	t.Helper()
-	out, stderr, code := runServedCLICommand(t, endpoint, []string{"run", "fork", original, selector, event, "--json"})
+	out, stderr, code := runServedCLICommand(t, endpoint, append([]string{"run", "fork", original, selector, event, "--json"}, extra...))
 	var child apiv1.RunForkExecutionResult
 	if code != 0 || json.Unmarshal([]byte(out), &child) != nil || child.SourceRunID != original ||
 		child.ForkRunID == original || child.ForkRunStatus != "live" || child.SourceRunStatus != "paused" || child.ForkEventID != event {

@@ -95,6 +95,19 @@ func TestServedWhatsAppSDKProcessHelper(t *testing.T) {
 	}
 	if gate := os.Getenv(accountForkGate); gate != "" {
 		installAccountForkGate(t, gate)
+	} else if release := os.Getenv(forkWhatsAppTransferGate); release != "" {
+		takeover := installIssue3214Takeover(t)
+		go func() {
+			<-takeover.entered
+			fmt.Fprintln(os.Stdout, forkWhatsAppTransferGate+" reached")
+			for t.Context().Err() == nil {
+				if _, err := os.Stat(release); err == nil {
+					takeover.release()
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
 	}
 	startServedNativeDiagnosticTrace(t)
 	host, _, err := net.SplitHostPort(config.Trust.Address)
