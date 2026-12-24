@@ -820,6 +820,7 @@ units:
     run: '^TestS.*$'
     required_children:
       TestStandingRootTreePublicRestartAndResetBothStores: [sqlite, postgres]
+      TestStandingBlockedFeedAllowsSourceChangeBothStores: [sqlite, postgres]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
@@ -849,6 +850,7 @@ units:
       TestGoldenAgentWorkloadRestartAndForcedKillOnBothBackends: [sqlite, postgres]
       TestGoldenNumericDataScatterParkRestartBothStores: [sqlite, postgres]
       TestGoldenNumericDataScatterParkRefusalBothStores: [sqlite, postgres]
+      TestGoldenOpenFeedRefusesSourceChangeBothStores: [sqlite, postgres]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
@@ -1038,7 +1040,9 @@ units:
   serveapp-publication-text:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^TestServedPublicationText.*$'
+    run: '^TestServed(PublicationText.*|ChangedFilesRecoversClaimedNodeBothStores)$'
+    required_children:
+      TestServedChangedFilesRecoversClaimedNodeBothStores: [sqlite, postgres]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
@@ -1053,7 +1057,7 @@ units:
   serveapp-journeys-a-c:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^TestServed[A-C].*$'
+    run: '^TestServed(?:[AB].*|C(?:|[^h].*|h(?:|[^a].*|a(?:|[^n].*|n(?:|[^g].*|g(?:|[^e].*|e(?:|[^d].*|d(?:|[^F].*|F(?:|[^i].*|i(?:|[^l].*|l(?:|[^e].*|e(?:|[^s].*|s(?:|[^R].*|R(?:|[^e].*|e(?:|[^c].*|c(?:|[^o].*|o(?:|[^v].*|v(?:|[^e].*|e(?:|[^r].*|r(?:|[^s].*|s(?:|[^C].*|C(?:|[^l].*|l(?:|[^a].*|a(?:|[^i].*|i(?:|[^m].*|m(?:|[^e].*|e(?:|[^d].*|d(?:|[^N].*|N(?:|[^o].*|o(?:|[^d].*|d(?:|[^e].*|e(?:|[^B].*|B(?:|[^o].*|o(?:|[^t].*|t(?:|[^h].*|h(?:|[^S].*|S(?:|[^t].*|t(?:|[^o].*|o(?:|[^r].*|r(?:|[^e].*|e(?:|[^s].*|s.+)))))))))))))))))))))))))))))))))))))))))$'
     required_children:
       TestServedCompatibleProviderFanOutWithSeparateReceiverDescriptionsBothStores: [default_sqlite, explicit_postgres]
       TestServedConnectedClosedValueDeliveryBothStores: [sqlite/fan_out, sqlite/compute, sqlite/constructor, sqlite/http, sqlite/retained_join, postgres/fan_out, postgres/compute, postgres/constructor, postgres/http, postgres/retained_join]
@@ -1070,7 +1074,7 @@ units:
   serveapp-journeys-d-l:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^TestServed[D-L].*$'
+    run: '^Test(Served(?:[D-HJ-L].*|I(?:|[^n].*|n(?:|[^t].*|t(?:|[^e].*|e(?:|[^r].*|r(?:|[^r].*|r(?:|[^u].*|u(?:|[^p].*|p(?:|[^t].*|t(?:|[^e].*|e(?:|[^d].*|d(?:|[^U].*|U(?:|[^n].*|n(?:|[^c].*|c(?:|[^a].*|a(?:|[^l].*|l(?:|[^l].*|l(?:|[^e].*|e(?:|[^d].*|d(?:|[^A].*|A(?:|[^g].*|g(?:|[^e].*|e(?:|[^n].*|n(?:|[^t].*|t(?:|[^T].*|T(?:|[^u].*|u(?:|[^r].*|r(?:|[^n].*|n(?:|[^D].*|D(?:|[^e].*|e(?:|[^a].*|a(?:|[^d].*|d(?:|[^L].*|L(?:|[^e].*|e(?:|[^t].*|t(?:|[^t].*|t(?:|[^e].*|e(?:|[^r].*|r(?:|[^s].*|s(?:|[^B].*|B(?:|[^o].*|o(?:|[^t].*|t(?:|[^h].*|h(?:|[^S].*|S(?:|[^t].*|t(?:|[^o].*|o(?:|[^r].*|r(?:|[^e].*|e(?:|[^s].*|s.+))))))))))))))))))))))))))))))))))))))))))))))))))$'
     required_children:
       TestServedDecisionNodeRestartBothStores: [sqlite/before_followup, sqlite/after_followup, sqlite/normal_stop, sqlite/activity_request, sqlite/agent_unbegun, sqlite/agent_begun, postgres/before_followup, postgres/after_followup, postgres/normal_stop, postgres/activity_request, postgres/agent_unbegun, postgres/agent_begun]
       TestServedFieldlessGateDeferralBothStores: [default_sqlite/fields=false, default_sqlite/fields=true, explicit_postgres/fields=false, explicit_postgres/fields=true]
@@ -1104,7 +1108,9 @@ units:
   serveapp-selected:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^TestSelectedFork(Receiver.*|Required.*)$'
+    run: '^Test(SelectedFork(Receiver.*|Required.*)|ServedInterruptedUncalledAgentTurnDeadLettersBothStores)$'
+    required_children:
+      TestServedInterruptedUncalledAgentTurnDeadLettersBothStores: [sqlite, postgres, sqlite_changed, postgres_changed, sqlite_paused, postgres_paused, sqlite_waiting, postgres_waiting, sqlite_waiting_paused, postgres_waiting_paused]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full

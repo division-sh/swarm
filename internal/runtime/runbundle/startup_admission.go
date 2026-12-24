@@ -37,10 +37,12 @@ type UpgradeReader interface {
 // Sources retain declarations, not an admission result. The transition rereads
 // domain state and derives the affected runs before performing any mutation.
 type UpgradePlan struct {
-	BundleHash  string                         `json:"bundle_hash"`
-	Runs        map[string]string              `json:"runs"`
-	Sources     map[string]semanticview.Source `json:"-"`
-	CardCadence decisioncard.CadencePolicy     `json:"card_cadence"`
+	RecoveryDisabled bool `json:"-"`
+	recoveryRun      string
+	BundleHash       string                         `json:"bundle_hash"`
+	Runs             map[string]string              `json:"runs"`
+	Sources          map[string]semanticview.Source `json:"-"`
+	CardCadence      decisioncard.CadencePolicy     `json:"card_cadence"`
 }
 
 func AdmitPinnedSources(ctx context.Context, reader UpgradeReader, candidate semanticview.Source, load func(context.Context, sourceartifact.RootAdmissionReference) (semanticview.Source, error)) (*UpgradePlan, error) {
@@ -95,7 +97,17 @@ func admitPinnedSources(ctx context.Context, reader UpgradeReader, candidate sem
 	return plan, nil
 }
 
-func checkRunUpgrade(ctx context.Context, reader UpgradeReader, current, candidate semanticview.Source, runID, hash string, moved, observeOpen bool) ([]UpgradeBlocker, error) {
+// A configured preview still sees the predecessor stamp. Check the projected
+// work before installing the source, then repeat against the locked reread.
+func (p *UpgradePlan) CheckDeliveryRecovery(disabled bool) error {
+	p.RecoveryDisabled = disabled
+	if disabled && p.recoveryRun != "" {
+		return fmt.Errorf("runtime.recovery_on_startup=false but persisted runtime-owned work exists: deliveries for run %s", p.recoveryRun)
+	}
+	return nil
+}
+
+func checkRunUpgrade(ctx context.Context, reader UpgradeReader, current, candidate semanticview.Source, runID, hash string, moved, observeOpen bool, plan *UpgradePlan) ([]UpgradeBlocker, error) {
 	activities, err := reader.ReadBundleUpgradeActivities(ctx, runID, current, moved)
 	if err != nil {
 		return nil, err
@@ -108,11 +120,25 @@ func checkRunUpgrade(ctx context.Context, reader UpgradeReader, current, candida
 	if err != nil {
 		return nil, runtimefailures.Wrap(runtimefailures.ClassDependencyUnavailable, "pinned_source_reader_unavailable", "run-bundle", "admit_sources", nil, err)
 	}
+	if state.NonStanding && plan.recoveryRun == "" {
+		for _, delivery := range state.Deliveries {
+			if delivery.Authority.Kind() == deliverylifecycle.ExecutionAuthorityNormalRuntime && AwaitingAdoption(delivery) {
+				plan.recoveryRun = runID
+				break
+			}
+		}
+	}
 	stranded, err := CheckUpgrade(ctx, current, candidate, state)
 	if err != nil {
 		return nil, err
 	}
 	return append(blockers, stranded...), nil
+}
+
+// A claimed agent is owned by turn recovery, not by the successor pass.
+func AwaitingAdoption(delivery deliverylifecycle.Snapshot) bool {
+	return delivery.Status == deliverylifecycle.StatusPending || delivery.Status == deliverylifecycle.StatusFailed ||
+		(delivery.Status == deliverylifecycle.StatusInProgress && delivery.SubscriberClass == deliverylifecycle.SubscriberNode)
 }
 
 func upgradeSourceReference(source semanticview.Source) (sourceartifact.RootAdmissionReference, error) {
@@ -137,6 +163,7 @@ func upgradeSourceReference(source semanticview.Source) (sourceartifact.RootAdmi
 // UpgradeState contains ordinary domain readbacks from one selected-store cut.
 // It grants neither mutation authority nor permission to change a run's source.
 type UpgradeState struct {
+	NonStanding        bool
 	RunID              string
 	Instances          []UpgradeInstance
 	Deliveries         []deliverylifecycle.Snapshot
@@ -175,7 +202,7 @@ func (p *UpgradePlan) inspectRun(ctx context.Context, reader UpgradeReader, cand
 	}
 	p.Sources[available.BundleHash] = current
 	moved := available.BundleHash != p.BundleHash
-	blockers, err := checkRunUpgrade(ctx, reader, current, candidate, available.RunID, p.BundleHash, moved, observeOpen)
+	blockers, err := checkRunUpgrade(ctx, reader, current, candidate, available.RunID, p.BundleHash, moved, observeOpen, p)
 	if moved && err == nil {
 		p.Runs[available.RunID] = available.BundleHash
 	}
