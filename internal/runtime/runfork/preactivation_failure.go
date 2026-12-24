@@ -45,6 +45,11 @@ func MarkForkFailureSeat(cause error, reason string) error {
 func NewPreactivationFailure(cause error) ForkOperationFailure {
 	var reasons []string
 	collectForkFailure(cause, forkWorkFailed, &reasons)
+	// Reconciliation after a refusal can observe retirement still in progress.
+	// It explains a refusal on its own, not a separate failure of the fork.
+	if len(reasons) > 1 {
+		reasons = slices.DeleteFunc(reasons, func(reason string) bool { return reason == forkRetirementPending })
+	}
 	return ForkOperationFailure{Code: preactivationFailureCode, Reason: strings.Join(reasons, "; ")}
 }
 
