@@ -28,6 +28,8 @@ type HiveFetchError struct {
 	page  string
 }
 
+func (e *HiveFetchError) Cause() string { return e.cause }
+
 func (e *HiveFetchError) Error() string {
 	return fmt.Sprintf("Could not reach the Hive: %s. Nothing was changed. Try again, or copy the folder from %s.", e.cause, e.page)
 }
