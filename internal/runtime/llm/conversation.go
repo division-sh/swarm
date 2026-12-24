@@ -219,21 +219,21 @@ func (c *Conversation) stepManaged(ctx context.Context, draft agentframe.TurnDra
 	if err := c.ensureSession(ctx); err != nil {
 		return nil, err
 	}
-	resp, found, err := c.recoverManagedCompletionContinuation(ctx)
-	if err != nil {
-		if !found || !committedCompletionCleanup(resp, err) {
-			return nil, err
+	// An interrupted call owns its exact settled parent. Do not separately
+	// project that parent as a new continuation under the incoming source.
+	resp, resumeFound, err := c.recoverInterruptedProviderCall(ctx, nil)
+	var found bool
+	if !resumeFound && err == nil {
+		resp, found, err = c.recoverManagedCompletionContinuation(ctx)
+		if err != nil {
+			if !found || !committedCompletionCleanup(resp, err) {
+				return nil, err
+			}
+			recordCompletionCleanup(resp, err)
+			err = nil
 		}
-		recordCompletionCleanup(resp, err)
-		err = nil
 	}
-	resumed, resumeFound, resumeErr := c.recoverInterruptedProviderCall(ctx, resp)
-	if resumeErr != nil {
-		return resumed, resumeErr
-	}
-	if resumeFound {
-		resp, err = resumed, nil
-	} else if found {
+	if found {
 		c.adoptRecoveredCompletion(resp)
 		if resp.completionSuccessor != nil {
 			if c.causalEvent == nil {
@@ -250,7 +250,7 @@ func (c *Conversation) stepManaged(ctx context.Context, draft agentframe.TurnDra
 			c.pendingAsync = nil
 			return &terminal, nil
 		}
-	} else {
+	} else if !resumeFound && err == nil {
 		if err := c.prepareManagedSession(ctx); err != nil {
 			return nil, err
 		}

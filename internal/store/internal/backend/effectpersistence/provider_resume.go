@@ -15,6 +15,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/managedexecution"
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
+	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	runtimellm "github.com/division-sh/swarm/internal/runtime/llm"
 	storemanagedcapability "github.com/division-sh/swarm/internal/store/internal/backend/managedcapability"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
@@ -243,8 +244,14 @@ func loadProviderCallResumeTx(ctx context.Context, tx *sql.Tx, postgres bool, re
 		return result, fmt.Errorf("provider resume requires normal or selected agent authority")
 	}
 	same, err := agentidentity.Equal(identity, frame.Session.AgentIdentity)
-	if err != nil || !same || journal.SourceHash != bundleHash || req.Memory != journal.Call.Memory ||
+	if err != nil || !same || req.Memory != journal.Call.Memory ||
 		(req.Memory.Enabled && req.SessionID != journal.Call.SessionID) {
+		return result, fmt.Errorf("provider resume current source, actor or session contradicts its predecessor")
+	}
+	if journal.SourceHash != bundleHash {
+		if req.Authority.Kind == runtimeeffects.AuthorityNormalAgent {
+			return result, runtimefailures.NewDetail("effect_recovery_outcome_unconfirmed", "llm-conversation", "compare_provider_resume", map[string]any{"changed_files": true})
+		}
 		return result, fmt.Errorf("provider resume current source, actor or session contradicts its predecessor")
 	}
 	if completed, err := providerResumeDecisionRecordedTx(ctx, tx, !postgres, recovered, *journal, now); err != nil || completed {
