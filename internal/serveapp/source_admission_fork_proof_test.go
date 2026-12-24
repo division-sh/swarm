@@ -241,6 +241,7 @@ func Test2376ForkSourceAndPinsFollowSourceRunBothStores(t *testing.T) {
 				return caps, err
 			}
 			t.Cleanup(func() { buildSelectedAPICapabilities = previous })
+			journey := observeForkJourney(t, backend == "postgres")
 			rootC := copy2376ForkSourceWithFeed(t)
 			write2376SourceFile(t, rootC, "README.md", "Stored target C.\n")
 			opts, start := lifecycleRestartHarness(t, backend, rootC)
@@ -382,7 +383,7 @@ func Test2376ForkSourceAndPinsFollowSourceRunBothStores(t *testing.T) {
 						args = append(args, "--source", rootC)
 						want = hashC
 					}
-					out, errOut, code := runServedCLICommand(t, servedB.Endpoint, args)
+					out, errOut, code, _ := journey.cli(t, servedB.Endpoint, p.runID, p.frontierID, args)
 					if code != 0 {
 						t.Fatalf("fork=%d %s / %s", code, out, errOut)
 					}
