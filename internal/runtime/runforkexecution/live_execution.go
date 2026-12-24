@@ -1,6 +1,7 @@
 package runforkexecution
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -568,10 +569,7 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 	out.Activation = activation
 	if !out.Activation.Activated {
 		out.handoffUnacknowledged = true
-		if err == nil {
-			err = errors.New("native activation returned no result")
-		}
-		return out, err
+		return out, cmp.Or(err, errors.New("native activation returned no result"))
 	}
 	if p.forkOperation != nil {
 		record, found, _, projectionErr := p.owner.observeSelectedForkOperation(ctx, *p.forkOperation, p.operation)
