@@ -54,7 +54,7 @@ func TestPausedStartupBreakerDispatchBothStores(t *testing.T) {
 			copyReleaseTree(t, filepath.Join(fixture, "registry"), filepath.Join(spec.Source, "registry"))
 			writeReleaseFile(t, filepath.Join(spec.Source, "schema.yaml"), `stages:
   pending:
-    timers: [{after: 6s, advances_to: next}]
+    timers: [{after: 20s, advances_to: next}]
   next: {}
 inputs: [task.requested, inbound.simple.raw, company.registered]
 outputs: [inbound.simple.raw, proof.answered, poll.tick]
@@ -64,7 +64,7 @@ connect:
     to: registry
     resolution: select-or-create
 schedules:
-  poll: {every: 5s, emit: poll.tick}
+  poll: {every: 12s, emit: poll.tick}
 `)
 			writeReleaseFile(t, filepath.Join(spec.Source, "events.yaml"), "task.requested:\n  note: text\nproof.answered:\npoll.tick:\ncompany.registered:\n  _key: slug\n  slug: text\n  name: text\n  eng_roles: integer\n")
 			writeReleaseFile(t, filepath.Join(spec.Source, "nodes.yaml"), "observer:\n  poll.tick:\n    emit: {event: proof.answered}\n")
@@ -183,7 +183,9 @@ schedules:
 			if !strings.Contains(reply, "restart of Swarm") {
 				t.Fatal(reply)
 			}
-			time.Sleep(time.Until(next.Add(5*time.Second)) + 300*time.Millisecond)
+			// The stage timer falls between the first and second poll ticks.
+			const cadence = 12 * time.Second
+			time.Sleep(time.Until(next.Add(cadence)) + 300*time.Millisecond)
 			check("after continue")
 			if err := p.stopAndWait(goldenShutdownGrace); err != nil {
 				t.Fatal(err)
@@ -219,7 +221,7 @@ schedules:
 						ticks[e.EventID] = true
 					}
 				}
-				for due := next; !due.After(until); due = due.Add(5 * time.Second) {
+				for due := next; !due.After(until); due = due.Add(cadence) {
 					if !ticks[genericschedule.OccurrenceEventID(fmt.Sprint(clock["activation_id"]), due)] {
 						return false, nil
 					}
