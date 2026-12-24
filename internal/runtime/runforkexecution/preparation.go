@@ -150,11 +150,11 @@ func validateSelectedForkRecoveryRequest(req SelectedContractExecutionRequest) e
 // Prepare admits process-owned, non-executable selected work. The caller must
 // Close it on every path; only the execution owner can bind it to concrete work.
 func (o SelectedContractExecutionOwner) Prepare(ctx context.Context, req SelectedContractExecutionRequest) (_ *PreparedSelectedFork, finalErr error) {
-	return o.prepareWithOperation(ctx, req, nil)
+	return o.prepareWithOperationForRefresh(ctx, req, nil, nil, false)
 }
 
 func (o SelectedContractExecutionOwner) prepareWithOperation(ctx context.Context, req SelectedContractExecutionRequest, operation *selectedContractOperation) (_ *PreparedSelectedFork, finalErr error) {
-	return o.prepareWithOperationForRefresh(ctx, req, operation, nil)
+	return o.prepareWithOperationForRefresh(ctx, req, operation, nil, req.Recovery == nil)
 }
 
 func (o SelectedContractExecutionOwner) refreshPrepared(ctx context.Context, req SelectedContractExecutionRequest, previous *PreparedSelectedFork) (*PreparedSelectedFork, error) {
@@ -164,10 +164,10 @@ func (o SelectedContractExecutionOwner) refreshPrepared(ctx context.Context, req
 	if err := previous.releaseUnboundResources(); err != nil {
 		return nil, err
 	}
-	return o.prepareWithOperationForRefresh(ctx, req, previous.operation, previous)
+	return o.prepareWithOperationForRefresh(ctx, req, previous.operation, previous, false)
 }
 
-func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx context.Context, req SelectedContractExecutionRequest, operation *selectedContractOperation, previous *PreparedSelectedFork) (_ *PreparedSelectedFork, finalErr error) {
+func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx context.Context, req SelectedContractExecutionRequest, operation *selectedContractOperation, previous *PreparedSelectedFork, inspectPins bool) (_ *PreparedSelectedFork, finalErr error) {
 	if err := validateSelectedForkRecoveryRequest(req); err != nil {
 		return nil, err
 	}
@@ -270,7 +270,7 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 		return nil, err
 	}
 	fresh := previous == nil && req.Recovery == nil
-	if err := inspectSelectedPreparationReplay(ctx, ports.fork, plan, loadedSource.SourceArtifactFact.BundleHash(), req.DataPinOverrides, fresh); err != nil {
+	if err := inspectSelectedPreparationReplay(ctx, ports.fork, plan, loadedSource.SourceArtifactFact.BundleHash(), req.DataPinOverrides, fresh && inspectPins); err != nil {
 		return nil, err
 	}
 	routeTopology, err := BuildSelectedContractRouteTopology(SelectedContractRouteTopologyRequest{
