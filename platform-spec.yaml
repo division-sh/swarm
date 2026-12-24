@@ -6228,15 +6228,18 @@ engine:
           runtime readiness; MCP execution additionally requires an exact admitted turn context. Failure at any phase fails
           startup and consumes existing lifecycle/route/start-failure compensation; it cannot degrade into public readiness or
           affect another source.
-      auto_emit: Flow schemas may declare auto_emit_on_create. When the platform creates an instance, it automatically emits
-        the declared event after the exact route and complete declared-agent topology are verified and initial timers are
-        armed. Event ID, lineage, payload, execution mode, delivery context, and occurrence time belong to the durable
-        readiness plan. One selected-store operation atomically appends the admitted event and records its durable completion
-        under the locked run/instance lifecycle; publication dispatch is post-commit. Exact duplicate semantics make replay
-        exactly once. Before that completion, source revision rebuilds the occurrence only from the revised schema, persisted
-        instance config, and the plan's exact trigger lineage. It never republishes stale event type/schema/payload facts and
-        never invents lineage for a newly introduced auto-emit. Conflicting duplicates do not auto-emit. This bootstraps the
-        flow without requiring an external trigger.
+      auto_emit: A flow schema may declare auto_emit_on_create when the flow or a flow above it has a key (`instance`).
+        Anywhere else, verify and startup refuse the field with its file and line, because startup construction has no
+        creating event; in a project with a single flow, a timer on the first stage sends an event at startup instead.
+        When the platform creates an instance, it automatically emits the declared event after the exact route and
+        complete declared-agent topology are verified and initial timers are armed. Event ID, lineage, payload,
+        execution mode, delivery context, and occurrence time belong to the durable readiness plan. One selected-store
+        operation atomically appends the admitted event and records its durable completion under the locked run/instance
+        lifecycle; publication dispatch is post-commit. Exact duplicate semantics make replay exactly once. Before that
+        completion, source revision rebuilds the occurrence only from the revised schema, persisted instance config, and
+        the plan's exact trigger lineage. It never republishes stale event type/schema/payload facts and never invents
+        lineage for a newly introduced auto-emit. Conflicting duplicates do not auto-emit. This bootstraps an instance
+        created for a key without requiring a second trigger.
       auto_emit_revision_boundary: >
         Only the explicitly admitted source-revision transaction may replace the complete un-emitted creation plan.
         It constructs the declaration, schema, source, validated payload and final business publication identity before
