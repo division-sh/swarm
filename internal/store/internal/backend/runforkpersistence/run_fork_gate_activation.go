@@ -11,12 +11,16 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/activityidentity"
+	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/attemptgeneration"
 	decisioncard "github.com/division-sh/swarm/internal/runtime/decisioncard"
+	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/gateruntime"
 	"github.com/division-sh/swarm/internal/runtime/loopruntime"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
+	"github.com/division-sh/swarm/internal/runtime/runforkreadiness"
 	"github.com/division-sh/swarm/internal/runtime/semanticvalue"
+	"github.com/division-sh/swarm/internal/store/internal/backend/decisionpersistence"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	privaterunlifecycle "github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle"
 )
@@ -28,6 +32,8 @@ type runForkDecisionMaterializer interface {
 	SupersedeStageTx(context.Context, *mutationprotocol.Attempt, string, string, string, string, time.Time) (bool, error)
 	LoadProposedEffectTx(context.Context, *mutationprotocol.Attempt, string, bool) (decisioncard.ProposedEffectContinuation, error)
 	InsertProposedEffectTx(context.Context, *mutationprotocol.Attempt, decisioncard.Card, decisioncard.ProposedEffectContinuation) (bool, error)
+	LoadHumanTaskContinuationTx(context.Context, *mutationprotocol.Attempt, string) (decisioncard.HumanTaskContinuation, error)
+	InsertHumanTaskTx(context.Context, *mutationprotocol.Attempt, decisioncard.Card, decisioncard.HumanTaskContinuation) (bool, error)
 }
 
 func materializeRunForkDecisionCards(ctx context.Context, decisions runForkDecisionMaterializer, attempt *mutationprotocol.Attempt, forkRunID string, target contracts.BundleIdentity, projection runfork.EntityProjection, bindings []runForkGateActivationBinding, now time.Time, changes *privaterunlifecycle.ChannelCardChanges) error {
@@ -449,4 +455,190 @@ func forkDecisionCardExecutionSource(source events.RoutingSource, flowInstance, 
 	default:
 		return events.RoutingSource{}, fmt.Errorf("fork decision-card source kind %q is not an execution source", source.Kind().StorageCode())
 	}
+}
+
+func materializeRunForkHumanTasks(ctx context.Context, attempt *mutationprotocol.Attempt, decisions runForkDecisionMaterializer, plan runfork.RunForkPlan, projection runforkreadiness.Projection, childRunID string, target contracts.BundleIdentity, now time.Time, historical bool, changes *privaterunlifecycle.ChannelCardChanges) error {
+	ids, err := decisionpersistence.ForkHumanTaskIDsTx(ctx, attempt, plan.SourceRunID, historical)
+	if err != nil {
+		return err
+	}
+	var cut humanTaskForkCut
+	type requester struct{ flow, name string }
+	declared := make(map[requester]bool, len(projection.Blueprints))
+	for _, actor := range projection.Blueprints {
+		declared[requester{actor.Config.FlowID, actor.Identity.AgentID()}] = true
+	}
+	if historical && len(ids) != 0 {
+		cut, err = newHumanTaskForkCut(plan)
+		if err != nil {
+			return err
+		}
+	}
+	for _, id := range ids {
+		card, err := decisions.LoadTx(ctx, attempt, id, false)
+		if err != nil {
+			return err
+		}
+		continuation, err := decisions.LoadHumanTaskContinuationTx(ctx, attempt, id)
+		if err != nil {
+			return err
+		}
+		if historical && !cut.certainlyOpen(card, continuation) {
+			continue
+		}
+		// Global task scope does not change the requesting agent's owning flow.
+		anchor, err := card.Anchor.HumanTask()
+		if err != nil {
+			return err
+		}
+		if !declared[requester{anchor.Source.Route().FlowID, anchor.RequesterAgentID}] {
+			continue
+		}
+		child, projected, err := forkPendingHumanTask(plan, card, continuation, childRunID, target, now)
+		if err != nil {
+			return fmt.Errorf("project fork human task %s: %w", id, err)
+		}
+		changed, err := decisions.InsertHumanTaskTx(ctx, attempt, child, projected)
+		if err != nil {
+			return fmt.Errorf("insert fork human task %s: %w", id, err)
+		}
+		changes.Changed = changes.Changed || changed
+	}
+	return nil
+}
+
+type humanTaskForkCut struct {
+	events     map[string]bool
+	deliveries map[string][]runfork.RunForkPendingWork
+}
+
+func newHumanTaskForkCut(plan runfork.RunForkPlan) (humanTaskForkCut, error) {
+	ids, ok := plan.HistoricalEventIDs(plan.ForkPoint.Revision)
+	if !ok {
+		return humanTaskForkCut{}, fmt.Errorf("human-task selection requires the fixed fork cut")
+	}
+	cut := humanTaskForkCut{events: make(map[string]bool, len(ids)), deliveries: make(map[string][]runfork.RunForkPendingWork)}
+	for _, id := range ids {
+		cut.events[id] = true
+	}
+	for _, delivery := range plan.PendingWork {
+		if delivery.DeliveryID != "" && delivery.DeliveryRoute.Recipient.IsAgent() {
+			cut.deliveries[delivery.EventID] = append(cut.deliveries[delivery.EventID], delivery)
+		}
+	}
+	return cut, nil
+}
+
+func (c humanTaskForkCut) certainlyOpen(card decisioncard.Card, continuation decisioncard.HumanTaskContinuation) bool {
+	if !c.events[continuation.SourceEventID] || c.events[card.DecisionEventID] || c.events[continuation.OutcomeEventID] ||
+		card.Status == decisioncard.StatusSuperseded || continuation.State == decisioncard.HumanTaskContinuationSuperseded {
+		return false
+	}
+	if (card.Status == decisioncard.StatusDecided && card.DecisionEventID == "") ||
+		(card.Status == decisioncard.StatusExpired && continuation.OutcomeEventID == "") {
+		return false
+	}
+	anchor, err := card.Anchor.HumanTask()
+	if err != nil {
+		return false
+	}
+	var match *runfork.RunForkPendingWork
+	for _, delivery := range c.deliveries[continuation.SourceEventID] {
+		if delivery.EventName == string(events.EventTypePlatformAgentDirective) || !matchesForkHumanTaskRequester(card.RunID, anchor, delivery.DeliveryRoute) {
+			continue
+		}
+		if match != nil {
+			return false
+		}
+		match = &delivery
+	}
+	return match != nil && match.SourceExecution.Started &&
+		(match.Status == string(deliverylifecycle.StatusDelivered) || match.Status == string(deliverylifecycle.StatusDeadLetter))
+}
+
+func matchesForkHumanTaskRequester(runID string, task decisioncard.HumanTaskAnchor, route events.DeliveryRoute) bool {
+	identity, requester := route.AgentIdentity, task.Source.Route()
+	if identity.RunID != runID || identity.AgentID() != task.RequesterAgentID || route.Recipient.ID() != task.RequesterAgentID {
+		return false
+	}
+	if identity.Route.Presence == agentidentity.RouteRoot {
+		if requester.FlowID != "." || requester.FlowInstance != runID {
+			return false
+		}
+	} else if identity.Route.InstancePath != requester.FlowInstance || identity.Route.ScopeKey != requester.FlowID {
+		return false
+	}
+	if route.Target.Empty() {
+		return requester.EntityID == ""
+	}
+	return route.Target.Route() == requester
+}
+
+func forkPendingHumanTask(plan runfork.RunForkPlan, card decisioncard.Card, continuation decisioncard.HumanTaskContinuation, childRunID string, target contracts.BundleIdentity, now time.Time) (decisioncard.Card, decisioncard.HumanTaskContinuation, error) {
+	fail := func(err error) (decisioncard.Card, decisioncard.HumanTaskContinuation, error) {
+		return decisioncard.Card{}, decisioncard.HumanTaskContinuation{}, err
+	}
+	if card.RunID != plan.SourceRunID {
+		return fail(fmt.Errorf("fork human task requires its exact source run"))
+	}
+	if err := continuation.Validate(card); err != nil {
+		return fail(err)
+	}
+	anchor, err := card.Anchor.HumanTask()
+	if err != nil {
+		return fail(err)
+	}
+	anchor.Source, err = runfork.ProjectProducerOwnership(plan.SourceRunID, childRunID, anchor.Source)
+	if err != nil {
+		return fail(err)
+	}
+	if anchor.Scope.FlowInstance == plan.SourceRunID {
+		anchor.Scope.FlowInstance = childRunID
+	}
+	if anchor.Scope.EntityID == plan.SourceRunID {
+		anchor.Scope.EntityID = childRunID
+	}
+	anchor.OperationID, err = decisioncard.NewHumanTaskOperationID(childRunID, "forked_from:"+anchor.OperationID.String())
+	if err != nil {
+		return fail(err)
+	}
+	replyID, err := projectRunForkReplyReference(plan.SourceRunID, childRunID, plan.ReplyContexts, continuation.ReplyContextID)
+	if err != nil {
+		return fail(err)
+	}
+	child := card
+	child.Anchor, err = decisioncard.NewHumanTaskAnchor(anchor)
+	if err != nil {
+		return fail(err)
+	}
+	child.CardID, child.RunID = decisioncard.HumanTaskCardID(childRunID, anchor.OperationID), childRunID
+	child.BundleHash, child.WorkflowVersion = target.BundleHash, target.WorkflowVersion
+	child.Fields, child.Verdict, child.DecidedBy = semanticvalue.EmptyObject(), "", ""
+	child.DecidedAt, child.DeferredUntil = time.Time{}, time.Time{}
+	child.DecisionEventID, child.SupersededReason = "", ""
+	child.DeliveryReceiptID, child.DeliveryRenderHash = "", ""
+	requestEventID := activityidentity.ForkLineageEventID(childRunID, continuation.SourceEventID)
+	provenance := []struct{ key, id string }{
+		{"forked_from_card_id", card.CardID}, {"logical_operation_id", anchor.OperationID.String()}, {"source_event_id", requestEventID},
+	}
+	for _, entry := range provenance {
+		id, _ := semanticvalue.String(entry.id)
+		child.Provenance, err = child.Provenance.With(entry.key, id)
+		if err != nil {
+			return fail(err)
+		}
+	}
+	child, err = decisioncard.New(child)
+	if err != nil {
+		return fail(err)
+	}
+	// The admitted request time, deadline and weekly window travel together.
+	child.UpdatedAt = decisioncard.CanonicalTimestamp(now)
+	continuation.CardID, continuation.RunID = child.CardID, childRunID
+	continuation.RequesterRoute, continuation.ReplyContextID = anchor.Source.Route(), replyID
+	continuation.SourceEventID, continuation.OutcomeEventID = requestEventID, ""
+	continuation.DeferredUntil, continuation.DeferCause = time.Time{}, ""
+	continuation.State, continuation.RequeueCount = decisioncard.HumanTaskContinuationPending, 0
+	continuation.UpdatedAt = child.UpdatedAt
+	return child, continuation, continuation.Validate(child)
 }

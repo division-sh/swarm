@@ -54,6 +54,7 @@ type runForkSelectedContractMaterializationPort struct {
 	workflowTimers        runForkWorkflowTimerMaterializationOwner
 	arrivalSchedules      runForkArrivalJoinMaterializationOwner
 	replies               runForkReplyContextOwner
+	humanTasks            runForkDecisionMaterializer
 	now                   func() time.Time
 }
 
@@ -84,7 +85,7 @@ func materializeRunForkForSelectedContractExecution(ctx context.Context, req run
 	if port.requireCurrent == nil || port.runMutation == nil || port.plan == nil ||
 		port.deliveries == nil || port.loadSource == nil || port.activeForkSource == nil || port.admitProfile == nil || port.loadSnapshot == nil ||
 		port.requireProfile == nil || port.durableData == nil || port.insertRun == nil || port.ensureProfile == nil ||
-		port.materializeEntity == nil || port.materializeBarriers == nil || port.workflowTimers == nil || port.arrivalSchedules == nil || port.replies == nil || port.now == nil {
+		port.materializeEntity == nil || port.materializeBarriers == nil || port.workflowTimers == nil || port.arrivalSchedules == nil || port.replies == nil || port.humanTasks == nil || port.now == nil {
 		return runfork.RunForkMaterialization{}, fmt.Errorf("selected-contract fork materialization operations are incomplete")
 	}
 	if err := port.requireCurrent(); err != nil {
@@ -249,7 +250,11 @@ func materializeRunForkForSelectedContractExecution(ctx context.Context, req run
 		if err != nil {
 			return err
 		}
-		workflowStates, err := selectedContractAdmittedWorkflowStates(txctx, tx, plan, forkRunID, req.Readiness)
+		projection, err := req.Readiness.Projection()
+		if err != nil {
+			return err
+		}
+		workflowStates, err := selectedContractAdmittedWorkflowStates(txctx, tx, plan, forkRunID, req.Readiness, projection)
 		if err != nil {
 			return err
 		}
@@ -384,6 +389,10 @@ func materializeRunForkForSelectedContractExecution(ctx context.Context, req run
 			if err := port.materializeEntity(forkCtx, tx, attempt, forkMutationSource, forkRunID, target, plan, entity, metadata[entity.EntityID], now, &changes); err != nil {
 				return err
 			}
+		}
+		historical := plan.ForkPoint.Kind != runfork.RunForkPointStateRevision || planRequest.PublicationID != ""
+		if err := materializeRunForkHumanTasks(forkCtx, attempt, port.humanTasks, plan, projection, forkRunID, target, now, historical, &changes); err != nil {
+			return err
 		}
 		if _, err := materializeRunForkWorkflowTimers(forkCtx, attempt, plan, forkRunID, req.Readiness, port.workflowTimers, now); err != nil {
 			return err
@@ -628,6 +637,7 @@ func postgresRunForkSelectedContractMaterializationPort(s *RunForkPostgresOwner)
 		workflowTimers:        s.PipelinePostgresOwner,
 		arrivalSchedules:      s.PipelinePostgresOwner,
 		replies:               s.replies,
+		humanTasks:            s.DecisionPostgresOwner,
 		now:                   func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -673,6 +683,7 @@ func sqliteRunForkSelectedContractMaterializationPort(s *RunForkSQLiteOwner) run
 		workflowTimers:        s.PipelineSQLiteOwner,
 		arrivalSchedules:      s.PipelineSQLiteOwner,
 		replies:               s.replies,
+		humanTasks:            s.DecisionSQLiteOwner,
 		now:                   s.now,
 	}
 }

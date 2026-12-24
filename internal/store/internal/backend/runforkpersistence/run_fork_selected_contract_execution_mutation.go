@@ -191,12 +191,8 @@ type selectedContractWorkflowState struct {
 	RemovedArrivalRefs []timeridentity.JoinRef
 }
 
-func selectedContractAdmittedWorkflowStates(ctx context.Context, tx *sql.Tx, plan runfork.RunForkPlan, forkRunID string, admission runforkreadiness.Admission) ([]selectedContractWorkflowState, error) {
+func selectedContractAdmittedWorkflowStates(ctx context.Context, tx *sql.Tx, plan runfork.RunForkPlan, forkRunID string, admission runforkreadiness.Admission, projection runforkreadiness.Projection) ([]selectedContractWorkflowState, error) {
 	if _, err := prepareRunForkArrivalJoinSchedules(plan, forkRunID); err != nil {
-		return nil, err
-	}
-	projection, err := admission.Projection()
-	if err != nil {
 		return nil, err
 	}
 	metadata, err := loadRunForkEntityMetadata(plan)

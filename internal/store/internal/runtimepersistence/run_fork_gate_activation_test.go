@@ -563,10 +563,6 @@ func TestMaterializeRunForkDecisionCardsCreatesForkLocalPendingAuthority(t *test
 	if err := cardStore.CreateDecisionCard(ctx, sourceCard); err != nil {
 		t.Fatalf("create source card: %v", err)
 	}
-	humanCard, humanContinuation := newHumanTaskDecisionCardTestFixture(t, sourceRunID, "source-human-task", now, 10, now.Add(24*time.Hour))
-	if err := cardStore.CreateHumanTaskCard(ctx, humanCard, humanContinuation); err != nil {
-		t.Fatalf("create source human-task card: %v", err)
-	}
 	forkActivation, err := gateruntime.New(forkRunID, "launch/review", entityID, "launch", "awaiting_review", "launch_review", sourceActivation.BundleHash, sourceActivation.RoutesJSON, sourceActivation.StartedByEvent, sourceActivation.OpenedAt)
 	if err != nil {
 		t.Fatal(err)
@@ -599,10 +595,7 @@ func TestMaterializeRunForkDecisionCardsCreatesForkLocalPendingAuthority(t *test
 		t.Fatalf("list fork cards: %v", err)
 	}
 	if len(forkCards) != 1 || forkCards[0].CardID != forkCard.CardID || forkCards[0].Anchor.Kind() != decisioncard.AnchorKindStageGate {
-		t.Fatalf("fork cards = %#v, want only materialized stage-gate authority", forkCards)
-	}
-	if sourceHuman, err := cardStore.GetDecisionCard(ctx, humanCard.CardID); err != nil || sourceHuman.RunID != sourceRunID || sourceHuman.Status != decisioncard.StatusPending {
-		t.Fatalf("source human task changed during fork = %#v, %v", sourceHuman, err)
+		t.Fatalf("stage-gate materializer produced unexpected cards: %#v", forkCards)
 	}
 }
 
