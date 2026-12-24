@@ -70,7 +70,8 @@ type EventPublisher interface {
 // RestartHold is shared by the runtimes of one serve process. Only a new
 // process may clear a hold, even if the durable pause has been lifted.
 type RestartHold struct {
-	boot     sync.Once
+	bootMu   sync.Mutex
+	booted   bool
 	required atomic.Bool
 }
 
@@ -125,11 +126,13 @@ func (c *Controller) SyncState(ctx context.Context) error {
 	}
 	// A replacement runtime also observes an ordinary pause, but only
 	// the initial boot can turn that observation into a restart requirement.
-	c.restartHold.boot.Do(func() {
-		if state.Status == StatusPaused {
-			c.restartHold.required.Store(true)
-		}
-	})
+	hold := c.restartHold
+	hold.bootMu.Lock()
+	if !hold.booted && state.Status == StatusPaused {
+		hold.required.Store(true)
+	}
+	hold.booted = true
+	hold.bootMu.Unlock()
 	syncRuntimeBus(state.Status)
 	return nil
 }
