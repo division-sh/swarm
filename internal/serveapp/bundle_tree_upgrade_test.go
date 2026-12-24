@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,7 +26,7 @@ const treeUpgradeManifest = "version: 1.0.0\nplatform_version: '*'\n"
 func TestLifecycleBundleTreeUpgradeAdmissionBothStores(t *testing.T) {
 	for _, backend := range servedparity.RequiredBackends {
 		t.Run(string(backend), func(t *testing.T) {
-			for _, name := range []string{"root_add", "pack_import", "paused_root_add", "paused_unrelated_edit", "root_remove", "keyed_descendant_remove", "keyed_parent_add", "keyed_child_add", "unrelated_edit", "unused_keyed_remove", "fork_root_add"} {
+			for _, name := range []string{"root_add", "agent_root_add", "pack_import", "paused_root_add", "paused_unrelated_edit", "root_remove", "keyed_descendant_remove", "keyed_parent_add", "keyed_child_add", "unrelated_edit", "unused_keyed_remove", "fork_root_add"} {
 				t.Run(name, func(t *testing.T) { proveBundleTreeUpgrade(t, backend, name) })
 			}
 		})
@@ -69,6 +70,16 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 	}
 	removed := ""
 	switch name {
+	case "agent_root_add":
+		put("agents.yaml", "worker:\n  role: worker\n  model: regular\n  intent: prompts/worker.md\n  subscriptions: [upgrade.input]\n")
+		put("prompts/worker.md", "Finish the test task.\n")
+		setDoctorProviderSecret(t, "ANTHROPIC_API_KEY", "tree-fixture-key")
+		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"model":"claude-test","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"text","text":"Observed delivery."}]}`)
+		}))
+		t.Cleanup(provider.Close)
+		redirectExternalHosts(t, map[string]string{"api.anthropic.com": provider.URL})
 	case "root_remove":
 		removed = "extra"
 		makeRootChild(removed, false)
@@ -162,7 +173,7 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 	}
 	var added, backup string
 	switch name {
-	case "root_add", "paused_root_add":
+	case "root_add", "agent_root_add", "paused_root_add":
 		added = "extra"
 		makeRootChild(added, false)
 	case "pack_import":
