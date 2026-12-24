@@ -3,6 +3,7 @@ package testutil
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,6 +65,29 @@ func StartEmptyPostgresProcessLeaseProof(t *testing.T) (string, testpostgres.Par
 			AND objid::bigint=(hashtext('swarm:runtime:shared-store-owner')::bigint & 4294967295::bigint) AND objsubid=1)`).Scan(&waiting)
 		return waiting, err
 	}
+}
+
+// EndRetainedProcessSession cuts the sole granted process lease in the
+// fixture's isolated database, never a waiter or a session in another store.
+func EndRetainedProcessSession(ctx context.Context, isolated driver.Connector) error {
+	observer := sql.OpenDB(isolated)
+	defer observer.Close()
+	var terminated bool
+	err := observer.QueryRowContext(ctx, `
+		SELECT pg_terminate_backend((
+			SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
+			  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+			  AND classid::bigint = CASE WHEN hashtext($1) < 0 THEN 4294967295::bigint ELSE 0::bigint END
+			  AND objid::bigint = (hashtext($1)::bigint & 4294967295::bigint)
+			  AND objsubid = 1
+		))`, "swarm:runtime:shared-store-owner").Scan(&terminated)
+	if err != nil {
+		return err
+	}
+	if !terminated {
+		return fmt.Errorf("retained process session was not terminated")
+	}
+	return nil
 }
 
 func startPostgresDatabase(t *testing.T, useTemplate bool) (string, *sql.DB, func(), testpostgres.Parameters) {
