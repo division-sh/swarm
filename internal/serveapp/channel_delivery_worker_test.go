@@ -24,7 +24,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func TestObsoleteCardAnswerDoesNotHideIndependentErrors(t *testing.T) {
+func TestChannelInputWorkerObsoleteCardAnswerDoesNotHideIndependentErrors(t *testing.T) {
 	stale := failures.New(failures.ClassStaleArrival, "instance_restarted", "flow-instance", "admit",
 		map[string]any{"life": int64(1), "current_life": int64(2)})
 	if !obsoleteCardAnswer(stale) || !obsoleteCardAnswer(fmt.Errorf("decision: %w", decisioncard.ErrSuperseded)) {
