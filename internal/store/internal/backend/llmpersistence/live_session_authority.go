@@ -3,6 +3,7 @@ package llmpersistence
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -14,8 +15,36 @@ import (
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	storeagent "github.com/division-sh/swarm/internal/store/internal/backend/agentpersistence"
+	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	"github.com/division-sh/swarm/internal/store/internal/workflowheader"
 )
+
+// Called only after the native takeover locked and advanced this exact actor
+// and recovered its calls. The successor cannot acquire a lease until commit.
+func RetireTakenOverSessionLeaseTx(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, identity runtimeagentidentity.Identity, now time.Time, postgres bool) error {
+	fields, err := storeagent.IdentityFields(identity)
+	if err != nil {
+		return err
+	}
+	query := `UPDATE agent_sessions SET lease_holder=NULL, lease_grant_id=NULL, lease_expires_at=NULL, updated_at=$1
+		WHERE run_id=$2 AND agent_id=$3 AND agent_name_owner=$4 AND agent_name_source=$5
+		  AND agent_route_presence=$6 AND flow_scope_key=$7 AND flow_instance_id=$8 AND flow_instance=$9
+		  AND status='active' AND lease_grant_id IS NOT NULL
+		RETURNING CAST(session_id AS TEXT)`
+	if postgres {
+		query = strings.Replace(query, "run_id=$2", "run_id=$2::uuid", 1)
+	}
+	var sessionID string
+	err = tx.QueryRowContext(ctx, query, now, fields.RunID, fields.AgentID, fields.NameOwner, fields.NameSource,
+		fields.RoutePresence, fields.FlowScopeKey, fields.FlowInstanceID, fields.FlowInstancePath).Scan(&sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("retire predecessor session grant: %w", err)
+	}
+	return addAgentSessionFacts(attempt, fields.RunID, sessionID)
+}
 
 func requirePostgresLiveSessionAuthority(ctx context.Context, tx *sql.Tx, identity runtimeagentidentity.Identity, operation string, permitStaleEvidence bool) (bool, error) {
 	return requireLiveSessionAuthority(ctx, tx, identity, operation, permitStaleEvidence, false)

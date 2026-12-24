@@ -775,7 +775,7 @@ units:
     packages:
       - github.com/division-sh/swarm/internal/releasee2e
     run: '^(Test($|[^CDGS].*|CatalogTypeAdmissionPublicRestartBothStores|CatalogTypeAdmissionTemplateRoutingBothStores|CatalogTypeNamespacePublicAdmissionBothStores|CatalogTypeDetachmentPublicRestartBothStores|DeclaredClockFiniteAndPublicReadbackBothStores|DeclaredClockNestedBinaryDeliveryBothStores|DescribePackPublicReadOnlyJourney|DurableDataOperationAggregatePublicRestartBothStores|GoldenI.*|Channel.*|Claude.*|Command.*|CompiledProcessLifecycle.*|CompiledWorkspace.*)|Example.*|Fuzz.*)$'
-    skip: '^Test((Ordinary|Approved)HTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores)$'
+    skip: '^Test((Ordinary|Approved)HTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores|((Present|Historical)HumanTaskFollowsPublicFork|OverdueHumanTaskFollowsHistoricalFork)BothStores)$'
     required_children:
       TestCatalogTypeAdmissionPublicRestartBothStores: [sqlite, postgres]
       TestCatalogTypeAdmissionTemplateRoutingBothStores: [sqlite, postgres]
@@ -817,8 +817,12 @@ units:
   hitl-releasee2e-s:
     packages:
       - github.com/division-sh/swarm/internal/releasee2e
-    run: '^TestS.*$'
+    run: '^Test(S.*|((Present|Historical)HumanTaskFollowsPublicFork|OverdueHumanTaskFollowsHistoricalFork)BothStores)$'
     required_children:
+      TestPresentHumanTaskFollowsPublicForkBothStores: [sqlite, postgres]
+      TestHistoricalHumanTaskFollowsPublicForkBothStores: [sqlite, postgres]
+      TestOverdueHumanTaskFollowsHistoricalForkBothStores: [sqlite, postgres]
+      TestSessionTakeoverPreservesNewMessagesBothStores: [sqlite, postgres]
       TestStandingRootTreePublicRestartAndResetBothStores: [sqlite, postgres]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty

@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
 func TestPresentHumanTaskFollowsPublicForkBothStores(t *testing.T) {
@@ -42,18 +40,18 @@ func proveHumanTaskFork(t *testing.T, binary, backend, base, scenario string) {
 	const key = "mock-human-task-fork"
 	const reviewTitle, expiryTitle = "Review the branch", "Review before the deadline"
 	deadlines := make(chan time.Time, 1)
-	model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", key, func(req llmapi.Request) (llmapi.Reply, error) {
+	model := startReleaseModel(t, key, func(req releaseModelRequest) (releaseModelReply, error) {
 		var input struct {
 			Messages []struct{ Role, Content string }
 		}
 		if err := json.Unmarshal(req.Body, &input); err != nil || len(input.Messages) == 0 {
-			return llmapi.Reply{}, fmt.Errorf("decode mock prompt: %v", err)
+			return releaseModelReply{}, fmt.Errorf("decode mock prompt: %v", err)
 		}
 		last := input.Messages[len(input.Messages)-1]
-		reply := llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "fixture", Text: "Observed.", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}
+		reply := releaseModelReply{ID: fmt.Sprint(req.Number), Model: "fixture", Text: "Observed.", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}
 		if last.Role == "user" && strings.Contains(last.Content, "review.requested") {
 			reply.Text = ""
-			reply.Tools = []llmapi.ToolCall{{ID: "ask-review", Name: "ask_human",
+			reply.Tools = []releaseModelToolCall{{ID: "ask-review", Name: "ask_human",
 				Arguments: json.RawMessage(`{"scope":"global","category":"review","description":"Review the branch"}`)}}
 		} else if last.Role == "user" && strings.Contains(last.Content, "expiry.requested") {
 			duration := 25 * time.Second
@@ -66,7 +64,7 @@ func proveHumanTaskFork(t *testing.T, binary, backend, base, scenario string) {
 			default:
 			}
 			reply.Text = ""
-			reply.Tools = []llmapi.ToolCall{{ID: "ask-expiry", Name: "ask_human",
+			reply.Tools = []releaseModelToolCall{{ID: "ask-expiry", Name: "ask_human",
 				Arguments: json.RawMessage(fmt.Sprintf(`{"scope":"flow","category":"review","description":%q,"deadline_at":%q}`, expiryTitle, deadline.Format(time.RFC3339Nano)))}}
 		}
 		return reply, nil
