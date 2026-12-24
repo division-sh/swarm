@@ -70,6 +70,7 @@ type activityOwnerMethods interface {
 	HeadAuthorActivity(ctx context.Context) (int64, error)
 	ListAuthorActivity(ctx context.Context, opts authoractivity.ListOptions) (authoractivity.ListResult, error)
 	LoadActivityAttempt(ctx context.Context, requestEventID string) (pipeline.ActivityAttemptRecord, bool, error)
+	LoadActivityReplayEvidence(context.Context, events.Event) (pipeline.RecoveredHTTPActivity, error)
 	MarkActivityAttemptUncertain(ctx context.Context, record pipeline.ActivityAttemptRecord) (pipeline.ActivityAttemptRecord, bool, error)
 	RegisterAuthorActivityEventCatalog(scope authoractivity.Scope, descriptors []authoractivity.EventDescriptor) (*authoractivity.EventCatalogLease, error)
 	ResolveAuthorActivityEventDescriptor(scope authoractivity.Scope, name string) (authoractivity.EventDescriptor, bool)

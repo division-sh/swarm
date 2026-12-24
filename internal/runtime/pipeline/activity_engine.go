@@ -641,6 +641,9 @@ func (pc *PipelineCoordinator) handleActivityRequestEventWithEmissionPlan(ctx co
 	dispatcher := pipelineActivityDispatcher{coordinator: pc, emissions: emissions, publicationParentEventID: evt.ParentEventID()}
 	if failure := dispatcher.activityContractPinFailure(ctx, intent, pc.SemanticSource()); failure != nil {
 		if failure.Class == runtimefailures.ClassDependencyUnavailable {
+			if pc.alreadyPublishedApprovedActivity(ctx, evt) {
+				return true, runtimepipelineobligation.Continue(), nil
+			}
 			return true, runtimepipelineobligation.ReleaseForRetry(failure.Detail.Code, failure), nil
 		}
 		return true, runtimepipelineobligation.DeadLetterExecution(failure.Detail.Code, failure), nil
