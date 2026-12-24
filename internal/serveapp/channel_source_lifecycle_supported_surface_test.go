@@ -340,7 +340,7 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 					})
 					params := map[string]any{"source_run_id": seed.RunID, "fork_event_id": frontier.EventID, "idempotency_key": uuid.NewString()}
 					var fork apiv1.RunForkExecutionResult
-					response := requestServedJSONRPC(t, h.rpcEndpoint(), "run.fork", params)
+					response := requestChannelSourceFork(t, h, params)
 					if response.Error != nil {
 						query := `SELECT json_object('state',o.state,'fork_run_id',o.fork_run_id,'failure',o.failure_json,
 							'deliveries',(SELECT json_group_array(json_object('id',d.delivery_id,'event',e.event_name,
@@ -468,6 +468,16 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 			})
 		}
 	}
+}
+
+func requestChannelSourceFork(t *testing.T, h *channelOnboardingE2EHarness, params map[string]any) servedJSONRPCEnvelope {
+	t.Helper()
+	if h.backend != servedparity.BackendExplicitPostgres {
+		return requestServedJSONRPC(t, h.rpcEndpoint(), "run.fork", params)
+	}
+	start := time.Now()
+	defer func() { t.Logf("run.fork request duration: %s", time.Since(start)) }()
+	return requestServedJSONRPCWithTimeout(t, h.rpcEndpoint(), "run.fork", params, 8*time.Second)
 }
 
 func runRegisteredSourceLifecycle(t *testing.T, h *channelOnboardingE2EHarness, observation storetest.ChannelObservation, backend servedparity.Backend, sourceReader *sourceArtifactReader, hash, operation string, receiverReader receiverProofStateReader, deliveryReader servedRunDeliveryReader, cards decisioncard.Store, nativeRead func(context.Context, channelnative.TransportParent) (channelnative.Qualification, error)) {
@@ -816,7 +826,13 @@ func runRegisteredSourceLifecycle(t *testing.T, h *channelOnboardingE2EHarness, 
 			"event_name": "work.requested", "run_id": seed.RunID, "source_event_id": seed.EventID, "payload": map[string]any{"seed": true}, "idempotency_key": "cli-source-frontier",
 		})
 		var fork apiv1.RunForkExecutionResult
-		requireServedJSONRPCResult(t, h.rpcEndpoint(), "run.fork", map[string]any{"source_run_id": seed.RunID, "fork_event_id": frontier.EventID, "idempotency_key": "cli-source-fork"}, &fork)
+		response := requestChannelSourceFork(t, h, map[string]any{"source_run_id": seed.RunID, "fork_event_id": frontier.EventID, "idempotency_key": "cli-source-fork"})
+		if response.Error != nil {
+			t.Fatalf("run.fork error = %#v", response.Error)
+		}
+		if err := json.Unmarshal(response.Result, &fork); err != nil {
+			t.Fatal(err)
+		}
 		waitServedSelectedForkFrontier(t, receiverReader, deliveryReader, fork.ForkRunID, frontier.EventID)
 		child := waitChannelPublicCard(t, h, fork.ForkRunID, decisioncard.AnchorKindStageGate, "chat/reviews")
 		if fork.ForkRunID == seed.RunID || child == card {
