@@ -937,6 +937,12 @@ func (a *Adapter) InspectRecovery(
 		return RecoveryInventory{}, err
 	}
 	bundleHash := source.BundleHash()
+	// A crash can leave a nonstanding run on this source before its ordinary
+	// deliveries were adopted. Never count work owned by another run source.
+	const recoverySource = `(authority_bundle_hash=$1 OR EXISTS (
+		SELECT 1 FROM runs r WHERE r.run_id=event_deliveries.run_id AND r.bundle_hash=$1
+		AND r.status='running' AND COALESCE(r.flow_path,'')=''
+		AND NOT EXISTS (SELECT 1 FROM run_fork_selected_contract_bindings b WHERE b.fork_run_id=r.run_id)))`
 	query := `
 		SELECT run_id::text,
 			COUNT(*) FILTER (WHERE status='pending'),
@@ -944,7 +950,7 @@ func (a *Adapter) InspectRecovery(
 			COUNT(*) FILTER (WHERE status='in_progress')
 		FROM event_deliveries
 		WHERE execution_authority_kind='normal_runtime'
-		  AND authority_bundle_hash=$1
+		  AND ` + recoverySource + `
 		  AND status IN ('pending','failed','in_progress')
 		GROUP BY run_id
 		ORDER BY run_id`
@@ -957,7 +963,7 @@ func (a *Adapter) InspectRecovery(
 				SUM(CASE WHEN status='in_progress' THEN 1 ELSE 0 END)
 			FROM event_deliveries
 			WHERE execution_authority_kind='normal_runtime'
-			  AND authority_bundle_hash=?
+			  AND ` + recoverySource + `
 			  AND status IN ('pending','failed','in_progress')
 			GROUP BY run_id
 			ORDER BY run_id`
