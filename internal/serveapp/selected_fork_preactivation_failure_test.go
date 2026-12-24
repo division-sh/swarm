@@ -284,7 +284,7 @@ type forkFailureProbe struct {
 	attempts chan<- forkFailureAttempt
 	store    any
 	keys     apiv1.RunForkOperationReader
-	observe *atomic.Pointer[string]
+	observe  *atomic.Pointer[string]
 }
 
 func (p forkFailureProbe) ExecuteRunFork(ctx context.Context, req apiv1.RunForkExecutionRequest) (apiv1.RunForkExecutionResult, error) {
