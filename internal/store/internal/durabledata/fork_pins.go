@@ -142,17 +142,8 @@ func (o *Owner) resolveForkPinsTx(ctx context.Context, tx *sql.Tx, sourceRunID, 
 }
 
 func (o *Owner) forkPinVersion(ctx context.Context, tx *sql.Tx, ref runtimedata.DeclarationRef, id runtimedata.VersionID, lock bool) (manifest runtimedata.Manifest, pruned, found bool, err error) {
-	if lock {
-		version, found, err := o.loadStoredVersion(ctx, tx, ref, id, true)
-		return version.Manifest, version.PrunedAt != nil, found, err
-	}
-	// Preparation needs metadata only; the locked writer still validates the payload.
-	summary, err := o.resolveVersionSummaryTx(ctx, tx, ref, runtimedata.VersionSelector{Kind: "version", VersionID: id}, false)
-	var domain *runtimedata.DomainError
-	if errors.As(err, &domain) && domain.Code == runtimedata.CodeVersionMissing {
-		return runtimedata.Manifest{}, false, false, nil
-	}
-	return summary.Manifest, summary.PayloadState == "pruned", err == nil, err
+	version, found, err := o.loadStoredVersion(ctx, tx, ref, id, lock)
+	return version.Manifest, version.PrunedAt != nil, found, err
 }
 
 func (o *Owner) recordForkPinsTx(ctx context.Context, tx *sql.Tx, forkRunID string, pins []runtimedata.Pin, replay bool, now time.Time) ([]runtimedata.Pin, error) {
