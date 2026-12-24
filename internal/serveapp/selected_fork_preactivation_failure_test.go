@@ -14,6 +14,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/internal/store/storetest"
@@ -183,9 +184,11 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 			}
 			live = op.ForkRunID
 		case runfork.ForkOperationFailed:
+			var publication *failures.RunForkPublicationConflict
+			var sqlState interface{ SQLState() string }
 			if backend != servedparity.BackendExplicitPostgres || code != 3 || out != "" || op.Failure == nil || op.Result != nil ||
-				fresh.beforeReply.RunStatus != "cancelled" || fresh.err == nil || !strings.Contains(fresh.err.Error(), "lock author activity order:") ||
-				!strings.Contains(fresh.err.Error(), "(40001)") {
+				fresh.beforeReply.RunStatus != "cancelled" || !errors.As(fresh.err, &publication) ||
+				!strings.Contains(publication.Error(), "lock author activity order:") || !errors.As(publication, &sqlState) || sqlState.SQLState() != "40001" {
 				t.Fatalf("fresh fork is not a certain publication-clash end: exit=%d op=%+v native=%v reply=%q", code, op, fresh.err, got)
 			}
 			reason, _ := op.Failure.PreactivationReason()
