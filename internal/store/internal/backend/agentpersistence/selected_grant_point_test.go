@@ -3,11 +3,15 @@ package agentpersistence
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
+	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/tests/support/testutil"
 	"github.com/google/uuid"
@@ -51,7 +55,12 @@ func TestSelectedGenerationGrantExecutionRequiresExactForkPointBothStores(t *tes
 					preparation_binding TEXT NOT NULL, state TEXT NOT NULL, lease_expires_at TIMESTAMPTZ NOT NULL, failure TEXT)`,
 				`CREATE TABLE run_fork_operations (
 					operation_id TEXT PRIMARY KEY, selected_binding_id TEXT, fork_run_id TEXT, source_run_id TEXT,
-					fork_point_kind TEXT, fork_revision BIGINT, fork_event_id TEXT, state TEXT, result_json TEXT, failure_json TEXT)`,
+					fork_point_kind TEXT, fork_revision BIGINT, fork_event_id TEXT, state TEXT, result_json TEXT, failure_json TEXT, request_json TEXT)`,
+				`CREATE TABLE agent_sessions (
+					session_id TEXT, run_id TEXT, agent_id TEXT, agent_name_owner TEXT, agent_name_source TEXT,
+					agent_route_presence TEXT, flow_scope_key TEXT, flow_instance_id TEXT, flow_instance TEXT,
+					memory_enabled BOOLEAN, successor_session_id TEXT, status TEXT, termination_reason TEXT,
+					conversation TEXT, runtime_state TEXT)`,
 				`CREATE TABLE run_fork_operation_live_parents (
 					operation_id TEXT PRIMARY KEY, selected_binding_id TEXT, fork_run_id TEXT, source_run_id TEXT,
 					fork_point_kind TEXT, fork_revision BIGINT, fork_event_id TEXT)`,
@@ -65,6 +74,39 @@ func TestSelectedGenerationGrantExecutionRequiresExactForkPointBothStores(t *tes
 				}
 			}
 			ctx := context.Background()
+			for _, status := range []string{"completed", "failed", "live", "running"} {
+				t.Run("memory/"+status, func(t *testing.T) {
+					source, child := uuid.NewString(), uuid.NewString()
+					point := runfork.RunForkPoint{Kind: runfork.RunForkPointStateRevision, Revision: 1}
+					raw, err := canonicaljson.Bytes(runfork.ForkOperationRequest{SourceRunID: source, ResolvedPoint: &point})
+					if err != nil {
+						t.Fatal(err)
+					}
+					tx, err := db.BeginTx(ctx, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback()
+					if _, err := tx.ExecContext(ctx, `INSERT INTO runs VALUES ($1,'bundle',$2)`, source, status); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.ExecContext(ctx, `INSERT INTO run_fork_operations
+						(operation_id,fork_run_id,source_run_id,fork_point_kind,state,request_json)
+						VALUES ($1,$2,$3,'state_revision','materialized',$4)`, uuid.NewString(), child, source, string(raw)); err != nil {
+						t.Fatal(err)
+					}
+					fields := agentidentity.StorageFields{RunID: child, AgentID: "new-agent"}
+					err = copyForkMemoryTx(ctx, tx, nil, fields, time.Now(), backend == "sqlite")
+					var refusal *runfork.RefusalError
+					if status == "live" || status == "running" {
+						if !errors.As(err, &refusal) || refusal.Name != runfork.RefusalSourceResumedDuringCopy {
+							t.Fatalf("expected resumed source: %v", err)
+						}
+					} else if err != nil {
+						t.Fatalf("terminal source without a matching session: %v", err)
+					}
+				})
+			}
 			for _, arm := range []struct {
 				kind     string
 				revision int64
