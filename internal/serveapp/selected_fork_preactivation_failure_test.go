@@ -1,0 +1,206 @@
+package serveapp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/division-sh/swarm/internal/apiv1"
+	"github.com/division-sh/swarm/internal/runtime/decisioncard"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
+	"github.com/division-sh/swarm/internal/servedparity"
+	"github.com/division-sh/swarm/internal/store/storetest"
+)
+
+func TestSelectedForkPreactivationFailureEndsOperationBothStores(t *testing.T) {
+	for _, backend := range []servedparity.Backend{servedparity.BackendDefaultSQLite, servedparity.BackendExplicitPostgres} {
+		t.Run(string(backend), func(t *testing.T) {
+			for _, successor := range []bool{false, true} {
+				t.Run(fmt.Sprintf("successor_%t", successor), func(t *testing.T) {
+					proveSelectedForkPreactivationFailure(t, backend, successor)
+				})
+			}
+		})
+	}
+}
+
+func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Backend, successor bool) {
+	t.Helper()
+	prior := buildSelectedAPICapabilities
+	type seat struct {
+		store any
+		keys  apiv1.RunForkOperationReader
+	}
+	var ready atomic.Pointer[seat]
+	attempts := make(chan forkFailureAttempt, 2)
+	buildSelectedAPICapabilities = func(owner *selectedStoreOwner, req selectedAPICapabilityRequest) (selectedAPICapabilities, error) {
+		caps, err := prior(owner, req)
+		if err == nil {
+			ready.Store(&seat{owner.RuntimeDeps().EventStore, caps.RunForkOperations})
+			caps.RunFork = forkFailureProbe{caps.RunFork, attempts}
+		}
+		return caps, err
+	}
+	t.Cleanup(func() { buildSelectedAPICapabilities = prior })
+	h, hash := startChannelAnchorPublicJourney(t, backend, "source-lifecycle-token", false, 0, nil)
+	native := ready.Load()
+	observation := openChannelFixtureObservation(t, string(h.backend), h.storeDSN)
+	waitNativeInboxCommand(t, h.provider, "chat", "1001", "")
+	seed := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
+		"event_name": "work.requested", "bundle_hash": hash, "payload": map[string]any{"seed": true}, "idempotency_key": "fork-failure-seed",
+	})
+	card := waitChannelPublicCard(t, h, seed.RunID, decisioncard.AnchorKindStageGate, "chat/reviews")
+	waitObservedChannelReceipt(t, observation, card)
+	waitObservedChannelSendsSettled(t, observation)
+	frontier := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
+		"event_name": "work.requested", "run_id": seed.RunID, "source_event_id": seed.EventID,
+		"payload": map[string]any{"seed": true}, "idempotency_key": "fork-failure-frontier",
+	})
+	failedArgs := []string{"run", "fork", seed.RunID, "--at-event", frontier.EventID, "--idempotency-key", "faulted-fork"}
+	var stderr string
+	var exit int
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	err := storetest.WithForkPublicationFailure(ctx, native.store, func() {
+		_, stderr, exit = runServedCLICommand(t, h.endpoint, failedArgs)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failed forkFailureAttempt
+	select {
+	case failed = <-attempts:
+	default:
+		t.Fatalf("fork never reached the execution owner: exit=%d, %q", exit, stderr)
+	}
+	witness := "test selected publication refused"
+	if backend == servedparity.BackendExplicitPostgres {
+		witness = "could not serialize access due to concurrent update"
+	}
+	if failed.err == nil || !strings.Contains(failed.err.Error(), witness) {
+		t.Fatalf("fork did not reach the native fault %q: %v", witness, failed.err)
+	}
+	record, found, err := native.keys.LoadForkOperationByID(t.Context(), failed.id)
+	if err != nil || !found || record.Status != runfork.ForkOperationFailed || record.Failure == nil {
+		t.Fatalf("failed fork answered without its durable end: %+v, found=%v err=%v, reply=%q (exit %d)", record, found, err, stderr, exit)
+	}
+	reason, _ := record.Failure.PreactivationReason()
+	if backend == servedparity.BackendExplicitPostgres && !strings.Contains(reason, "another writer changed the run") {
+		t.Fatalf("durable explanation lost the write clash: %q", reason)
+	}
+	if strings.Contains(failed.err.Error(), "retains predecessor retirement") && !strings.Contains(reason, "the previous runtime could not be safely retired") {
+		t.Fatalf("durable explanation lost the joined retirement cause: %q", reason)
+	}
+	want := fmt.Sprintf("The fork failed: %s. It was ended and won't start again.\nRun %s is now paused and answers nobody. Start it again with `swarm control continue %s`. Stored messages are then handled.", reason, seed.RunID, seed.RunID)
+	if exit != 3 || reason == "" || !strings.HasPrefix(stderr, want) || strings.Contains(stderr, witness) {
+		t.Fatalf("failed fork exit=%d, stderr=%q, want prefix %q", exit, stderr, want)
+	}
+	if _, got, code := runServedCLICommand(t, h.endpoint, failedArgs); code != exit || got != stderr {
+		t.Fatalf("same key gave another answer: exit=%d, %q", code, got)
+	}
+	requireServedRunStatus(t, h.rpcEndpoint(), record.ForkRunID, "cancelled")
+	if _, got, code := runServedCLICommand(t, h.endpoint, []string{"control", "continue", seed.RunID}); code != 0 {
+		t.Fatalf("original did not continue: exit=%d, %q", code, got)
+	}
+	checkMessage := func(run, eventID string) []storetest.CausalDeliveryStatusCount {
+		t.Helper()
+		deadline := time.Now().Add(servedProofPollDeadline)
+		for {
+			rows, err := storetest.ReadCausalDeliveryStatusCounts(t.Context(), native.store, run, eventID)
+			if err != nil || time.Now().After(deadline) {
+				t.Fatalf("input %s failed to settle on %s: %+v, err=%v", eventID, run, rows, err)
+			}
+			var done []storetest.CausalDeliveryStatusCount
+			for _, row := range rows {
+				if row.Status == "dead_letter" {
+					t.Fatalf("input on %s was dead-lettered: %+v", run, rows)
+				}
+				if row.Class == "node" && row.Status == "delivered" {
+					if row.Count != 1 {
+						t.Fatalf("input on %s reached the same node twice: %+v", run, rows)
+					}
+					done = append(done, row)
+				}
+			}
+			if len(done) != 0 {
+				return done
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	input := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
+		"event_name": "observer.requested", "run_id": seed.RunID, "source_event_id": seed.EventID,
+		"payload": map[string]any{"seed": true}, "idempotency_key": "fork-failure-original-input",
+	})
+	handled := waitChannelPublicCard(t, h, seed.RunID, decisioncard.AnchorKindHumanTask, "chat/observers")
+	priorDelivery := checkMessage(seed.RunID, input.EventID)
+	live := seed.RunID
+	if successor {
+		out, got, code := runServedCLICommand(t, h.endpoint, []string{"run", "fork", seed.RunID, "--at-event", frontier.EventID, "--idempotency-key", "fresh-fork", "--json"})
+		var fork apiv1.RunForkExecutionResult
+		if code != 0 || json.Unmarshal([]byte(out), &fork) != nil || fork.ForkRunID == "" {
+			t.Fatalf("fresh fork: exit=%d, stdout=%q, stderr=%q", code, out, got)
+		}
+		live = fork.ForkRunID
+	}
+	for restart := range 2 {
+		h.stop(t)
+		listener := reserveChannelOnboardingListener(t)
+		h.opts.PublicWebhookListen, h.opts.PublicWebhookListener = listener.Addr().String(), listener
+		redirectExternalHosts(t, map[string]string{
+			"hooks.channel-onboarding.test": "http://" + h.opts.PublicWebhookListen, "api.telegram.org": h.telegram.URL,
+		})
+		h.start(t)
+		native = ready.Load()
+		requireServedRunStatus(t, h.rpcEndpoint(), live, "live")
+		requireServedRunStatus(t, h.rpcEndpoint(), record.ForkRunID, "cancelled")
+		if successor {
+			requireServedRunStatus(t, h.rpcEndpoint(), seed.RunID, "paused")
+		}
+		if got := checkMessage(seed.RunID, input.EventID); !slices.Equal(got, priorDelivery) {
+			t.Fatalf("restart %d changed the original delivery: %+v, want %+v", restart+1, got, priorDelivery)
+		}
+		if got := waitChannelPublicCard(t, h, seed.RunID, decisioncard.AnchorKindHumanTask, "chat/observers"); got != handled {
+			t.Fatalf("restart %d changed the original human task", restart+1)
+		}
+		persisted, found, err := native.keys.LoadForkOperationByID(t.Context(), failed.id)
+		if err != nil || !found || persisted.Status != runfork.ForkOperationFailed || persisted.Failure == nil ||
+			*persisted.Failure != *record.Failure || persisted.ForkRunID != record.ForkRunID {
+			t.Fatalf("restart %d changed failed key: %+v, found=%v err=%v", restart+1, persisted, found, err)
+		}
+		if _, got, code := runServedCLICommand(t, h.endpoint, failedArgs); code != exit ||
+			!strings.HasPrefix(got, "The fork failed: "+reason+". It was ended and won't start again.") {
+			t.Fatalf("restart %d same-key replay: exit=%d %q", restart+1, code, got)
+		}
+	}
+	newInput := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
+		"event_name": "observer.requested", "run_id": live,
+		"payload": map[string]any{"seed": true}, "idempotency_key": "fork-failure-after-restart",
+	})
+	checkMessage(live, newInput.EventID)
+}
+
+type forkFailureAttempt struct {
+	id  string
+	err error
+}
+
+type forkFailureProbe struct {
+	apiv1.RunForkExecutor
+	attempts chan<- forkFailureAttempt
+}
+
+func (p forkFailureProbe) ExecuteRunFork(ctx context.Context, req apiv1.RunForkExecutionRequest) (apiv1.RunForkExecutionResult, error) {
+	result, err := p.RunForkExecutor.ExecuteRunFork(ctx, req)
+	p.attempts <- forkFailureAttempt{req.ForkOperation.OperationID, err}
+	if err == nil && req.ForkOperation.IdempotencyKey == "fresh-fork" {
+		return apiv1.RunForkExecutionResult{}, errors.New("fixture withheld the activation acknowledgement")
+	}
+	return result, err
+}

@@ -30,14 +30,12 @@ type sourcePause struct {
 // its existing owner handles preparation disposal and transaction revalidation.
 func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionRequest, prepared **PreparedSelectedFork) (out SelectedContractExecutionResult, finalErr error) {
 	current := *prepared
-	executed := false
 	defer func() {
-		if !executed && current != nil {
-			finalErr = errors.Join(finalErr, req.Owner.completePreparation(current))
+		if current != nil {
+			finalErr = finishPreparedSelectedFork(req, current, &out, finalErr)
 		}
 	}()
 	execute := func(context.Context) error {
-		executed = true
 		out, finalErr = executePreparedSelectedContractRunFork(ctx, req, current)
 		return finalErr
 	}
