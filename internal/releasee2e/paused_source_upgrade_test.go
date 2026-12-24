@@ -17,15 +17,25 @@ func TestPausedLandingRemovedStageRefusesSourceUpgradeBothStores(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			base := goldenReleaseRoot(t)
 			source := filepath.Join(base, "contracts")
-			writeStage := func(stage string) {
-				writeReleaseFile(t, filepath.Join(source, "schema.yaml"), "stages: {"+stage+": {}}\ninputs: [probe.seed]\n")
+			writeStage := func(stage, approval string) {
+				writeReleaseFile(t, filepath.Join(source, "schema.yaml"), "stages:\n  "+stage+`: {}
+  review:
+    gate:
+      decision: review_note
+      outcomes:
+        approve: {advances_to: `+approval+`}
+        reject: {advances_to: done}
+  done: {final: true}
+  accepted: {final: true}
+inputs: [probe.seed, probe.review]
+`)
 			}
-			writeStage("pending")
+			writeStage("pending", "done")
 			for name, content := range map[string]string{
 				"manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
-				"events.yaml":   "probe.seed:\n  note: text\n",
+				"events.yaml":   "probe.seed:\n  note: text\nprobe.review:\n",
 				"state.yaml":    "note: text\n",
-				"nodes.yaml":    "record:\n  probe.seed:\n    data_accumulation:\n      writes: [{source_field: note, target_field: note}]\n",
+				"nodes.yaml":    "record:\n  probe.seed:\n    data_accumulation:\n      writes: [{source_field: note, target_field: note}]\n  probe.review: {advances_to: review}\n",
 			} {
 				writeReleaseFile(t, filepath.Join(source, name), content)
 			}
@@ -52,11 +62,7 @@ func TestPausedLandingRemovedStageRefusesSourceUpgradeBothStores(t *testing.T) {
 			first := ready()
 			hash := goldenServedBundleHash(t, first.rpc, "live")
 			run := waitForFullLifecycleStandingRun(t, first.rpc, hash, "").RunID
-			seed := func(p *releaseServeProcess, note string) {
-				params := map[string]any{"run_id": run, "bundle_hash": hash, "event_name": "probe.seed", "idempotency_key": note, "payload": map[string]any{"note": note}}
-				if err := p.rpc.call(ctx, "event.publish", params, new(map[string]any)); err != nil {
-					t.Fatal(err)
-				}
+			stageAndNote := func(p *releaseServeProcess, stage, note string) {
 				if err := pollReleaseCondition(ctx, 10*time.Millisecond, func() (bool, error) {
 					var got struct {
 						Entity struct {
@@ -65,10 +71,17 @@ func TestPausedLandingRemovedStageRefusesSourceUpgradeBothStores(t *testing.T) {
 						Fields map[string]any `json:"fields"`
 					}
 					err := p.rpc.call(ctx, "entity.get", map[string]any{"run_id": run, "entity_id": run}, &got)
-					return err == nil && got.Entity.Stage == "pending" && got.Fields["note"] == note, nil
+					return err == nil && got.Entity.Stage == stage && got.Fields["note"] == note, nil
 				}); err != nil {
-					t.Fatalf("run %s did not handle note %s in retained stage: %v", run, note, err)
+					t.Fatalf("run %s did not reach stage %s with note %s: %v", run, stage, note, err)
 				}
+			}
+			seed := func(p *releaseServeProcess, note string) {
+				params := map[string]any{"run_id": run, "bundle_hash": hash, "event_name": "probe.seed", "idempotency_key": note, "payload": map[string]any{"note": note}}
+				if err := p.rpc.call(ctx, "event.publish", params, new(map[string]any)); err != nil {
+					t.Fatal(err)
+				}
+				stageAndNote(p, "pending", note)
 			}
 			seed(first, "before")
 			if err := first.rpc.call(ctx, "run.pause", map[string]any{"run_id": run, "idempotency_key": "pause-stage"}, new(map[string]any)); err != nil {
@@ -78,7 +91,7 @@ func TestPausedLandingRemovedStageRefusesSourceUpgradeBothStores(t *testing.T) {
 			if err := first.stopAndWait(12 * time.Second); err != nil {
 				t.Fatal(err)
 			}
-			writeStage("other")
+			writeStage("other", "done")
 			refused := func(err error, output string) {
 				if err == nil || !strings.Contains(output, "run "+run+" instance ") ||
 					!strings.Contains(output, "stage_removed (pending) at schema.yaml:1:") {
@@ -107,13 +120,55 @@ func TestPausedLandingRemovedStageRefusesSourceUpgradeBothStores(t *testing.T) {
 			if !intact {
 				t.Fatal("refusal changed the paused landing run or its source")
 			}
-			writeStage("pending")
+			writeStage("pending", "done")
 			restored := ready()
 			if err := restored.rpc.call(ctx, "run.continue", map[string]any{"run_id": run, "idempotency_key": "continue-stage"}, new(map[string]any)); err != nil {
 				t.Fatal(err)
 			}
 			waitForFullLifecycleRunStatus(t, restored.rpc, run, "live")
 			seed(restored, "after")
+			params := map[string]any{"run_id": run, "bundle_hash": hash, "event_name": "probe.review", "idempotency_key": "review-note", "payload": map[string]any{}}
+			if err := restored.rpc.call(ctx, "event.publish", params, new(map[string]any)); err != nil {
+				t.Fatal(err)
+			}
+			oldCard := waitForFullLifecycleCard(t, restored.rpc, run, "review_note")
+			if err := restored.rpc.call(ctx, "run.pause", map[string]any{"run_id": run, "idempotency_key": "pause-gate"}, new(map[string]any)); err != nil {
+				t.Fatal(err)
+			}
+			if err := restored.stopAndWait(12 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+			writeStage("pending", "accepted")
+			verify = runReleaseCommand(t, goldenStartupTimeout, base, env, "", binary, "verify", source, "--config", config)
+			if verify.err != nil {
+				t.Fatalf("compatible gate update was refused: %v\n%s", verify.err, verify.output)
+			}
+			upgraded := ready()
+			waitForFullLifecycleRunStatus(t, upgraded.rpc, run, "paused")
+			stageAndNote(upgraded, "review", "after")
+			card := waitForFullLifecycleCard(t, upgraded.rpc, run, "review_note")
+			var predecessor fullLifecycleCardProjection
+			if err := upgraded.rpc.call(ctx, "mailbox.get", map[string]any{"mailbox_id": oldCard.CardID}, &predecessor); err != nil ||
+				card.CardID == oldCard.CardID || predecessor.DecisionCard.Status != "superseded" {
+				t.Fatalf("paused upgrade did not replace its exact gate card: old=%+v new=%s err=%v", predecessor.DecisionCard, card.CardID, err)
+			}
+			if err := upgraded.rpc.call(ctx, "run.continue", map[string]any{"run_id": run, "idempotency_key": "continue-gate"}, new(map[string]any)); err != nil {
+				t.Fatal(err)
+			}
+			waitForFullLifecycleRunStatus(t, upgraded.rpc, run, "live")
+			decideFullLifecycleCard(t, upgraded.rpc, card, "accept-note")
+			assertFullLifecycleCardDecided(t, upgraded.rpc, card.CardID)
+			stageAndNote(upgraded, "accepted", "after")
+			observed, err := listFullLifecycleEvents(ctx, upgraded.rpc, run)
+			decisions := 0
+			for _, event := range observed {
+				if event.EventName == "mailbox.card_decided" && event.Payload["card_id"] == card.CardID {
+					decisions++
+				}
+			}
+			if err != nil || decisions != 1 {
+				t.Fatalf("upgraded gate did not settle once: decisions=%d err=%v", decisions, err)
+			}
 		})
 	}
 }
