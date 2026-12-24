@@ -14,6 +14,7 @@ import (
 	runtimeagentcontrol "github.com/division-sh/swarm/internal/runtime/agentcontrol"
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
+	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
@@ -448,26 +449,22 @@ func (s *AgentPostgresOwner) FinalizeDirectiveSuccess(ctx context.Context, opera
 		if op.State != runtimeagentcontrol.DirectiveOperationExecuted && op.State != runtimeagentcontrol.DirectiveOperationSucceeded {
 			return runtimeagentcontrol.ErrorForDirectiveOperation(op)
 		}
+		if op.State == runtimeagentcontrol.DirectiveOperationSucceeded {
+			out = op
+			return storePostgresDirectiveProjection(txctx, tx, op, op.CompletedAt, op.ExpiresAt)
+		}
 		if err := s.pipeline.TerminalizePipelineObligationTx(txctx, attempt, op.DirectiveEventID, runtimepipelineobligation.Acknowledged("processed"), now); err != nil {
 			return err
 		}
-		if err := storePostgresDirectiveProjection(txctx, tx, op, now, ttl); err != nil {
+		expires := now.Add(normalizeDirectiveTTL(ttl)).UTC()
+		if err := storePostgresDirectiveProjection(txctx, tx, op, now, expires); err != nil {
 			return err
 		}
-		if op.State == runtimeagentcontrol.DirectiveOperationExecuted {
-			if _, err := tx.ExecContext(txctx, `UPDATE agent_directive_operations SET state = 'succeeded', completed_at = $2, updated_at = $2, expires_at = $3 WHERE operation_id = $1::uuid AND state = 'executed'`, op.OperationID, now.UTC(), now.Add(normalizeDirectiveTTL(ttl)).UTC()); err != nil {
-				return err
-			}
-			op.State = runtimeagentcontrol.DirectiveOperationSucceeded
-			op.CompletedAt = now.UTC()
-			op.UpdatedAt = now.UTC()
-			op.ExpiresAt = now.Add(normalizeDirectiveTTL(ttl)).UTC()
-		}
-		out = op
-		if err := recordDirectiveAuthorActivity(txctx, attempt, op, op.UpdatedAt, nil); err != nil {
+		if _, err := tx.ExecContext(txctx, `UPDATE agent_directive_operations SET state = 'succeeded', completed_at = $2, updated_at = $2, expires_at = $3 WHERE operation_id = $1::uuid AND state = 'executed'`, op.OperationID, now.UTC(), expires); err != nil {
 			return err
 		}
-		return nil
+		out = succeededDirective(op, now, expires)
+		return recordDirectiveAuthorActivity(txctx, attempt, out, out.UpdatedAt, nil)
 	})
 	if !acknowledged {
 		return runtimeagentcontrol.DirectiveOperation{}, err
@@ -487,32 +484,36 @@ func (s *AgentSQLiteOwner) FinalizeDirectiveSuccess(ctx context.Context, operati
 		if op.State != runtimeagentcontrol.DirectiveOperationExecuted && op.State != runtimeagentcontrol.DirectiveOperationSucceeded {
 			return runtimeagentcontrol.ErrorForDirectiveOperation(op)
 		}
+		if op.State == runtimeagentcontrol.DirectiveOperationSucceeded {
+			out = op
+			return storeSQLiteDirectiveProjectionTx(txctx, tx, op, op.CompletedAt, op.ExpiresAt)
+		}
 		if err := s.pipeline.TerminalizePipelineObligationTx(txctx, attempt, op.DirectiveEventID, runtimepipelineobligation.Acknowledged("processed"), now); err != nil {
 			return err
 		}
-		if err := storeSQLiteDirectiveProjectionTx(txctx, tx, op, now, ttl); err != nil {
+		expires := now.Add(normalizeDirectiveTTL(ttl)).UTC()
+		if err := storeSQLiteDirectiveProjectionTx(txctx, tx, op, now, expires); err != nil {
 			return err
 		}
-		if op.State == runtimeagentcontrol.DirectiveOperationExecuted {
-			if _, err := tx.ExecContext(txctx, `UPDATE agent_directive_operations SET state = 'succeeded', completed_at = ?, updated_at = ?, expires_at = ? WHERE operation_id = ? AND state = 'executed'`, now.UTC(), now.UTC(), now.Add(normalizeDirectiveTTL(ttl)).UTC(), op.OperationID); err != nil {
-				return err
-			}
-			op.State = runtimeagentcontrol.DirectiveOperationSucceeded
-			op.CompletedAt = now.UTC()
-			op.UpdatedAt = now.UTC()
-			op.ExpiresAt = now.Add(normalizeDirectiveTTL(ttl)).UTC()
-		}
-		out = op
-		if err := recordDirectiveAuthorActivity(txctx, attempt, op, op.UpdatedAt, nil); err != nil {
+		if _, err := tx.ExecContext(txctx, `UPDATE agent_directive_operations SET state = 'succeeded', completed_at = ?, updated_at = ?, expires_at = ? WHERE operation_id = ? AND state = 'executed'`, now.UTC(), now.UTC(), expires, op.OperationID); err != nil {
 			return err
 		}
-		return nil
+		out = succeededDirective(op, now, expires)
+		return recordDirectiveAuthorActivity(txctx, attempt, out, out.UpdatedAt, nil)
 	})
 	if !acknowledged {
 		return runtimeagentcontrol.DirectiveOperation{}, err
 	}
 	out.Acknowledged = true
 	return out, err
+}
+
+func succeededDirective(op runtimeagentcontrol.DirectiveOperation, now, expires time.Time) runtimeagentcontrol.DirectiveOperation {
+	op.State = runtimeagentcontrol.DirectiveOperationSucceeded
+	op.CompletedAt = now.UTC()
+	op.UpdatedAt = now.UTC()
+	op.ExpiresAt = expires
+	return op
 }
 
 func normalizeDirectiveTTL(ttl time.Duration) time.Duration {
@@ -522,7 +523,7 @@ func normalizeDirectiveTTL(ttl time.Duration) time.Duration {
 	return ttl
 }
 
-func storePostgresDirectiveProjection(ctx context.Context, tx *sql.Tx, op runtimeagentcontrol.DirectiveOperation, now time.Time, ttl time.Duration) error {
+func storePostgresDirectiveProjection(ctx context.Context, tx *sql.Tx, op runtimeagentcontrol.DirectiveOperation, completed, expires time.Time) error {
 	if op.IdempotencyKey == "" {
 		return nil
 	}
@@ -531,15 +532,15 @@ func storePostgresDirectiveProjection(ctx context.Context, tx *sql.Tx, op runtim
 		VALUES ($1, 'bearer_token', $2, $3, $4, $5, $6::json, $7, $8)
 		ON CONFLICT (method, actor_kind, actor_id, idempotency_key) DO UPDATE SET
 			resource_id = EXCLUDED.resource_id, response = EXCLUDED.response, created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at
-		WHERE api_idempotency.request_hash = EXCLUDED.request_hash
-	`, op.Method, op.ActorTokenID, op.IdempotencyKey, op.RequestHash, op.OperationID, string(op.Response), now.UTC(), now.Add(normalizeDirectiveTTL(ttl)).UTC())
+		WHERE $9 AND (api_idempotency.request_hash = EXCLUDED.request_hash OR api_idempotency.expires_at <= EXCLUDED.created_at)
+	`, op.Method, op.ActorTokenID, op.IdempotencyKey, op.RequestHash, op.OperationID, string(op.Response), completed.UTC(), expires.UTC(), op.State == runtimeagentcontrol.DirectiveOperationExecuted)
 	if err != nil {
 		return fmt.Errorf("store directive API completion projection: %w", err)
 	}
-	return requireDirectiveProjection(res)
+	return requireDirectiveProjection(res, op)
 }
 
-func storeSQLiteDirectiveProjectionTx(ctx context.Context, tx *sql.Tx, op runtimeagentcontrol.DirectiveOperation, now time.Time, ttl time.Duration) error {
+func storeSQLiteDirectiveProjectionTx(ctx context.Context, tx *sql.Tx, op runtimeagentcontrol.DirectiveOperation, completed, expires time.Time) error {
 	if op.IdempotencyKey == "" {
 		return nil
 	}
@@ -548,20 +549,20 @@ func storeSQLiteDirectiveProjectionTx(ctx context.Context, tx *sql.Tx, op runtim
 		VALUES (?, 'bearer_token', ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(method, actor_kind, actor_id, idempotency_key) DO UPDATE SET
 			resource_id = excluded.resource_id, response = excluded.response, created_at = excluded.created_at, expires_at = excluded.expires_at
-		WHERE api_idempotency.request_hash = excluded.request_hash
-	`, op.Method, op.ActorTokenID, op.IdempotencyKey, op.RequestHash, op.OperationID, string(op.Response), now.UTC(), now.Add(normalizeDirectiveTTL(ttl)).UTC())
+		WHERE ? AND (api_idempotency.request_hash = excluded.request_hash OR api_idempotency.expires_at <= excluded.created_at)
+	`, op.Method, op.ActorTokenID, op.IdempotencyKey, op.RequestHash, op.OperationID, string(op.Response), completed.UTC(), expires.UTC(), op.State == runtimeagentcontrol.DirectiveOperationExecuted)
 	if err != nil {
 		return fmt.Errorf("store sqlite directive API completion projection: %w", err)
 	}
-	return requireDirectiveProjection(res)
+	return requireDirectiveProjection(res, op)
 }
 
-func requireDirectiveProjection(res sql.Result) error {
+func requireDirectiveProjection(res sql.Result, op runtimeagentcontrol.DirectiveOperation) error {
 	rows, err := res.RowsAffected()
 	if err != nil {
 		return err
 	}
-	if rows != 1 {
+	if rows != 1 && !(rows == 0 && op.State == runtimeagentcontrol.DirectiveOperationSucceeded) {
 		return fmt.Errorf("directive API completion projection request hash conflict")
 	}
 	return nil
@@ -837,14 +838,19 @@ func recordDirectiveAuthorActivity(ctx context.Context, story runtimeauthoractiv
 }
 
 func (s *AgentPostgresOwner) ReconcileDirectiveOperations(ctx context.Context, now time.Time, ttl time.Duration) (runtimeagentcontrol.DirectiveOperationReconcileResult, error) {
+	root, present, err := correlation.RootAdmissionFromContext(ctx)
+	if err != nil || !present {
+		return runtimeagentcontrol.DirectiveOperationReconcileResult{}, errors.Join(err, errors.New("directive reconciliation requires its admitted source root"))
+	}
 	rows, err := s.backend.QueryContext(ctx, `
 		SELECT o.operation_id::text
 		FROM agent_directive_operations o
 		JOIN runs run ON run.run_id = o.resolved_run_id
 		WHERE run.status IN (`+runLifecycleActiveStateSQLValues+`)
+		  AND run.bundle_hash = $2 AND run.source_root_directory = $3
 		  AND (o.state IN ('executed', 'succeeded') OR (o.state = 'executing' AND o.execution_lease_expires_at <= $1) OR (o.state = 'prepared' AND o.idempotency_key IS NULL) OR (o.state IN ('succeeded', 'failed', 'canceled') AND o.expires_at <= $1))
 		ORDER BY o.created_at
-	`, now.UTC())
+	`, now.UTC(), root.BundleHash(), root.Reference().RootDirectory)
 	if err != nil {
 		return runtimeagentcontrol.DirectiveOperationReconcileResult{}, err
 	}
@@ -863,14 +869,19 @@ func (s *AgentPostgresOwner) ReconcileDirectiveOperation(ctx context.Context, op
 }
 
 func (s *AgentSQLiteOwner) ReconcileDirectiveOperations(ctx context.Context, now time.Time, ttl time.Duration) (runtimeagentcontrol.DirectiveOperationReconcileResult, error) {
+	root, present, err := correlation.RootAdmissionFromContext(ctx)
+	if err != nil || !present {
+		return runtimeagentcontrol.DirectiveOperationReconcileResult{}, errors.Join(err, errors.New("directive reconciliation requires its admitted source root"))
+	}
 	rows, err := s.backend.QueryContext(ctx, `
 		SELECT o.operation_id
 		FROM agent_directive_operations o
 		JOIN runs run ON run.run_id = o.resolved_run_id
 		WHERE run.status IN (`+runLifecycleActiveStateSQLValues+`)
+		  AND run.bundle_hash = ? AND run.source_root_directory = ?
 		  AND (o.state IN ('executed', 'succeeded') OR (o.state = 'executing' AND o.execution_lease_expires_at <= ?) OR (o.state = 'prepared' AND o.idempotency_key IS NULL) OR (o.state IN ('succeeded', 'failed', 'canceled') AND o.expires_at <= ?))
 		ORDER BY o.created_at
-	`, now.UTC(), now.UTC())
+	`, root.BundleHash(), root.Reference().RootDirectory, now.UTC(), now.UTC())
 	if err != nil {
 		return runtimeagentcontrol.DirectiveOperationReconcileResult{}, err
 	}
