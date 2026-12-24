@@ -45,7 +45,7 @@ func TestCompiledProcessFullLifecycleRetainedStateBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			var reference []string
-			for _, arm := range []string{"uninterrupted", "graceful", "kill"} {
+			for _, arm := range []string{"uninterrupted", "graceful", "kill", "changed_files"} {
 				if !t.Run(arm, func(t *testing.T) {
 					store := goldenSQLiteStore(filepath.Join(base, backend, arm))
 					if backend == "postgres" {
@@ -129,6 +129,7 @@ type joinedRetainedScenario struct {
 	telegram   *telegramapi.Double
 	unblock    func()
 	entered    <-chan []byte
+	upgraded   bool
 }
 
 func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStoreSelection, arm string) []string {
@@ -272,6 +273,9 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		if err != nil {
 			return false, err
 		}
+		if arm == "changed_files" {
+			return feed.Status == "closed" && feed.Cursor == 100 && feed.Owed == 0, nil
+		}
 		if feed.Cursor >= feed.Cardinality {
 			return false, fmt.Errorf("cut not reached: feed completed before partial observation: %+v", feed)
 		}
@@ -279,36 +283,61 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Only the changed-source arm must finish the join and feed before the cut.
+	if arm == "changed_files" {
+		_, partial := s.readRetainedJoin(joinEntity)
+		s.waitReceiver(s.publish("control.arrived", "b", "join-second-member"), owner, "node", "delivered")
+		s.requireRetainedJoinComplete(joinEntity, owner, partial)
+	}
 	pauseFullLifecycleRun(t, s.process.rpc, s.runID)
 	feed, err := readNumericFeed(ctx, s.process.rpc, s.runID)
-	if err != nil || feed.Status != "open" || feed.Cardinality != 100 || feed.Cursor <= 0 || feed.Cursor >= feed.Cardinality || feed.Owed <= 0 {
-		t.Fatalf("cut not reached: post-pause feed must be partial with work owed: %+v, %v", feed, err)
+	if err != nil || feed.Cardinality != 100 {
+		t.Fatalf("feed was not retained: %+v, %v", feed, err)
 	}
-	if feed.Runtime.Reason != "run_paused" || feed.Runtime.Eligible == nil || *feed.Runtime.Eligible {
+	if arm == "changed_files" {
+		if feed.Status != "closed" || feed.Cursor != feed.Cardinality || feed.Owed != 0 {
+			t.Fatalf("the old source must complete its feed before upgrading: %+v", feed)
+		}
+	} else if feed.Status != "open" || feed.Cursor <= 0 || feed.Cursor >= feed.Cardinality || feed.Owed <= 0 {
+		t.Fatalf("cut not reached: post-pause feed must be partial with work owed: %+v, %v", feed, err)
+	} else if feed.Runtime.Reason != "run_paused" || feed.Runtime.Eligible == nil || *feed.Runtime.Eligible {
 		t.Fatalf("partial feed is not parked by exact run control: %+v", feed)
 	}
-	t.Logf("partial-feed cut reached before %s: cursor=%d/%d owed=%d status=%s", arm, feed.Cursor, feed.Cardinality, feed.Owed, feed.Status)
+	t.Logf("feed cut before %s: cursor=%d/%d owed=%d status=%s", arm, feed.Cursor, feed.Cardinality, feed.Owed, feed.Status)
 	before := s.checkpoint(retry, dead, second)
 	joinStage, joinBefore := s.readRetainedJoin(joinEntity)
-	if joinStage != "joining" || joinBefore.Status != "open" || joinBefore.EntryEvent != joinEntry || joinBefore.OutcomeFired ||
+	if arm != "changed_files" && (joinStage != "joining" || joinBefore.Status != "open" || joinBefore.EntryEvent != joinEntry || joinBefore.OutcomeFired ||
 		!reflect.DeepEqual(joinBefore.Members, []string{"a", "b"}) || len(joinBefore.Outputs) != 1 || joinBefore.Outputs["a"].Value != "a-reply" ||
-		joinBefore.DeadlineAt.Sub(joinBefore.ArmedAt) != time.Hour {
+		joinBefore.DeadlineAt.Sub(joinBefore.ArmedAt) != time.Hour) {
 		t.Fatalf("want one of two join members at the cut: stage=%s join=%s", joinStage, joinBefore.Raw)
 	}
-	t.Logf("all eight populations witnessed before %s: cursor=%d/100 owed=%d run=%s card=%s session=%s", arm, feed.Cursor, feed.Owed, s.runID, s.card.CardID, s.session.SessionID)
+	t.Logf("retained populations witnessed before %s: cursor=%d/100 owed=%d run=%s card=%s session=%s", arm, feed.Cursor, feed.Owed, s.runID, s.card.CardID, s.session.SessionID)
+	var oldBundle string
+	var retainedEvents []goldenEvent
+	if arm == "changed_files" {
+		oldBundle = goldenServedBundleHash(t, s.process.rpc, "live")
+		s.assertPausedBundle(oldBundle)
+		retainedEvents, err = listGoldenEvents(ctx, s.process.rpc, s.runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	switch arm {
 	case "uninterrupted":
 		unblock()
-	case "graceful":
-		blocker := s.publishForkMessage(forkRun, "blocker")
-		select {
-		case <-forkHeld:
-		case <-ctx.Done():
-			t.Fatal("fork worker never entered its blocking turn")
+	case "graceful", "changed_files":
+		var verifiedBundle string
+		if arm == "graceful" {
+			blocker := s.publishForkMessage(forkRun, "blocker")
+			select {
+			case <-forkHeld:
+			case <-ctx.Done():
+				t.Fatal("fork worker never entered its blocking turn")
+			}
+			s.forkDelivery(forkRun, blocker, "in_progress")
+			waitingEvent = s.publishForkMessage(forkRun, "waiting")
+			waitingDelivery = s.forkDelivery(forkRun, waitingEvent, "pending").DeliveryID
 		}
-		s.forkDelivery(forkRun, blocker, "in_progress")
-		waitingEvent = s.publishForkMessage(forkRun, "waiting")
-		waitingDelivery = s.forkDelivery(forkRun, waitingEvent, "pending").DeliveryID
 		stopped := make(chan error, 1)
 		go func() { stopped <- s.process.signalAndWait(syscall.SIGTERM, goldenShutdownGrace+5*time.Second) }()
 		if err := pollReleaseCondition(ctx, 10*time.Millisecond, func() (bool, error) {
@@ -329,13 +358,38 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		if err := <-stopped; err != nil {
 			t.Fatalf("accepted provider work failed graceful drain: %v\n%s", err, s.process.output.String())
 		}
-		mu.Lock()
-		forkCalls := counts["standing-fork"]
-		mu.Unlock()
-		if forkCalls != 1 {
-			t.Fatalf("the waiting message ran on the old serve: fork provider requests=%d", forkCalls)
+		if arm == "graceful" {
+			mu.Lock()
+			forkCalls := counts["standing-fork"]
+			mu.Unlock()
+			if forkCalls != 1 {
+				t.Fatalf("the waiting message ran on the old serve: fork provider requests=%d", forkCalls)
+			}
+		} else {
+			assertJoinedUpgradeRejectsRemovedHandler(t, s)
+			writeJoinedRetainedUpgrade(t, source)
+			verified := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, "verify", source, "--config", config, "--json")
+			var report struct {
+				OK         bool   `json:"ok"`
+				Scope      string `json:"validation_scope"`
+				BundleHash string `json:"bundle_hash"`
+			}
+			if err := json.Unmarshal([]byte(verified.output), &report); verified.err != nil || err != nil ||
+				!report.OK || report.Scope != "deployment" || report.BundleHash == "" || report.BundleHash == oldBundle {
+				t.Fatalf("configured verify did not admit the changed bundle: %v\n%s", verified.err, verified.output)
+			}
+			verifiedBundle = report.BundleHash
 		}
 		s.start()
+		if arm == "changed_files" {
+			newBundle := goldenServedBundleHash(t, s.process.rpc, "live")
+			if newBundle != verifiedBundle {
+				t.Fatalf("edited project serves %s, want the verified bundle %s (old %s)", newBundle, verifiedBundle, oldBundle)
+			}
+			s.assertPausedBundle(newBundle)
+			t.Logf("same paused run %s bound to changed bundle: %s -> %s", s.runID, oldBundle, newBundle)
+			s.upgraded = true
+		}
 	case "kill":
 		if err := s.process.killAndWait(5 * time.Second); err != nil {
 			t.Fatal(err)
@@ -374,7 +428,9 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		}
 	}
 	continueFullLifecycleRun(t, s.process.rpc, s.runID)
-	s.waitReceiver(s.publish("control.arrived", "b", "join-second-member"), owner, "node", "delivered")
+	if !s.upgraded {
+		s.waitReceiver(s.publish("control.arrived", "b", "join-second-member"), owner, "node", "delivered")
+	}
 	s.requireRetainedJoinComplete(joinEntity, owner, joinBefore)
 	s.waitDelivery(second, "worker", "delivered")
 	s.memorySession(2)
@@ -459,6 +515,9 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		t.Fatal(err)
 	}
 	waitForFullLifecycleRunStatus(t, s.process.rpc, s.runID, "paused")
+	if s.upgraded {
+		s.assertUpgradeRetainedEvents(retainedEvents, feed)
+	}
 	result := s.semanticResult(retry, dead)
 	mu.Lock()
 	want := 3
@@ -570,6 +629,76 @@ func (s *joinedRetainedScenario) start() {
 	s.process = startReleaseServe(s.t, s.spec)
 	if err := s.process.waitReady(s.ctx); err != nil {
 		s.t.Fatalf("joined scenario readiness: %v\n%s", err, s.process.output.String())
+	}
+}
+
+func (s *joinedRetainedScenario) assertPausedBundle(want string) {
+	s.t.Helper()
+	var result struct {
+		Run struct {
+			RunID      string `json:"run_id"`
+			Status     string `json:"status"`
+			BundleHash string `json:"bundle_hash"`
+		} `json:"run"`
+	}
+	if err := s.process.rpc.call(s.ctx, "run.get", map[string]any{"run_id": s.runID}, &result); err != nil {
+		s.t.Fatal(err)
+	}
+	if result.Run.RunID != s.runID || result.Run.Status != "paused" || result.Run.BundleHash != want {
+		s.t.Fatalf("run before Continue = %+v, want the same paused run %s on served bundle %s", result.Run, s.runID, want)
+	}
+}
+
+func (s *joinedRetainedScenario) assertUpgradeRetainedEvents(before []goldenEvent, parked numericFeedReadback) {
+	s.t.Helper()
+	feed, err := readNumericFeed(s.ctx, s.process.rpc, s.runID)
+	if err != nil || feed.Key != parked.Key || feed.BundleHash != parked.BundleHash || feed.Status != "closed" ||
+		feed.Cardinality != parked.Cardinality || feed.Cursor != parked.Cardinality || feed.Owed != 0 {
+		s.t.Fatalf("upgraded run did not close the original feed: parked=%+v final=%+v err=%v", parked, feed, err)
+	}
+	events, err := listGoldenEvents(s.ctx, s.process.rpc, s.runID)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	byID := make(map[string]goldenEvent, len(events))
+	items := make(map[string]bool, parked.Cardinality)
+	for _, event := range events {
+		byID[event.EventID] = event
+		if event.EventName == "item.registered" {
+			item, _ := event.Payload["item_id"].(string)
+			if item == "" || items[item] || len(event.Deliveries) != 1 ||
+				event.Deliveries[0].Status != "delivered" || !event.Deliveries[0].Terminal {
+				s.t.Fatalf("feed row was not delivered exactly once after upgrade: %+v", event)
+			}
+			items[item] = true
+		}
+	}
+	if len(items) != parked.Cardinality {
+		s.t.Fatalf("upgraded run has %d delivered feed items, want %d", len(items), parked.Cardinality)
+	}
+	for _, prior := range before {
+		if strings.HasPrefix(prior.EventName, "platform.") {
+			continue
+		}
+		current, found := byID[prior.EventID]
+		if !found || prior.EventName != current.EventName || prior.SourceEventID != current.SourceEventID ||
+			prior.EntityID != current.EntityID || !reflect.DeepEqual(prior.Payload, current.Payload) {
+			s.t.Fatalf("pre-stop event changed: before=%+v after=%+v", prior, current)
+		}
+		for _, delivery := range prior.Deliveries {
+			if !delivery.Terminal {
+				continue
+			}
+			matches := 0
+			for _, after := range current.Deliveries {
+				if after == delivery {
+					matches++
+				}
+			}
+			if matches != 1 {
+				s.t.Fatalf("pre-stop terminal delivery changed/repeated for %s: before=%+v after=%+v", prior.EventID, delivery, current.Deliveries)
+			}
+		}
 	}
 }
 
@@ -1030,6 +1159,10 @@ func (s *joinedRetainedScenario) memoryTranscript() []any {
 		if !turn.ParseOK {
 			continue
 		} // The caller separately asserts the exact kill-only failed attempt.
+		if s.upgraded && i == 2 {
+			// Requests 0 and 1 belong to the stopped server, including its drained turn.
+			history[0] = map[string]any{"role": "system", "content": joinedUpgradedMemoryPrompt}
+		}
 		var detail struct {
 			Turn struct {
 				TurnID  string `json:"turn_id"`

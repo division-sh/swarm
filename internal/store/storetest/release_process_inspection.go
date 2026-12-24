@@ -1,6 +1,19 @@
 package storetest
 
-import "github.com/division-sh/swarm/internal/store"
+import (
+	"context"
+
+	"github.com/division-sh/swarm/internal/store"
+	"github.com/division-sh/swarm/internal/store/internal/backend/pipelinepersistence"
+)
+
+func SetAdoptionWriteFault(ctx context.Context, backend, location, delivery string, enabled bool) error {
+	return pipelinepersistence.SetAdoptionWriteFaultForTest(ctx, backend, location, delivery, enabled)
+}
+
+func BlockStoppedNumericFeed(ctx context.Context, backend, location, run, feed string, cursor int) error {
+	return pipelinepersistence.BlockStoppedNumericFeedForTest(ctx, backend, location, run, feed, cursor)
+}
 
 type ReleaseProcessReadOnlyInspection = store.ReadOnlyInspection
 

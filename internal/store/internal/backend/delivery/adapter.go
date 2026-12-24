@@ -354,40 +354,6 @@ func (a *Adapter) activateNormalAuthorityTx(ctx context.Context, tx *sql.Tx, att
 	// clock tick must use the first representable instant after that tick.
 	reclaimAt := now.Add(time.Millisecond)
 	bundleHash := authority.SourceArtifact().BundleHash()
-	expireQuery := `
-		UPDATE event_delivery_attempts AS attempt
-		SET lease_expires_at=$1
-		FROM event_deliveries AS delivery
-		WHERE attempt.delivery_id=delivery.delivery_id
-		  AND attempt.claim_version=delivery.current_attempt_version
-		  AND attempt.open_marker=TRUE
-		  AND delivery.current_attempt_open=TRUE
-		  AND delivery.status='in_progress'
-		  AND delivery.execution_authority_kind='normal_runtime'
-		  AND delivery.authority_bundle_hash=$2
-		  AND (delivery.execution_authority_id<>$3 OR delivery.execution_authority_generation<>$4)
-		  AND delivery.run_id=$5
-		  AND attempt.lease_expires_at>$1`
-	expireArgs := []any{reclaimAt, bundleHash, authority.ExecutionID(), authority.Generation()}
-	if a.dialect == DialectSQLite {
-		expireQuery = `
-			UPDATE event_delivery_attempts
-			SET lease_expires_at=?
-			WHERE open_marker=TRUE
-			  AND lease_expires_at>?
-			  AND EXISTS (
-				SELECT 1 FROM event_deliveries AS delivery
-				WHERE delivery.delivery_id=event_delivery_attempts.delivery_id
-				  AND delivery.current_attempt_version=event_delivery_attempts.claim_version
-				  AND delivery.current_attempt_open=TRUE
-				  AND delivery.status='in_progress'
-				  AND delivery.execution_authority_kind='normal_runtime'
-				  AND delivery.authority_bundle_hash=?
-				  AND (delivery.execution_authority_id<>? OR delivery.execution_authority_generation<>?)
-				  AND delivery.run_id=?
-			  )`
-		expireArgs = []any{reclaimAt, reclaimAt, bundleHash, authority.ExecutionID(), authority.Generation()}
-	}
 	query := `
 		UPDATE event_deliveries
 		SET execution_authority_id=$1,
@@ -416,7 +382,7 @@ func (a *Adapter) activateNormalAuthorityTx(ctx context.Context, tx *sql.Tx, att
 		args = append(args, authority.ExecutionID(), authority.Generation())
 	}
 	for _, runID := range runIDs {
-		if _, err := tx.ExecContext(ctx, expireQuery, append(expireArgs, runID)...); err != nil {
+		if err := expireNormalDeliveryAttempts(ctx, tx, authority, bundleHash, runID, "", reclaimAt); err != nil {
 			return fmt.Errorf("expire predecessor delivery attempts: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, query, append(args, runID)...); err != nil {
@@ -424,6 +390,18 @@ func (a *Adapter) activateNormalAuthorityTx(ctx context.Context, tx *sql.Tx, att
 		}
 	}
 	return declareAuthorityDeliveryRuns(ctx, tx, authority, attempt)
+}
+
+func expireNormalDeliveryAttempts(ctx context.Context, tx *sql.Tx, successor ExecutionAuthority, previousHash, runID, deliveryID string, reclaimAt time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE event_delivery_attempts SET lease_expires_at=$1
+		WHERE open_marker=TRUE AND lease_expires_at>$1 AND EXISTS (
+			SELECT 1 FROM event_deliveries AS d WHERE d.delivery_id=event_delivery_attempts.delivery_id
+			AND d.current_attempt_version=event_delivery_attempts.claim_version AND d.current_attempt_open=TRUE
+			AND d.status='in_progress' AND d.execution_authority_kind='normal_runtime' AND d.authority_bundle_hash=$2
+			AND (d.execution_authority_id<>$3 OR d.execution_authority_generation<>$4)
+			AND d.run_id=$5 AND ($6='' OR CAST(d.delivery_id AS TEXT)=$6))`,
+		reclaimAt, previousHash, successor.ExecutionID(), successor.Generation(), runID, deliveryID)
+	return err
 }
 
 func (a *Adapter) insertExactObligation(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, obligation Obligation) (DurableHandoffProof, error) {

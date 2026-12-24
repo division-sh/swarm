@@ -20,6 +20,8 @@ const (
 	WorkflowTerminalCommitted   Kind = "workflow_terminal_committed"
 	PostCommitDispatchStarted   Kind = "post_commit_dispatch_started"
 	PostCommitDispatchCompleted Kind = "post_commit_dispatch_completed"
+	DeliveryAdoptionStarted     Kind = "delivery_adoption_started"
+	DeliveryAdoptionCommitted   Kind = "delivery_adoption_committed"
 )
 
 type Observer interface {

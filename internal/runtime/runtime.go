@@ -1769,7 +1769,22 @@ func (rt *Runtime) Start(ctx context.Context) (startErr error) {
 type PreparedStartup struct {
 	mu      sync.Mutex
 	runtime *Runtime
+	admit   func() error
 	start   func(func() error) error
+}
+
+// AdmitDeliveries completes the native delivery handoff without starting a
+// manager or producer. Composed serve does this for the whole set before Start.
+func (s *PreparedStartup) AdmitDeliveries() error {
+	if s == nil {
+		return errors.New("prepared runtime startup is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.start == nil || s.runtime.shutdownAdmissionClosed() {
+		return errors.New("prepared runtime is no longer available for admission")
+	}
+	return s.admit()
 }
 
 func (s *PreparedStartup) Start(completePreparedTopology func() error) error {
@@ -2015,7 +2030,7 @@ func (rt *Runtime) prepareStartLocked(ctx context.Context, checked *StartupSourc
 			return nil, fmt.Errorf("prepare scheduler before topology finalization: %w", err)
 		}
 	}
-	return &PreparedStartup{runtime: rt, start: func(completePreparedTopology func() error) error {
+	admit := sync.OnceValue(func() error {
 		if err := startCtx.Err(); err != nil {
 			return err
 		}
@@ -2037,6 +2052,20 @@ func (rt *Runtime) prepareStartLocked(ctx context.Context, checked *StartupSourc
 				return fmt.Errorf("activate managed execution: %w", activateErr)
 			}
 			startCtx = managedexecution.WithAdmission(startCtx, activation.Admission)
+		}
+		return nil
+	})
+	return &PreparedStartup{runtime: rt, admit: admit, start: func(completePreparedTopology func() error) error {
+		if err := admit(); err != nil {
+			return err
+		}
+		if err := startCtx.Err(); err != nil {
+			return err
+		}
+		if err := checked.requireCurrent(); err != nil {
+			return err
+		}
+		if rt.Manager != nil {
 			if err := rt.Manager.PrepareAdmittedDynamicFlowAgentsForStart(startCtx); err != nil {
 				rt.emitBootProgress(16, "manager_event_loop_start", "FAILED", err.Error())
 				return fmt.Errorf("admit prepared dynamic flow agents before manager run: %w", err)
