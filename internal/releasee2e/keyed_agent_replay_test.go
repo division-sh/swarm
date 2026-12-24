@@ -16,7 +16,7 @@ func TestKeyedAgentReplayBothStores(t *testing.T) {
 	root := goldenReleaseRoot(t)
 	binary := buildReleaseBinary(t, root)
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cell := range []string{"clean", "given_up", "subscriber", "subscriber_given_up", "agent", "agent_given_up", "two_customers", "second", "root", "keyless", "ended", "new_life", "gone", "fan_out", "fan_out_restart"} {
+		for _, cell := range []string{"clean", "given_up", "subscriber", "subscriber_given_up", "agent", "agent_given_up", "two_customers", "second", "root", "keyless", "ended", "new_life", "new_life_race", "gone", "fan_out", "fan_out_restart"} {
 			t.Run(backend+"/"+cell, func(t *testing.T) {
 				proveKeyedAgentReplay(t, binary, filepath.Join(root, backend, cell), backend, cell)
 			})
@@ -192,7 +192,7 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		if cell == "two_customers" {
 			ask("b", "other", "delivered")
 		}
-		if cell == "second" || cell == "ended" || cell == "new_life" || cell == "gone" {
+		if cell == "second" || cell == "ended" || cell == "new_life" || cell == "new_life_race" || cell == "gone" {
 			second = ask("a", "second", "delivered")
 		}
 	}
@@ -216,7 +216,7 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		}
 		waitForFullLifecycleRunStatus(t, s.process.rpc, s.runID, "cancelled")
 	}
-	if cell == "ended" || cell == "new_life" {
+	if cell == "ended" || cell == "new_life" || cell == "new_life_race" {
 		send("account.finish", "close", map[string]any{"account_id": "a"})
 		if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
 			for _, row := range listGoldenEntities(t, ctx, s.process.rpc, s.runID) {
@@ -227,6 +227,43 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 			return false, nil
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if cell == "new_life_race" {
+			// Start both public requests together. A winning replay must settle
+			// in the old life; a losing replay must not leave a delivery behind.
+			start := make(chan struct{})
+			done := make(chan error, 1)
+			var replay struct {
+				ID string `json:"replay_event_id"`
+			}
+			go func() {
+				<-start
+				done <- s.process.rpc.call(ctx, "event.replay", map[string]any{"event_id": second.EventID, "idempotency_key": "race"}, &replay)
+			}()
+			close(start)
+			ask("a", "new", "delivered")
+			if err := <-done; err == nil {
+				if replay.ID == "" {
+					t.Fatal("successful race replay has no event")
+				}
+				s.waitReceiver(replay.ID, "clerk", "agent", "delivered")
+			} else if rejection, ok := err.(*releaseRPCRejection); !ok || rejection.appCode != "EVENT_REPLAY_NOT_ELIGIBLE" {
+				t.Fatalf("racing replay: %v", err)
+			}
+			for _, row := range events() {
+				if row.SourceEventID == second.EventID && row.EventName == second.EventName && row.EventID != replay.ID {
+					t.Fatalf("unexpected stored replay %s", row.EventID)
+				}
+			}
+			if err := s.process.stopAndWait(goldenShutdownGrace); err != nil {
+				t.Fatal(err)
+			}
+			s.start()
+			waitForFullLifecycleStandingRun(t, s.process.rpc, hash, s.runID)
+			if err := s.process.stopAndWait(goldenShutdownGrace); err != nil {
+				t.Fatal(err)
+			}
+			return
 		}
 		if cell == "new_life" {
 			ask("a", "new", "delivered")
@@ -278,10 +315,24 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 	}
 	beforeEvents := events()
 	var refusal string
-	if cell == "gone" || cell == "new_life" {
+	if cell == "gone" {
 		refusal = "JSON-RPC -32603: internal error"
 	}
 	for _, original := range selected {
+		if cell == "new_life" {
+			instance := original.Deliveries[0].Target.FlowInstance
+			reason := fmt.Sprintf("This message belongs to an earlier round of %s, which has ended and started anew since. It can't be replayed. If it should be handled now and its event is one of the flow's inputs, publish its content as a new message.", instance)
+			for _, command := range []string{"event", "subscriber", "agent"} {
+				result := runReplayCLI(t, s, original, command)
+				if result.err == nil || result.err.Error() != "exit status 6" || !strings.Contains(result.output, "EVENT_REPLAY_NOT_ELIGIBLE") || !strings.Contains(result.output, reason) {
+					t.Fatalf("%s replay of %s: %v %s", command, original.EventID, result.err, result.output)
+				}
+				if got := events(); !reflect.DeepEqual(beforeEvents, got) {
+					t.Fatalf("%s refusal changed event history: before=%d after=%d", command, len(beforeEvents), len(got))
+				}
+			}
+			continue
+		}
 		result := runReplayCLI(t, s, original, cell)
 		if refusal != "" {
 			if result.err == nil || result.err.Error() != "exit status 3" || !strings.Contains(result.output, refusal) {
@@ -326,6 +377,23 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 	}
 	if fan {
 		checkReplayedJoin(t, s, before, after, pending)
+	}
+	if cell == "new_life" {
+		for i := 0; i < 2; i++ {
+			if err := s.process.stopAndWait(goldenShutdownGrace); err != nil {
+				t.Fatal(err)
+			}
+			s.start()
+			waitForFullLifecycleStandingRun(t, s.process.rpc, hash, s.runID)
+			if readLife() != 2 || !reflect.DeepEqual(beforeEvents, events()) {
+				t.Fatalf("restart %d changed the retained life or event history", i+1)
+			}
+		}
+		ask("a", "after", "delivered")
+		wantAnswers["a/after"] = 1
+		if got := answers(); !reflect.DeepEqual(got, wantAnswers) {
+			t.Fatalf("answers after restart: got %v want %v", got, wantAnswers)
+		}
 	}
 	if err := s.process.stopAndWait(goldenShutdownGrace); err != nil {
 		t.Fatal(err)
