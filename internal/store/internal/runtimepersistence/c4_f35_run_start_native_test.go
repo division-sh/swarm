@@ -1196,6 +1196,7 @@ func TestC4F35StandingStartNativeCommitAccountingBothStores(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				ctx = runlifecyclefixture.WithUncappedSource(t, ctx, flowPath)
 				workflow = newWorkflowTestCoordinator(t, db, pipeline.NewWorkflowPersistence(selected.(workflowTestSelectedStore)), selected.(workflowTestSelectedStore))
 				reader = selected.(runOriginReadStore)
 				reopened, reopenedFound, err := selected.(runlifecycle.LandingRunReader).LoadLandingRun(ctx, candidate)
