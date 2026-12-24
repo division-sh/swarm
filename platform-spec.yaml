@@ -5106,8 +5106,8 @@ handler_specification:
           provider_connector HTTP activities and only through `tool_model.managed_credential_store`.
           Static and managed credential values must not appear in logs, result payloads, readback, capability output, or
           errors. The sole exception is an unclassified internal failure reported under explicit `swarm serve --verbose`
-          or `-v`. Its process-log diagnostic includes each wrapped/joined error's full message, which may contain
-          credential values. This does not authorize an independent request, header, payload or credential-store dump,
+          or `-v`, or a fatal ordinary-runtime failure under that flag. Its separately marked private process-log
+          diagnostic may contain credential values in wrapped/joined error texts. This does not authorize an independent request, header, payload or credential-store dump,
           and does not relax ordinary logging, caller responses, result/error payloads, readback or capability output.
       http_execution:
           rule: Executable only for authored HTTP tools, with optional static credentials or managed
@@ -7353,6 +7353,8 @@ engine:
           retirement refusal. An already accepted carrier completes its handoff and acknowledgement under its retained
           selected occurrence before that occurrence retires; coordinator completion publication is not ordered against them.
           Startup returns synchronous failures; a running worker records and reports its terminal failure exactly once.
+          Closing admission on a known fatal ordinary-runtime failure signals serving shutdown before draining or joining
+          workers. The terminal report still preserves all independent failures, including late cleanup failures.
           No callback, string matching, retry or second lifecycle owner may reinterpret that result.
           Runtime shutdown fences and joins autonomous continuation dispatch before manager teardown invalidates
           the committed-readiness dependency used by dispatch. Already accepted route carriers keep their existing
@@ -7435,7 +7437,7 @@ engine:
           merely because its own route is durable. The transfer never reconstitutes a publication from a delivery row.
           The coordinator reserves each exact delivery at most once until that dispatch returns, never fabricates
           eligibility or a retry clock, and rescans after capacity frees only when work was deferred for capacity.
-          Dispatch failure is retained and reported as the generation's terminal failure. Startup and synchronization
+          Dispatch failure is retained and reported as the generation's terminal failure, with the early signal above when applicable. Startup and synchronization
           report such a failure if it has already occurred; successful enumeration does not assert handler completion.
           Retirement fences new dispatch, cancels and joins every worker before settling the standing lease.
           For a newly acquired claim, the selected-store claim transaction may also renew the exact claim and return
@@ -28661,6 +28663,8 @@ cli_specification:
           stack is not the original failure stack and contains no arguments, locals or other goroutines. Traversal and
           frame-buffer exhaustion are marked incomplete; these bounds do not bound message bytes or arbitrary error-method
           execution time. Ordinary output, caller responses, classifications and retry markings remain unchanged.
+          A fatal ordinary serving-runtime failure also prints full error texts under this flag, in a marked private
+          block separate from and before the safe report lines; late errors carry the same private-data warning.
           `--log-level` is not an alias for `--verbose/-v` in the promoted spec. A later serve logging
           child may consume this owner for process diagnostics, but it MUST NOT change the boot-progress contract
           unless the serve boot owner is explicitly updated.
@@ -30058,6 +30062,11 @@ cli_specification:
           gated API/webhook routes, local foreground startup, and the human ready presentation consume that committed state.
           They MUST NOT observe readiness while a proof-bearing startup gate can still fail. A server/runtime failure before
           commit is a startup failure and suppresses both public and human readiness; post-commit failure is a runtime failure.
+          A fatal ordinary coordinator failure of any still-current serving runtime withdraws process readiness and starts
+          the existing bounded process shutdown with nonzero exit; a replaced runtime's late report does not stop serve.
+          Store-only intake and accepted-work drain keep their ordinary shutdown and restart semantics. Normal diagnostics
+          and the GitHub report lines show safe cause kinds and database codes, proven identities, the observation stack
+          and version, but omit free text. Verbose error text is warned as possibly private and printed separately first.
         concise_projection:
           required_facts:
           - source-artifact counts from loaded semantic sources
@@ -31870,7 +31879,7 @@ api_specification:
         endpoints:
           /healthz: GET, no auth, returns 200 OK if the process is alive.
           /readyz: GET, no auth, returns 200 OK if the runtime is ready to accept requests (database connection up, contracts
-            loaded).
+            loaded). Returns 503 once a fatal serving shutdown is latched, while the probe is still listening.
         relationship_to_health_namespace: "The health.* JSON-RPC namespace is OPERATOR-grade authenticated\nhealth. health.check\
           \ returns rich structured health (db, runtime,\nbundle identity); health.ping is a cheap aliveness over the\nauthenticated\
           \ channel. Process probes (/healthz, /readyz) are a\nseparate concern for INFRASTRUCTURE consumers that cannot present\n\

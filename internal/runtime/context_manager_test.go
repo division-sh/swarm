@@ -262,6 +262,11 @@ func TestRuntimeContextManagerDeactivatesPinnedContextFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRuntimeContextManager: %v", err)
 	}
+	var reports int
+	manager.WithPublishedOccurrence(contextB.Runtime, func() { reports++ })
+	if reports != 1 {
+		t.Fatal("current secondary runtime could not report")
+	}
 
 	result := manager.DeactivateBundleHash(contextB.BundleHash(), RuntimeContextCauseUnloaded)
 	if !result.Found || !result.Changed || result.State != RuntimeContextStateUnloaded || result.Cause != RuntimeContextCauseUnloaded {
@@ -317,6 +322,11 @@ func TestRuntimeContextManagerDeactivatesPinnedContextFailClosed(t *testing.T) {
 	}
 	if err := manager.RegisterLiveReplacement(replacement); err != nil {
 		t.Fatal(err)
+	}
+	manager.WithPublishedOccurrence(contextB.Runtime, func() { reports++ })
+	manager.WithPublishedOccurrence(replacement.Runtime, func() { reports += 2 })
+	if reports != 3 {
+		t.Fatal("late failure matched the replacement's bundle identity")
 	}
 	if primary, found := manager.Primary(); !found || primary.BundleHash() != contextB.BundleHash() {
 		t.Fatalf("joined replacement is not the exact primary: %+v %t", primary, found)

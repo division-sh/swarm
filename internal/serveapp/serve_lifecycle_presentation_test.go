@@ -346,7 +346,7 @@ func TestServeLifecyclePresenterPreReadyRuntimeFailureSuppressesCommit(t *testin
 	presenter := newServeLifecyclePresenter(cliapp.ServeOptions{Output: &stdout, ErrorOutput: &stderr})
 	presenter.runtimeFailure("api server", errors.New("accept failed before readiness"))
 	published := false
-	if presenter.commitReady(serveLifecycleReadyFacts{ProjectName: "must-not-render"}, func() { published = true }, nil) {
+	if presenter.commitReady(serveLifecycleReadyFacts{ProjectName: "must-not-render"}, func() bool { published = true; return true }, nil) {
 		t.Fatal("readiness committed after a pre-ready runtime failure")
 	}
 	presenter.finish()
@@ -367,11 +367,12 @@ func TestServeLifecyclePresenterPublishesAdmissionBeforeVisibleReadiness(t *test
 	presenter := newServeLifecyclePresenter(cliapp.ServeOptions{Verbose: true, Output: &out})
 	presenter.boot(runtime.BootProgressTotalSteps, "ready", "ok", "")
 	published := false
-	if !presenter.commitReady(serveLifecycleReadyFacts{ProjectName: "project"}, func() {
+	if !presenter.commitReady(serveLifecycleReadyFacts{ProjectName: "project"}, func() bool {
 		published = true
 		if out.Len() != 0 {
 			t.Fatalf("visible readiness preceded public admission: %q", out.String())
 		}
+		return true
 	}, nil) {
 		t.Fatal("readiness commit was rejected")
 	}
