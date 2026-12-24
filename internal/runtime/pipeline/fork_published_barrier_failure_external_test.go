@@ -31,7 +31,7 @@ type forkProofOperations interface {
 	RetireSelectedContexts(context.Context) error
 }
 
-func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, selected forkProofStore, family forkProofOperations, proofRequest storetest.SelectedForkReceiverExecutionProofRequest, acknowledged <-chan forkEngineAcknowledgment, plan runfork.RunForkPlan, original, observed forkEngineObservation, probe *publishedBarrierClaimProbe, sourceRun string, sourceBefore operatorread.OperatorEntityFull, proof publishedBarrierCompletionProof, operationID string) {
+func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, selected forkProofStore, family forkProofOperations, proofRequest storetest.SelectedForkReceiverExecutionProofRequest, activation runfork.ForkOperationRecord, plan runfork.RunForkPlan, original, observed forkEngineObservation, probe *publishedBarrierClaimProbe, sourceRun string, sourceBefore operatorread.OperatorEntityFull, proof publishedBarrierCompletionProof) {
 	t.Helper()
 	claim, valid := deliverylifecycle.ClaimFromContext(observed.ctx)
 	if !valid {
@@ -63,10 +63,6 @@ func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, 
 			}
 		}()
 		transactions = storetest.CollectTransactions(t, selected.RuntimeDeps().DeliveryStore, storetest.TransactionProbeOptions{})
-	}
-	activationRefused := proof == publishedBarrierCompletionEvaluationFailure
-	if activationRefused {
-		readPipelineForkKey(t, ctx, family, operationID, sourceRun, claim.RunID(), runfork.ForkOperationMaterialized)
 	}
 	close(probe.resume)
 	if _, err := probe.Wait(ctx, lifecycleprobe.Signal{Kind: lifecycleprobe.DeliveryStatusChanged, EventID: observed.id, SubscriberID: claim.SubscriberID(), SubscriberType: "node", Status: "dead_letter"}); err != nil {
@@ -121,18 +117,7 @@ func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, 
 	if err != nil || !reflect.DeepEqual(failureBefore, *settled.Failure) {
 		t.Fatalf("completion receipt changed its exact failure envelope: failure=%s err=%v", receiptBefore.Failure, err)
 	}
-	select {
-	case ack := <-acknowledged:
-		if proof == publishedBarrierCompletionSQLFailure {
-			if ack.err != nil || !ack.result.Activation.Activated {
-				t.Fatalf("terminal SQL-rollback receipt did not acknowledge activation: activated=%t err=%v", ack.result.Activation.Activated, ack.err)
-			}
-		} else if ack.err == nil || ack.err.Error() != "startup source observation context differs from runtime source" || ack.result.Activation.Activated {
-			t.Fatalf("failed completion lost its actual pre-ACK handoff refusal: activated=%t err=%v", ack.result.Activation.Activated, ack.err)
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
+	waitPipelineForkClosed(t, ctx, selected, claim.RunID(), "failed")
 	receiptAfter, err := storetest.ReadLatestPlatformPipelineReceiptStorage(ctx, selected.RuntimeDeps().DeliveryStore, observed.id)
 	if err != nil || !reflect.DeepEqual(receiptBefore, receiptAfter) {
 		t.Fatalf("activation changed the terminal pipeline receipt: before=%+v after=%+v err=%v", receiptBefore, receiptAfter, err)
@@ -162,9 +147,13 @@ func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, 
 		t.Fatalf("failed completion published a success output: count=%d err=%v", count, err)
 	}
 	physical := readForkEngineExecutionProof(t, ctx, selected, proofRequest)
-	var ended runfork.ForkOperationRecord
-	if activationRefused {
-		ended = requireEndedPipelineFork(t, ctx, selected, family, operationID, sourceRun, claim.RunID(), runfork.ForkActivateChild, physical)
+	requireUnchangedPipelineFork(t, ctx, family, activation)
+	originalRun, err := selected.Runs().LoadRunHeader(ctx, sourceRun)
+	if err != nil || originalRun.RunID != sourceRun || originalRun.Status != "paused" {
+		t.Fatalf("failed child changed the paused original: %+v err=%v", originalRun, err)
+	}
+	if physical.ExecutionState != "closed" || physical.RunStatus != "failed" || len(physical.Failure) == 0 {
+		t.Fatalf("completion failure did not end the live child: %+v", physical)
 	}
 	assertForkEnginePipelineSettlement(t, physical, settled)
 	if physical.DeadLetterCount != 1 || physical.DeliveryHandoff || physical.PipelineOutcome != "dead_letter" || physical.PipelineReason != settled.ReasonCode {
@@ -187,13 +176,48 @@ func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, 
 	assertForkEnginePipelineSettlement(t, joined, settled)
 	if joined.DeadLetterCount != physical.DeadLetterCount || joined.DeliveryHandoff || joined.PipelineOutcome != physical.PipelineOutcome || joined.PipelineReason != physical.PipelineReason ||
 		!reflect.DeepEqual(joined.PipelineFailure, physical.PipelineFailure) || joined.ExecutionState != physical.ExecutionState || joined.RunStatus != physical.RunStatus ||
-		(activationRefused && !reflect.DeepEqual(joined.Failure, physical.Failure)) || (!activationRefused && len(joined.Failure) != 0) {
+		!reflect.DeepEqual(joined.Failure, physical.Failure) {
 		t.Fatalf("retirement changed the exact DL or converted delivery terminality to run failure: %+v", joined)
 	}
-	if activationRefused {
-		again := requireEndedPipelineFork(t, cleanup, selected, family, operationID, sourceRun, claim.RunID(), runfork.ForkActivateChild, joined)
-		if !reflect.DeepEqual(ended, again) {
-			t.Fatalf("retirement changed the failed fork key: before=%+v after=%+v", ended, again)
+	requireUnchangedPipelineFork(t, cleanup, family, activation)
+}
+
+func readActivatedPipelineFork(t *testing.T, ctx context.Context, family forkProofOperations, operationID, source, child string) runfork.ForkOperationRecord {
+	t.Helper()
+	record, found, err := family.Operations().LoadForkOperationByID(ctx, operationID)
+	if err != nil || !found || record.Validate() != nil || record.Request.OperationID != operationID ||
+		record.Request.SourceRunID != source || record.ForkRunID != child || record.Status != runfork.ForkOperationActivated ||
+		record.Result == nil || record.Result.ForkRunStatus != "live" || record.Result.SourceRunStatus != "paused" {
+		t.Fatalf("missing exact activation: %+v found=%t err=%v", record, found, err)
+	}
+	return record
+}
+
+func requireUnchangedPipelineFork(t *testing.T, ctx context.Context, family forkProofOperations, before runfork.ForkOperationRecord) {
+	t.Helper()
+	after := readActivatedPipelineFork(t, ctx, family, before.Request.OperationID, before.Request.SourceRunID, before.ForkRunID)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("settlement changed the activation: before=%+v after=%+v", before, after)
+	}
+}
+
+func waitPipelineForkClosed(t *testing.T, ctx context.Context, selected forkProofStore, runID, status string) {
+	t.Helper()
+	for {
+		state, err := storetest.ReadSelectedExecutionStorage(ctx, selected.RuntimeDeps().DeliveryStore, runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.State == "closed" {
+			if state.RunStatus != status || !state.LeaseAbsent {
+				t.Fatalf("expected closed/%s, got %+v", status, state)
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("fork did not close: %+v: %v", state, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }

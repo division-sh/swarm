@@ -38,6 +38,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
+	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/division-sh/swarm/internal/store"
 	storebackend "github.com/division-sh/swarm/internal/store/backendselection"
 	storeselected "github.com/division-sh/swarm/internal/store/selected"
@@ -129,6 +130,27 @@ func startForkEngineOrdinarySuccessor(t *testing.T, ctx context.Context, selecte
 
 func forkEngineLiveRequest(t *testing.T, rt *swarmruntime.Runtime, selected *storeselected.Owner, request runforkexecution.SelectedContractExecutionRequest) runforkexecution.SelectedContractExecutionRequest {
 	t.Helper()
+	definition := forkEngineContext(t, rt)
+	contexts, err := swarmruntime.NewRuntimeContextManager(selected.RunBundleAvailability(), definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.ForkOperation == nil {
+		if request.ExpectedBundleHash != definition.RootAdmission.BundleHash() {
+			t.Fatal("implicit fork operation requires its own captured target root")
+		}
+		request.ForkOperation = &runfork.ForkOperationRequest{
+			OperationID: uuid.NewString(), Actor: "pipeline:" + t.Name(), IdempotencyKey: uuid.NewString(), TransportHash: "pipeline-live-fork",
+			SourceRunID: request.SourceRunID, ForkEventID: request.At, AtStart: request.AtStart,
+			TargetBundleHash: request.ExpectedBundleHash, TargetRootReference: definition.RootAdmission.Reference(), ContractSelection: request.ContractSelection,
+		}
+	}
+	request.LiveRuntime, request.LiveRuns, request.LiveContexts = rt, selected.LiveRuns(), contexts
+	return request
+}
+
+func forkEngineContext(t *testing.T, rt *swarmruntime.Runtime) swarmruntime.BundleContext {
+	t.Helper()
 	source := rt.Options.WorkflowModule.SemanticSource()
 	bundle, ok := semanticview.Bundle(source)
 	if !ok {
@@ -154,25 +176,109 @@ func forkEngineLiveRequest(t *testing.T, rt *swarmruntime.Runtime, selected *sto
 	if err != nil {
 		t.Fatal(err)
 	}
-	contexts, err := swarmruntime.NewRuntimeContextManager(selected.RunBundleAvailability(), swarmruntime.BundleContext{
+	return swarmruntime.BundleContext{
 		SourceArtifactFact: rt.Options.SourceArtifactFact, RootAdmission: rooted.Admission(), Source: source, Runtime: rt, WorkOwner: rt.WorkOccurrence(),
 		PackInventoryDigest: bundle.PackInventory.Digest(), ProviderTriggerCatalog: catalog, ProviderTriggerGeneration: catalog.Generation(), InstalledTriggerSubjects: subjects,
-	})
+	}
+}
+
+// Keep the original loaded until the fork parks it, then use the same source
+// replacement and generation checks as serve for the changed project.
+func useForkEngineTarget(t *testing.T, ctx context.Context, selected *storeselected.Owner, request *runforkexecution.SelectedContractExecutionRequest, bundle *runtimecontracts.WorkflowContractBundle) {
+	t.Helper()
+	original, contexts := request.LiveRuntime, request.LiveContexts
+	capability := request.AgentRuntime.ProcessCapability
+	module, source, err := cliapp.NewSwarmWorkflowModuleForBundle(bundle)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if request.ForkOperation == nil {
-		if request.ExpectedBundleHash != rooted.Admission().BundleHash() {
-			t.Fatal("implicit fork operation requires its own captured target root")
-		}
-		request.ForkOperation = &runfork.ForkOperationRequest{
-			OperationID: uuid.NewString(), Actor: "pipeline:" + t.Name(), IdempotencyKey: uuid.NewString(), TransportHash: "pipeline-live-fork",
-			SourceRunID: request.SourceRunID, ForkEventID: request.At, AtStart: request.AtStart,
-			TargetBundleHash: request.ExpectedBundleHash, TargetRootReference: rooted.Admission().Reference(), ContractSelection: request.ContractSelection,
-		}
+	rooted, err := bundle.RootedSource()
+	if err != nil {
+		t.Fatal(err)
 	}
-	request.LiveRuntime, request.LiveRuns, request.LiveContexts = rt, selected.LiveRuns(), contexts
-	return request
+	coordinate, err := agenttopology.NewSourceCoordinate(rooted.Admission())
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, _, err := providertriggers.NewCatalogSnapshotFromInventory(bundle.PackInventory, bundle.Platform.Platform.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact, err := runtimecorrelation.NewSourceArtifactFact(bundle.SourceArtifact.BundleHash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = runtimecorrelation.WithRootAdmission(runtimecorrelation.WithSourceArtifactFact(ctx, fact), rooted.Admission())
+	ctx = runtimeauthoractivity.WithScope(ctx, runtimeauthoractivity.BundleScope(original.Options.RuntimeInstanceID, fact.BundleHash()))
+	deps := selected.RuntimeDeps()
+	deps.Config = original.Config
+	deps.Options = swarmruntime.RuntimeOptions{ExecutionPosture: original.ExecutionPosture, WorkflowModule: module, SourceArtifactFact: fact,
+		RuntimeInstanceID: original.Options.RuntimeInstanceID, ProcessWorkOwner: original.Options.ProcessWorkOwner, ProviderTriggerCatalog: catalog}
+	target, err := swarmruntime.NewRuntime(ctx, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := target.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	})
+	agents, err := target.Manager.CompileStaticTopologyDesiredAgents(source, coordinate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := agenttopology.NewSourceSetPlan([]agenttopology.SourceCoordinate{coordinate}, agents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err = startupownership.AdmitRetainedRunSources(ctx, capability, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, found, err := capability.CurrentSourceSet(ctx)
+	if err != nil || !found {
+		t.Fatalf("missing original source set: %v", err)
+	}
+	change := agenttopology.SourceSetCommitRequest{OperationID: uuid.NewString(), ExpectedRevision: current.Revision, Plan: plan, RequirePausedRemoval: true}
+	request.LiveRuntime = nil
+	request.AcquireLiveRuntime = func(work context.Context, ref sourceartifact.RootAdmissionReference) (*swarmruntime.RuntimeContextUse, error) {
+		if ref != rooted.Admission().Reference() {
+			return nil, fmt.Errorf("unexpected fork target %v", ref)
+		}
+		if err := capability.CheckSourceSetReplacement(work, change); err != nil {
+			return nil, err
+		}
+		if err := contexts.DeactivateBundleHash(original.Options.SourceArtifactFact.BundleHash(), swarmruntime.RuntimeContextCauseUnloaded).ShutdownErr; err != nil {
+			return nil, err
+		}
+		transition, err := contexts.PrepareSourceSetTransition(work, plan)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := capability.RestoreSourceSet(work, change); err != nil {
+			transition.RetainForRetry()
+			return nil, err
+		}
+		if err := transition.Commit(work, capability); err != nil {
+			return nil, err
+		}
+		grant, err := capability.IssueGenerationGrant(work, startupownership.GrantRequest{BundleHash: fact.BundleHash(),
+			RuntimeInstanceID: target.Options.RuntimeInstanceID, RuntimeGeneration: 2, SourceSetRevision: plan.Revision})
+		if err != nil {
+			return nil, err
+		}
+		if err := target.InstallStartupGrant(grant); err != nil {
+			return nil, err
+		}
+		if err := target.Start(ctx); err != nil {
+			return nil, err
+		}
+		if err := contexts.RegisterLiveReplacement(forkEngineContext(t, target)); err != nil {
+			return nil, err
+		}
+		use, _, err := contexts.AcquireBundleHash(work, ref.BundleHash)
+		return use, err
+	}
 }
 
 type forkEngineProbe struct {

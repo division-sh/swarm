@@ -108,17 +108,18 @@ func verifyPublishedFanOutBarrierContinuation(t *testing.T, proof publishedBarri
 			ctx := correlation.WithRuntimeInstanceID(context.Background(), rt.Options.RuntimeInstanceID)
 			ctx = correlation.WithSourceArtifactFact(ctx, rt.Options.SourceArtifactFact)
 			ctx = authoractivity.WithScope(ctx, authoractivity.BundleScope(rt.Options.RuntimeInstanceID, rt.Options.SourceArtifactFact.BundleHash()))
-			ctx = worklifetime.WithOccurrence(ctx, rt.WorkOccurrence())
 			ctx = worklifetime.WithProcess(ctx, rt.Options.ProcessWorkOwner)
+			ctx = nativeOriginalProcessContextFixture(t, ctx, capability)
 			phase, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
+			publishCtx := worklifetime.WithOccurrence(phase, rt.WorkOccurrence())
 			runID := uuid.NewString()
 			seed := eventtest.RunCreatingRootIngress(uuid.NewString(), "start.seeded", "published-barrier-proof", "", []byte(`{"token":"seed"}`), 0, runID, "", events.EventEnvelope{}, time.Now().UTC())
-			if err := rt.Bus.PublishAndWait(phase, seed); err != nil {
+			if err := rt.Bus.PublishAndWait(publishCtx, seed); err != nil {
 				t.Fatal(err)
 			}
 			trigger := eventtest.ExistingRunRootIngress(uuid.NewString(), "start.requested", "published-barrier-proof", "", []byte(`{"token":"7","tokens":["7"]}`), 0, runID, events.EventEnvelope{}, time.Now().UTC())
-			if err := rt.Bus.Publish(phase, trigger); err != nil {
+			if err := rt.Bus.Publish(publishCtx, trigger); err != nil {
 				t.Fatal(err)
 			}
 			var original forkEngineObservation
@@ -215,14 +216,15 @@ func verifyPublishedFanOutBarrierContinuation(t *testing.T, proof publishedBarri
 				}
 			}
 			request = forkEngineLiveRequest(t, rt, selected, request)
-			acknowledged := make(chan forkEngineAcknowledgment, 1)
-			executionDone := make(chan struct{})
-			go func() {
-				defer close(executionDone)
-				result, err := family.Execute(phase, request)
-				acknowledged <- forkEngineAcknowledgment{result: result, err: err}
-			}()
-			t.Cleanup(func() {
+			if proof == publishedBarrierCompletionEvaluationFailure {
+				useForkEngineTarget(t, ctx, selected, &request, bundle)
+			}
+			result, err := family.Execute(phase, request)
+			if err != nil || !result.Activation.Activated || result.ForkLocalRuntimeContainer == nil {
+				logPostgresForkEngineActivationFailure(t, backend, capability)
+				t.Fatalf("published barrier selected activation: %+v err=%v", result, err)
+			}
+			defer func() {
 				if childProbe.resume != nil {
 					select {
 					case <-childProbe.resume:
@@ -230,13 +232,6 @@ func verifyPublishedFanOutBarrierContinuation(t *testing.T, proof publishedBarri
 						close(childProbe.resume)
 					}
 				}
-				select {
-				case <-executionDone:
-				case <-time.After(10 * time.Second):
-					t.Error("published barrier execution did not join")
-				}
-			})
-			defer func() {
 				cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 				defer stop()
 				if err := family.RetireSelectedContexts(cleanup); err != nil {
@@ -246,9 +241,6 @@ func verifyPublishedFanOutBarrierContinuation(t *testing.T, proof publishedBarri
 			var childClaim forkEngineObservation
 			select {
 			case childClaim = <-childProbe.claim:
-			case ack := <-acknowledged:
-				logPostgresForkEngineActivationFailure(t, backend, capability)
-				t.Fatalf("published barrier execution returned before the controlled claim: %+v err=%v", ack.result, ack.err)
 			case <-phase.Done():
 				t.Fatal(phase.Err())
 			}
@@ -257,31 +249,21 @@ func verifyPublishedFanOutBarrierContinuation(t *testing.T, proof publishedBarri
 				t.Fatal("child reused original outcome claim")
 			}
 			proofRequest := forkEngineClaimProofRequest(t, phase, selected, runID, original.id, childClaim)
+			if proofRequest != forkEngineExecutionProofRequest(t, result, original.id, childClaim.id, claim) {
+				t.Fatal("published barrier ACK changed its exact execution claim")
+			}
+			activation := readActivatedPipelineFork(t, phase, family, request.ForkOperation.OperationID, runID, claim.RunID())
 			if crashing {
 				publishBarrierCrashCheckpoint(t, phase, selected, proofRequest, childClaim, forkFixtureEntityRevision(t, before.Entity.Revision))
 			}
 			if failingCompletion {
-				verifyPublishedBarrierCompletionFailure(t, phase, selected, family, proofRequest, acknowledged, plan, original, childClaim, childProbe, runID, before, proof, request.ForkOperation.OperationID)
+				verifyPublishedBarrierCompletionFailure(t, phase, selected, family, proofRequest, activation, plan, original, childClaim, childProbe, runID, before, proof)
 				// 6392246365 / 6465532293: ordinary observation remains live, so a process-wide count is not a selected-work oracle.
 				after, err := storetest.ReadSelectedForkSourceDomain(phase, selected.RuntimeDeps().DeliveryStore, runID)
 				if err != nil || !reflect.DeepEqual(sourceDomain, after) {
 					t.Fatalf("failed barrier transfer changed source business evidence: %v", err)
 				}
 				return
-			}
-			var result runforkexecution.SelectedContractExecutionResult
-			select {
-			case ack := <-acknowledged:
-				if ack.err != nil || !ack.result.Activation.Activated || ack.result.ForkLocalRuntimeContainer == nil {
-					logPostgresForkEngineActivationFailure(t, backend, capability)
-					t.Fatalf("published barrier selected activation: %+v err=%v", ack.result, ack.err)
-				}
-				result = ack.result
-			case <-phase.Done():
-				t.Fatal(phase.Err())
-			}
-			if proofRequest != forkEngineExecutionProofRequest(t, result, original.id, childClaim.id, claim) {
-				t.Fatal("published barrier ACK changed its exact pre-ACK execution claim")
 			}
 			if _, err := childProbe.Wait(phase, lifecycleprobe.Signal{Kind: lifecycleprobe.DeliveryStatusChanged, EventID: childClaim.id, SubscriberID: producer.Key(), SubscriberType: "node", Status: "delivered"}); err != nil {
 				diagnostic, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -304,6 +286,9 @@ func verifyPublishedFanOutBarrierContinuation(t *testing.T, proof publishedBarri
 				t.Fatal(err)
 			}
 			childRun := result.Materialization.ForkRunID
+			waitPublishedBarrierPipelineReceipts(t, phase, selected.RuntimeDeps().DeliveryStore, childClaim.id, completedID)
+			waitPipelineForkClosed(t, phase, selected, childRun, "live")
+			requireUnchangedPipelineFork(t, phase, family, activation)
 			poll := time.NewTicker(10 * time.Millisecond)
 			defer poll.Stop()
 			for {
