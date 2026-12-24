@@ -46,7 +46,8 @@ func replayAgentSource(t *testing.T, source, cell string) {
 	if cell == "keyless" {
 		write("account/schema.yaml", "stages: []\ninputs: [account.ready]\n")
 		write("schema.yaml", "stages: []\ninputs: [account.ready]\nconnect:\n  - {event: account.ready, from: ., to: account}\n")
-		write("events.yaml", events)
+		write("events.yaml", strings.Split(events, "account.answered:")[0])
+		write("account/nodes.yaml", "observer:\n  account.answered: {guard: true}\n")
 		return
 	}
 	childSchema := "instance: account_id\nstages:\n  open: {}\n  closed: {final: true}\ninputs: [account.ready, account.close]\n"
@@ -55,7 +56,7 @@ func replayAgentSource(t *testing.T, source, cell string) {
 	}
 	write("account/schema.yaml", childSchema)
 	write("account/state.yaml", "account_id: text\n")
-	write("account/nodes.yaml", "closing:\n  account.close: {advances_to: closed}\n")
+	write("account/nodes.yaml", "closing:\n  account.close: {advances_to: closed}\n  account.answered: {guard: true}\n")
 	connect := `connect:
   - {event: account.ready, from: ., to: account, resolution: select-or-create}
   - {event: account.close, from: ., to: account, resolution: select}
@@ -92,7 +93,7 @@ func replayAgentSource(t *testing.T, source, cell string) {
 		return
 	}
 	write("schema.yaml", "stages: []\ninputs: [account.asked, account.finish]\noutputs: [account.ready, account.close]\n"+connect)
-	write("events.yaml", events+"account.asked:\n  account_id: text\n  note: text\n")
+	write("events.yaml", strings.Replace(events, "account.answered:\n  account_id: text\n  note: text\n", "", 1)+"account.asked:\n  account_id: text\n  note: text\n")
 	write("nodes.yaml", nodes+`  account.asked:
     emit: {event: account.ready, fields: {account_id: payload.account_id, note: payload.note}}
 `)
@@ -263,18 +264,6 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 			t.Fatalf("replay changed the receiver: %v vs %v", delivered, original.Deliveries)
 		}
 	}
-	if fan {
-		if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
-			for _, row := range events() {
-				if row.EventName == "platform.join_complete" {
-					return true, nil
-				}
-			}
-			return false, nil
-		}); err != nil {
-			t.Fatalf("join did not finish: %v", err)
-		}
-	}
 	after := listGoldenEntities(t, ctx, s.process.rpc, s.runID)
 	if got := answers(); !reflect.DeepEqual(got, wantAnswers) {
 		t.Fatalf("answers after replay: got %v want %v", got, wantAnswers)
@@ -310,6 +299,12 @@ func checkReplayedJoin(t *testing.T, s *joinedRetainedScenario, before, after []
 	}
 	for _, row := range before {
 		if row.FlowInstance == s.runID {
+			if err := pollReleaseCondition(s.ctx, 20*time.Millisecond, func() (bool, error) {
+				_, join := s.readRetainedJoin(row.EntityID)
+				return join.OutcomeFired, nil
+			}); err != nil {
+				t.Fatalf("join did not finish: %v", err)
+			}
 			stage, join := s.readRetainedJoin(row.EntityID)
 			if stage != "done" || join.Status != "closed" || !join.OutcomeFired || join.CloseReason != "complete" || len(join.Outputs) != 3 ||
 				join.Outputs["a"].Value != "a" || join.Outputs["b"].Value != "b" || join.Outputs["c"].Value != "c" {
