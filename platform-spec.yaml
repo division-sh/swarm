@@ -28019,6 +28019,13 @@ cli_specification:
               json_shape: object with id, changed, source, version, directory, and optional events, tools, secrets, and next
               quiet_values:
               - imported pack id
+            hive:
+              command: swarm hive
+              classification: shared_output
+              fact_owner: embedded provider and starter inventory and one published Hive index snapshot
+              json_shape: object with complete, ordered entries, and warning on an incomplete list
+              quiet_values:
+              - entry names in category and name order
             packs:
               command: swarm packs
               classification: exception
@@ -29348,6 +29355,16 @@ cli_specification:
           - remote server commit
           - remote server build date
           - server-local bundle path
+    hive:
+      command: swarm hive [--category <folder>] [--json|--quiet]
+      group: author_validate
+      tier: must_have
+      owner: internal/cliapp
+      behavior: >
+        Lists built-in starters and providers and published Hive entries by category and name. The built-in category
+        requires no network; the published list reads only the fixed branch head and index at that commit. Incompatible
+        entries remain listed with the platform ranges they need. An unreachable Hive yields an incomplete built-in
+        list and nonzero exit; a broken index never yields partial published entries.
     import_pack:
       command: swarm import <name> [--flow <path>] [--json|--quiet]
       group: author_validate

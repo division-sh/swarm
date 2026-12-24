@@ -39,6 +39,7 @@ var cliOutputSharedOwnerProofs = map[string]cliOutputSharedOwnerProof{
 	"swarm mailbox decide":    {Constructor: "newMailboxDecideCommand", Runner: "renderMailboxDecideResult"},
 	"swarm version":           {Constructor: "newVersionCommand", Runner: "runVersionCommand"},
 	"swarm import":            {Constructor: "newImportPackCommand", Runner: "newImportPackCommand"},
+	"swarm hive":              {Constructor: "newHiveCommand", Runner: "runHiveList"},
 	"swarm packs list":        {Constructor: "newPacksListCommand", Runner: "newPacksListCommand"},
 	"swarm packs show":        {Constructor: "newPacksShowCommand", Runner: "newPacksShowCommand"},
 	"swarm verify":            {Constructor: "newVerifyCommand", Runner: "renderVerifyCommandResult"},

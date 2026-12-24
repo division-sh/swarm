@@ -22,21 +22,25 @@ import (
 var archetypeFiles embed.FS
 
 type admittedArchetype struct {
-	Files      fs.FS
-	SourceRoot string
-	WorkingDir string
-	Provider   string
+	Files       fs.FS
+	SourceRoot  string
+	WorkingDir  string
+	Provider    string
+	Description string
 }
 
 var admittedArchetypes = map[string]admittedArchetype{
 	"zero-agent-automation": {
 		Files: archetypeFiles, SourceRoot: "archetypes/zero-agent-automation", WorkingDir: ".", Provider: "telegram",
+		Description: "Automate Telegram without an agent",
 	},
 	"webhook-responder": {
 		Files: swarmassets.EmbeddedTelegramAgentExample(), SourceRoot: ".", WorkingDir: ".", Provider: "telegram",
+		Description: "Answer incoming Telegram messages",
 	},
 	"whatsapp-receptionist": {
 		Files: archetypeFiles, SourceRoot: "archetypes/whatsapp-receptionist", WorkingDir: ".", Provider: "whatsapp",
+		Description: "Answer incoming WhatsApp messages",
 	},
 }
 
