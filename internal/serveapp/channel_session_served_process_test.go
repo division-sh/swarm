@@ -93,6 +93,9 @@ func TestServedWhatsAppSDKProcessHelper(t *testing.T) {
 	if config.LogoutReservationCut {
 		installServedNativeLogoutReservationCut(t)
 	}
+	if gate := os.Getenv(accountForkGate); gate != "" {
+		installAccountForkGate(t, gate)
+	}
 	startServedNativeDiagnosticTrace(t)
 	host, _, err := net.SplitHostPort(config.Trust.Address)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
@@ -135,6 +138,7 @@ func TestServedWhatsAppSDKProcessHelper(t *testing.T) {
 	opts.APIListenAddr, opts.MCPListenAddr = "127.0.0.1:0", "127.0.0.1:0"
 	opts.SelfCheck = true
 	opts.Output, opts.ErrorOutput = os.Stdout, os.Stderr
+	opts.Verbose = os.Getenv(accountForkGate) != ""
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	diagnostics, done, joined := make(chan os.Signal, 1), make(chan struct{}), make(chan struct{})

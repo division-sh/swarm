@@ -49,6 +49,7 @@ type issue3214Takeover struct {
 	release       func()
 	waitTransfer  func(string)
 	beforeRelease func()
+	afterRelease  func()
 	restart       func(issue3214Card) string
 	crash         *channelOnboardingCrashServeProcess
 }
@@ -71,6 +72,9 @@ func installIssue3214Takeover(t *testing.T) *issue3214Takeover {
 				enter()
 				select {
 				case <-release:
+					if takeover.afterRelease != nil {
+						takeover.afterRelease()
+					}
 				case <-ctx.Done():
 				}
 			})
