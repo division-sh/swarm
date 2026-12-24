@@ -1,6 +1,7 @@
 package cliapp
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,6 +47,7 @@ func GenerateHiveIndex(root string, descriptions io.Reader, out io.Writer) error
 	}
 	entries := []packartifact.HiveBrowseEntry{}
 	seen := map[string]bool{}
+	var refusals []error
 	err = walkHiveEntryDirectories(root, func(dir, label, name string) error {
 		if _, builtIn := base.Lookup(name); builtIn {
 			return fmt.Errorf("Hive entry %q is already a built-in provider", name)
@@ -53,15 +55,21 @@ func GenerateHiveIndex(root string, descriptions io.Reader, out io.Writer) error
 		if _, starter := admittedArchetypes[name]; starter || seen[name] {
 			return fmt.Errorf("Hive entry %q is a built-in starter or already listed", name)
 		}
+		seen[name] = true
 		entry, err := generateHiveEntry(dir, label, name, publisher.Entries[name].Description, spec, platformFile, base)
+		var incompatible *packartifact.PackageCompatibilityError
+		if errors.As(err, &incompatible) {
+			refusals = append(refusals, incompatible.HiveIndexRefusal(label))
+			return nil
+		}
 		if err != nil {
-			return fmt.Errorf("Hive entry %s: %w", label, err)
+			refusals = append(refusals, fmt.Errorf("Hive entry %s: %w", label, err))
+			return nil
 		}
 		entries = append(entries, entry)
-		seen[name] = true
 		return nil
 	})
-	if err != nil {
+	if err := errors.Join(append(refusals, err)...); err != nil {
 		return err
 	}
 	for name := range publisher.Entries {

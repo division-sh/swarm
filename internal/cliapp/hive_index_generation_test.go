@@ -18,6 +18,60 @@ type hiveIndexTransport func(*http.Request) (*http.Response, error)
 
 func (f hiveIndexTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
+func TestGenerateHiveIndexRefusesEveryIncompatibleManifest(t *testing.T) {
+	spec, err := packagePlatformSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"root", "nested", "both", "mixed"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			writeManifest := func(folder, constraint string) {
+				t.Helper()
+				dir := filepath.Join(root, folder)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "manifest.yaml"), fmt.Appendf(nil, "version: 1.0.0\nplatform_version: %q\n", constraint), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "schema.yaml"), []byte("{}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const future = ">=999.0.0"
+			var want []string
+			descriptions := "entries:\n"
+			refusal := func(entry, member string) string {
+				return fmt.Sprintf("%s can't be listed: %s needs Swarm platform %s, and this is %s. Check the entry with this Swarm and change the range, or leave the entry out.", entry, member, future, spec.Platform.Version)
+			}
+			if mode != "nested" {
+				writeManifest("automation/future", future)
+				descriptions += "  future: {description: 'Runs later'}\n"
+				want = append(want, refusal("automation/future", "manifest.yaml"))
+			}
+			if mode == "mixed" {
+				writeManifest("bad/entry", "*")
+				if err := os.Remove(filepath.Join(root, "bad/entry/schema.yaml")); err != nil {
+					t.Fatal(err)
+				}
+				want = append(want, "Hive entry bad/entry: directory . has a manifest and no body or flow files")
+			}
+			if mode != "root" {
+				writeManifest("messaging/notify", "*")
+				writeManifest("messaging/notify/child", future)
+				writeManifest("messaging/notify/sibling", future)
+				descriptions += "  notify: {description: 'Sends notifications'}\n"
+				want = append(want, refusal("messaging/notify", "child/manifest.yaml"), refusal("messaging/notify", "sibling/manifest.yaml"))
+			}
+			oldIndex := bytes.NewBufferString("entries: []\n")
+			if err := GenerateHiveIndex(root, strings.NewReader(descriptions), oldIndex); err == nil || err.Error() != strings.Join(want, "\n") || oldIndex.String() != "entries: []\n" {
+				t.Fatalf("refusal=%v index=%q; want %v and no output", err, oldIndex, want)
+			}
+		})
+	}
+}
+
 func TestGeneratedHiveIndexSharesDeclarationOwners(t *testing.T) {
 	root := t.TempDir()
 	copyFixture := func(destination, source string) {
