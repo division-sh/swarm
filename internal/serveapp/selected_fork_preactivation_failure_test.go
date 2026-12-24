@@ -47,7 +47,7 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 		if err == nil {
 			native := &seat{owner.RuntimeDeps().EventStore, caps.RunForkOperations}
 			ready.Store(native)
-			caps.RunFork = forkFailureProbe{caps.RunFork, attempts, native.store, native.keys}
+			caps.RunFork = forkFailureProbe{RunForkExecutor: caps.RunFork, attempts: attempts, store: native.store, keys: native.keys}
 		}
 		return caps, err
 	}
@@ -278,12 +278,21 @@ type forkFailureProbe struct {
 	attempts chan<- forkFailureAttempt
 	store    any
 	keys     apiv1.RunForkOperationReader
+	observe *atomic.Pointer[string]
 }
 
 func (p forkFailureProbe) ExecuteRunFork(ctx context.Context, req apiv1.RunForkExecutionRequest) (apiv1.RunForkExecutionResult, error) {
 	result, err := p.RunForkExecutor.ExecuteRunFork(ctx, req)
 	attempt := forkFailureAttempt{id: req.ForkOperation.OperationID, err: err}
-	fresh := req.ForkOperation.IdempotencyKey == "fresh-fork"
+	withhold := p.observe == nil && req.ForkOperation.IdempotencyKey == "fresh-fork"
+	fresh := withhold
+	if p.observe != nil {
+		key := p.observe.Load()
+		if key == nil || *key != req.ForkOperation.IdempotencyKey {
+			return result, err
+		}
+		fresh = true
+	}
 	if fresh {
 		key := req.ForkOperation
 		op, found, readErr := p.keys.LoadForkOperation(ctx, key.Actor, key.IdempotencyKey, key.TransportHash)
@@ -296,7 +305,7 @@ func (p forkFailureProbe) ExecuteRunFork(ctx context.Context, req apiv1.RunForkE
 		attempt.beforeReply, attempt.beforeReplyErr = storetest.ReadSelectedExecutionStorage(ctx, p.store, result.ForkRunID)
 	}
 	p.attempts <- attempt
-	if err == nil && fresh {
+	if err == nil && withhold {
 		return apiv1.RunForkExecutionResult{}, errors.New("fixture withheld the activation acknowledgement")
 	}
 	return result, err
