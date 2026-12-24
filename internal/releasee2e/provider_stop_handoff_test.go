@@ -813,7 +813,8 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	cutBinary := sync.OnceValue(func() string { return buildOwnedMockLifecycleBinary(t, root) })
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result",
-			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "changed_publication_error", "removed_handler", "result_schema_changed", "replaced_activity", "unstarted"} {
+			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "changed_publication_error", "removed_handler", "result_schema_changed", "replaced_activity", "unstarted",
+			"moved_open_call", "moved_stored_outcome"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut, false)
 			})
@@ -836,6 +837,7 @@ func TestApprovedHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary func() string, backend, cut string, approved bool) {
 	t.Helper()
 	cut, changedSource := strings.CutPrefix(cut, "changed_")
+	moved := strings.HasPrefix(cut, "moved_")
 	paused := cut == "paused_shutdown" || cut == "paused_kill"
 	var nativeCutBinary string
 	if cut == "recovery_kill" {
@@ -914,23 +916,38 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 	if err != nil || strings.Count(string(original), failureHandler) != 1 {
 		t.Fatalf("failure-handler fixture changed: %v", err)
 	}
-	nodeText := strings.Replace(string(original), failureHandler, failureHandler+"    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", 1)
+	nodeSource := strings.Replace(string(original), failureHandler, failureHandler+"    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", 1)
 	if cut == "stop_result" {
 		const successGuard = "    guard: payload.activity_id == 'send' && payload.result.delivered == true\n"
-		if strings.Count(nodeText, successGuard) != 1 {
+		if strings.Count(nodeSource, successGuard) != 1 {
 			t.Fatal("success-handler fixture changed")
 		}
-		nodeText = strings.Replace(nodeText, successGuard, successGuard+`    activity:
+		nodeSource = strings.Replace(nodeSource, successGuard, successGuard+`    activity:
       id: handle_result
       tool: send
       input: {message: payload.activity_id}
 `, 1)
 	}
-	writeReleaseFile(t, nodes, nodeText)
 	declarations, err := os.ReadFile(events)
 	if err != nil {
 		t.Fatal(err)
 	}
+	const alternateHandler = "  activity.alternate: {guard: true}\n"
+	const originalActivity = "  activity.requested:\n    activity:\n      id: send\n      tool: send\n      input: {message: payload.message}\n"
+	if moved {
+		const successHandler = "  send.succeeded:\n    guard: payload.activity_id == 'send' && payload.result.delivered == true\n"
+		schemaPath := filepath.Join(source, "schema.yaml")
+		schema, err := os.ReadFile(schemaPath)
+		if err != nil || strings.Count(string(schema), "  - activity.requested\n") != 1 ||
+			strings.Count(nodeSource, originalActivity) != 1 || strings.Count(nodeSource, successHandler) != 1 {
+			t.Fatalf("moved-activity fixture changed: %v", err)
+		}
+		nodeSource = strings.Replace(nodeSource, originalActivity, originalActivity+alternateHandler, 1)
+		nodeSource = strings.Replace(nodeSource, successHandler, successHandler+"    emit: {event: activity.observed}\n", 1)
+		writeReleaseFile(t, schemaPath, strings.Replace(string(schema), "  - activity.requested\n", "  - activity.requested\n  - activity.alternate\n", 1))
+		declarations = append(declarations, "activity.alternate:\n  _key: case_id\n  case_id: text\n  message: text\n"...)
+	}
+	writeReleaseFile(t, nodes, nodeSource)
 	writeReleaseFile(t, events, string(declarations)+"activity.observed:\n")
 	writeReleaseFile(t, filepath.Join(source, "healthy/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
 	writeReleaseFile(t, filepath.Join(source, "healthy/schema.yaml"), "inputs: [inbound.probe.raw]\n")
@@ -960,12 +977,18 @@ event_name: {literal: raw}
 		TokenFile: token, Token: goldenAPIToken, ShutdownGrace: 2 * time.Second,
 		Verbose: cut == "unpublished_result",
 	}
+	var moveVerification releaseCommandResult
 	start := func() *releaseServeProcess {
 		t.Helper()
 		p := startReleaseServe(t, options)
 		ready, done := context.WithTimeout(ctx, goldenStartupTimeout)
 		defer done()
-		if err := p.waitReady(ready); err != nil {
+		err := p.waitReady(ready)
+		if moveVerification.err != nil {
+			t.Fatalf("moved activity must pass store-aware Verify and start: Verify=%v\n%s\nServe=%v\n%s",
+				moveVerification.err, moveVerification.output, err, p.output.String())
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		return p
@@ -1348,7 +1371,7 @@ event_name: {literal: raw}
 			t.Fatal(err)
 		}
 		return
-	case "unpublished_result", "result_schema_changed":
+	case "unpublished_result", "result_schema_changed", "moved_stored_outcome":
 		resultName = "send.succeeded"
 		removeFault := blockActivityResultPublication(t, ctx, backend, location, run, true)
 		unblock()
@@ -1461,10 +1484,21 @@ event_name: {literal: raw}
 	if changedSource {
 		writeReleaseFile(t, filepath.Join(source, "README.md"), "Unrelated source edit after the exact activity cut.\n")
 	}
+	if moved {
+		movedActivity := strings.Replace(originalActivity, "activity.requested:", "activity.alternate:", 1)
+		writeReleaseFile(t, nodes, strings.Replace(nodeSource, originalActivity+alternateHandler,
+			"  activity.requested: {guard: true}\n"+movedActivity, 1))
+		if portable := verifyActivityUpgrade(t, options, "--portable"); portable.err != nil {
+			t.Fatalf("moved activity was not independently valid: %v\n%s", portable.err, portable.output)
+		}
+		moveVerification = verifyActivityUpgrade(t, options)
+		changedSource = true
+	}
 	if cut == "removed_handler" || cut == "result_schema_changed" || cut == "replaced_activity" {
 		proveStrandedActivityOutcomeRefusesUpgrade(t, ctx, options, inspection, run, hash, prior, readAttempt, cut, true)
 	}
 	var recovered fullLifecycleEvent
+	var handledID string
 	for restart := 1; restart <= 2; restart++ {
 		p = start()
 		if changedSource {
@@ -1504,7 +1538,7 @@ event_name: {literal: raw}
 				t.Fatalf("recovery rewrote original terminal evidence: %+v", retained)
 			}
 		}
-		if cut != "unpublished_result" && cut != "result_schema_changed" && (retained.Status != "uncertain" || retained.Failure == nil || retained.Failure.Detail.Code != "activity_provider_outcome_uncertain") {
+		if resultName == "send.failed" && (retained.Status != "uncertain" || retained.Failure == nil || retained.Failure.Detail.Code != "activity_provider_outcome_uncertain") {
 			t.Fatalf("held request lost typed uncertainty: %+v", retained)
 		}
 		if restart == 1 {
@@ -1537,6 +1571,20 @@ event_name: {literal: raw}
 			await("outcome handled before removing its handler", func() (bool, error) {
 				seen := eventsOf(p, run, "activity.observed")
 				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
+			})
+		}
+		if moved {
+			await("moved activity's original outcome was handled once", func() (bool, error) {
+				seen := eventsOf(p, run, "activity.observed")
+				if len(seen) == 0 {
+					return false, nil
+				}
+				if len(seen) != 1 || recovered.SourceEventID != parent || seen[0].SourceEventID != recovered.EventID ||
+					(handledID != "" && seen[0].EventID != handledID) || calls.Load() != 1 {
+					return false, fmt.Errorf("moved activity lost exact once-only handling: result=%+v markers=%+v calls=%d", recovered, seen, calls.Load())
+				}
+				handledID = seen[0].EventID
+				return true, nil
 			})
 		}
 		if err := p.stopAndWait(12 * time.Second); err != nil {
