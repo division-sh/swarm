@@ -1,14 +1,21 @@
 package runfork
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/division-sh/swarm/internal/durabledata"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/google/uuid"
 )
+
+// OutcomeReadback survives caller departure without owning an unbounded store read.
+func OutcomeReadback(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+}
 
 // ForkOperationRequest is the durable request-to-child identity. The transport
 // hash permits lookup before mutable source aliases are resolved. The request

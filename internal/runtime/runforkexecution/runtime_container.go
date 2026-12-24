@@ -250,7 +250,7 @@ func buildSelectedContractForkLocalRuntimeContainer(ctx context.Context, req pub
 	proof.EffectiveConfigFingerprint = issued.EffectiveConfigFingerprint
 	container := selectedContractForkLocalRuntimeContainer{preparation: preparation, proof: proof, req: req, ports: ports, diagnostics: &selectedForkCommitDiagnostics{}}
 	if err != nil {
-		return container, err
+		return container, runfork.MarkForkFailureSeat(err, runfork.ForkIssueExecutor)
 	}
 	authorityOwner := executionOwner + ":" + uuid.NewString()
 	authority, err := ports.runtimeExecution.ClaimRunForkSelectedContractRuntimeExecution(ctx, issued, authorityOwner, 2*time.Minute)
@@ -267,7 +267,7 @@ func buildSelectedContractForkLocalRuntimeContainer(ctx context.Context, req pub
 		}
 	}()
 	if err != nil {
-		return container, err
+		return container, runfork.MarkForkFailureSeat(err, runfork.ForkClaimExecutor)
 	}
 	admission, err := managedexecution.New(managedexecution.KindSelectedContractFork, authority.SelectedFork.ExecutionID,
 		authority.SelectedFork.Generation, authority.SelectedFork.ForkRunID, issued.ActorCensusFingerprint,
