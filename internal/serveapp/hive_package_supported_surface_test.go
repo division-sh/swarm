@@ -14,11 +14,20 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/cliapp"
+	"github.com/division-sh/swarm/tests/support/testutil"
 	"gopkg.in/yaml.v3"
 )
 
 func TestHivePackageCommandsUseCapturedBytesAndServe(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) { proveHivePackageCommands(t, backend) })
+	}
+}
+
+func proveHivePackageCommands(t *testing.T, backend string) {
+	t.Helper()
 	isolateCLIAPIConfigEnv(t)
 	unsetStoreSelectorEnv(t)
 	t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
@@ -158,14 +167,41 @@ func TestHivePackageCommandsUseCapturedBytesAndServe(t *testing.T) {
 			t.Fatalf("connection setup = %q, want %q and final serve guidance:\n%s", got, want, output)
 		}
 	}
-	serve := func(dir string) {
+	serve := func(dir, emission string) {
 		t.Helper()
+		args := []string{"serve", "--workspace-backend", "host", "--swarm-dir", t.TempDir(), "--api-listen-addr", "127.0.0.1:0", "--mcp-listen-addr", "127.0.0.1:0"}
+		if backend == "postgres" {
+			args = append(args, "--store", "postgres", "--config", writeChannelOnboardingPostgresRuntimeConfig(t, testutil.StartPostgresDSN(t)))
+		} else {
+			// The new project has its own token; use the RPC client's fixture token.
+			tokenFile := filepath.Join(t.TempDir(), "api-token")
+			if err := os.WriteFile(tokenFile, []byte(apiv1.DefaultLoopbackAPIToken), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args = append(args, "--dev", "--no-feed", "--api-token-file", tokenFile)
+		}
 		process := startRuntimeTestProcessWithRunner(t, dir, cliapp.ServeOptions{}, func(ctx context.Context, root string, opts cliapp.ServeOptions) int {
-			return executeCLIFrom(ctx, root, []string{"serve", "--dev", "--no-feed", "--workspace-backend", "host",
-				"--swarm-dir", filepath.Join(work, "serve-state"), "--api-listen-addr", "127.0.0.1:0", "--mcp-listen-addr", "127.0.0.1:0"},
-				opts.Output, opts.ErrorOutput, Run)
+			return executeCLIFrom(ctx, root, args, opts.Output, opts.ErrorOutput, Run)
 		})
 		process.waitForReadyLine()
+		output := process.outputString()
+		if !strings.Contains(output, "store                      "+backend+" ·") {
+			t.Fatalf("expected %s serve store:\n%s", backend, output)
+		}
+		if emission != "" {
+			endpoint := "http://" + serveRuntimeAPIListenerFromOutput(t, output) + "/v1/rpc"
+			payload := map[string]any{"item_id": "same-flow"}
+			if emission != "item.processed" {
+				payload["parent_note"] = "extra-field"
+			}
+			seed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{"event_name": "item.received", "bundle_hash": servedEventPublishFixtureBundleHash(t, dir), "payload": payload, "idempotency_key": "hive-routing"})
+			a9RequireIngressDeliveries(t, endpoint, seed.EventID, 1)
+			event := r7ObserverPublicEmission(t, endpoint, seed.RunID, seed.EventID, emission)
+			a9RequireIngressDeliveries(t, endpoint, event.EventID, 1)
+			if event.Payload["item_id"] != "same-flow" {
+				t.Fatalf("imported handler changed the input: %+v", event)
+			}
+		}
 		if code := process.stop(); code != 0 {
 			t.Fatalf("serve did not join: exit=%d\n%s", code, process.outputString())
 		}
@@ -186,7 +222,7 @@ func TestHivePackageCommandsUseCapturedBytesAndServe(t *testing.T) {
 	}
 	run(newProject, "verify ok", "verify", "--portable")
 	run(newProject, "swarm test ok: scenarios=1", "test")
-	serve(newProject)
+	serve(newProject, "item.processed")
 	connected := filepath.Join(work, "connected")
 	for label, body := range map[string]string{
 		"manifest.yaml": manifest,
@@ -214,7 +250,7 @@ expect:
 	}
 	run(connected, "verify ok", "verify", "--portable")
 	run(connected, "swarm test ok: scenarios=1", "test")
-	serve(connected)
+	serve(connected, "tiny-flow/item.processed")
 	acquisition.Store(true)
 	checkLines(run(work, "Created tiny-child", "new", "tiny-child"),
 		"Events: alpha/inbound.twilio.raw, beta/inbound.twilio.raw",
@@ -229,7 +265,7 @@ expect:
 	for _, name := range []string{"tiny-child", "chat-starter"} {
 		project := filepath.Join(work, name)
 		run(project, "verify ok", "verify", "--portable")
-		serve(project)
+		serve(project, "")
 	}
 	for _, name := range []string{"sms-demo", "tiny-child"} {
 		acquisition.Store(true)
@@ -249,12 +285,12 @@ expect:
 		run(parent, "(unchanged)", "import", name)
 		acquisition.Store(false)
 		run(parent, "verify ok", "verify", "--portable")
-		serve(parent)
+		serve(parent, "")
 	}
 	acquisition.Store(true)
 	checkChat(run(parent, "Imported chat-demo", "import", "chat-demo"), "Credential: swarm ", "")
 	acquisition.Store(false)
 	run(parent, "verify ok", "verify", "--portable")
-	serve(parent)
+	serve(parent, "")
 	run(parent, "sms-demo", "describe", "pack", "sms-demo")
 }
