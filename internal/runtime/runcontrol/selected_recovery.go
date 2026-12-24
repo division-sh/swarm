@@ -75,8 +75,11 @@ func (r SelectedForkRecoveryRequest) Validate() error {
 			return fmt.Errorf("selected recovery source selection carries replacement hash")
 		}
 	case runfork.RunForkContractSelectionModeBundleHash:
-		if b.ContractSelection.BundleHash != r.Entry.BundleHash {
-			return fmt.Errorf("selected recovery replacement differs from run source")
+		if err := b.TargetRootReference.Validate(); err != nil {
+			return fmt.Errorf("selected recovery target root: %w", err)
+		}
+		if b.ContractSelection.BundleHash != b.TargetRootReference.BundleHash {
+			return fmt.Errorf("selected recovery replacement differs from its fixed root")
 		}
 	default:
 		return fmt.Errorf("selected recovery selection is invalid")
