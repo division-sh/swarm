@@ -122,17 +122,21 @@ func admitAPIMethod(value yamlsource.Value) (Method, error) {
 			}
 		}
 	}
-	if v, ok := f["errors"]; ok {
-		if out.Errors, err = apiTextList(v); err != nil {
-			return out, err
+	err = admitAPIMethodErrors(f, &out)
+	return out, err
+}
+
+func admitAPIMethodErrors(fields map[string]yamlsource.Value, method *Method) error {
+	var err error
+	if v, ok := fields["errors"]; ok {
+		if method.Errors, err = apiTextList(v); err != nil {
+			return err
 		}
 	}
-	if v, ok := f["error_detail_properties"]; ok {
-		if out.ErrorDetailProperties, err = apiLiteralMap(v); err != nil {
-			return out, err
-		}
+	if v, ok := fields["error_detail_properties"]; ok {
+		method.ErrorDetailProperties, err = apiLiteralMap(v)
 	}
-	return out, nil
+	return err
 }
 
 func admitAPIDescriptor(value yamlsource.Value) (ContentDescriptor, error) {
