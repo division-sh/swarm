@@ -617,10 +617,20 @@ func (pc *PipelineCoordinator) routeWorkflowGateDecisionAttempt(ctx context.Cont
 		}
 	}
 	command.Publications = publications
-	committed, err := commitPlatformNodeRoute(ctx, evt.ID(), func(success *WorkflowEngineDeliverySuccess) (CommittedWorkflowEngineMutation, error) {
+	settlement := platformNodeSettlementFor(ctx, evt.ID())
+	success, guard, err := preparePlatformNodeRoute(ctx, settlement)
+	var committed CommittedWorkflowEngineMutation
+	if err == nil {
+		if guard != nil {
+			defer guard.Abort()
+		}
 		command.DeliverySuccess = success
-		return pc.workflowStore.engineMutations.CommitWorkflowEngineMutation(ctx, command)
-	}, func(result CommittedWorkflowEngineMutation) bool { return result.DeliverySuccess != nil })
+		committed, err = pc.workflowStore.engineMutations.CommitWorkflowEngineMutation(ctx, command)
+		if guard != nil && committed.DeliverySuccess != nil {
+			settlement.claim = &success.Claim
+			err = errors.Join(err, guard.MarkCommitted())
+		}
+	}
 	if !committed.Committed {
 		if err == nil {
 			err = fmt.Errorf("workflow gate mutation has no acknowledged result")
