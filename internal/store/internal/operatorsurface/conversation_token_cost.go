@@ -6,10 +6,9 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/llm/selection"
 )
 
-// Anthropic's 2026-11-09 rate card, pp. 4-5: standard global USD per million
-// ordinary input and output tokens. This version does not price cache terms.
-// https://assets.claude.com/a04aca860a54b7323e33f449706e9b43680e1346.pdf
-const conversationTokenRateVersion = "anthropic-standard-2026-11-09"
+// Standard global rates checked 2026-12-24; no separate cache prices.
+// https://platform.claude.com/docs/en/about-claude/pricing
+const conversationTokenRateVersion = "anthropic-standard-2026-12-24"
 
 func projectConversationTokenCost(turn operatorread.OperatorPublicConversationTurn) *operatorread.OperatorTokenCostEstimate {
 	tokens, evidence := turn.Tokens, turn.CompletionEvidence

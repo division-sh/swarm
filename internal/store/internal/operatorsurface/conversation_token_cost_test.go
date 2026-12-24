@@ -21,6 +21,8 @@ func TestProjectConversationTokenCost(t *testing.T) {
 	}{
 		{"haiku", func(*turn) {}, 0.0123},
 		{"sonnet", func(v *turn) { setModel(v, sonnet) }, 0.0369},
+		{"sonnet_5_6", func(v *turn) { setModel(v, "claude-sonnet-5-6") }, 0.0246},
+		{"opus_5_6", func(v *turn) { setModel(v, "claude-opus-5-6") }, 0.0492},
 		{"zero", func(v *turn) { v.Tokens.Input, v.Tokens.Output = 0, 0 }, 0},
 		{"unlisted_model", func(v *turn) { setModel(v, "custom-"+haiku) }, -1},
 		{"no_alias", func(v *turn) { setModel(v, "claude-haiku-4-5") }, -1},
@@ -59,7 +61,7 @@ func TestProjectConversationTokenCost(t *testing.T) {
 				if got != nil {
 					t.Fatalf("uncovered evidence priced: %+v", got)
 				}
-			} else if got == nil || got.USD != tc.usd || got.RateVersion != "anthropic-standard-2026-11-09" {
+			} else if got == nil || got.USD != tc.usd || got.RateVersion != "anthropic-standard-2026-12-24" {
 				t.Fatalf("estimate = %+v, want USD %v at the published version", got, tc.usd)
 			}
 		})
