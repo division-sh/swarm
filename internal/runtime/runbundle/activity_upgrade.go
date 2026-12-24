@@ -78,8 +78,7 @@ func (c *upgradeCheck) activity(work UpgradeActivity, bundleHash string, moved, 
 func activityPlacementBlocker(candidate semanticview.Source, node identity.ExecutableNode, work UpgradeActivity) string {
 	intent := work.Intent
 	pinned := intent.BundleHash != "" || intent.WorkflowVersion != "" || work.ApprovalCard != ""
-	channel := intent.NativeSessionTarget != "" || intent.PlanGeneration.Valid() || intent.ChannelActivationGeneration.Valid()
-	canMoveHandler := !channel && (work.Started || !pinned)
+	canMoveHandler := !intent.HasNativeChannelEvidence() && (work.Started || !pinned)
 	if slices.ContainsFunc(contracts.ActivitySitesForNode(node, candidate.ExecutableNodeEventHandlers(node)), func(site contracts.ActivitySite) bool {
 		return site.Spec.ID == intent.ActivityID && (canMoveHandler || site.HandlerEventKey == intent.HandlerEventKey) &&
 			(work.Started || site.Spec.Tool == intent.Tool)
