@@ -44,6 +44,7 @@ type PreparedSelectedFork struct {
 	cleanupComplete         bool
 	closeErr                error
 	pendingDiscard          *selectedForkFailureDiscard
+	pendingFreshFailure     *freshForkFailure
 	failureMu               sync.Mutex
 	pendingExecutionFailure *selectedForkExecutionFailure
 	loadedSource            LoadedSelectedContractSource
@@ -546,6 +547,7 @@ func (p *PreparedSelectedFork) Close() (finalErr error) {
 	}
 	p.closed = true
 	p.closeErr = nil
+	var dispositionErr error
 	defer func() {
 		panicked := recover()
 		if panicked != nil {
@@ -558,7 +560,7 @@ func (p *PreparedSelectedFork) Close() (finalErr error) {
 				p.owner.recordPreparationCleanupPending(p, p.closeErr)
 			}
 		}
-		finalErr = p.closeErr
+		finalErr = errors.Join(p.closeErr, dispositionErr)
 		if panicked != nil {
 			panic(panicked)
 		}
@@ -580,6 +582,14 @@ func (p *PreparedSelectedFork) Close() (finalErr error) {
 	if err := p.operation.retireSelected(); err != nil {
 		p.closeErr = err
 		return err
+	}
+	if p.pendingFreshFailure != nil {
+		if err := p.settleFreshFailure(p.pendingFreshFailure); err != nil {
+			dispositionErr = fmt.Errorf("end the failed fork: %w", err)
+		}
+		// Inability to end the child isn't a resource join failure. Return
+		// uncertainty to the request without keeping the process lease open.
+		p.pendingFreshFailure = nil
 	}
 	if err := p.releaseUnboundResourcesLocked(); err != nil {
 		p.closeErr = err

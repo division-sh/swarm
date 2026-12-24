@@ -11,6 +11,10 @@ import (
 type SelectedForkStorageTableSnapshot = private.SelectedForkStorageTableSnapshot
 type SelectedForkControlStorage = private.SelectedForkControlStorage
 
+func WithForkPublicationFailure(ctx context.Context, selected any, invoke func()) error {
+	return private.WithForkPublicationFailureForTest(ctx, selected, invoke)
+}
+
 func ReadSelectedForkControlStorage(ctx context.Context, selected any, runID, loadedBundleHash, agentID string) (SelectedForkControlStorage, error) {
 	return private.ReadSelectedForkControlStorageForTest(ctx, selected, runID, loadedBundleHash, agentID)
 }

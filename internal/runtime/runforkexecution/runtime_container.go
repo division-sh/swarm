@@ -258,7 +258,7 @@ func buildSelectedContractForkLocalRuntimeContainer(ctx context.Context, req pub
 	container.authority = authority
 	container.proof.AuthorityExecutionOwner = authority.ExecutionOwner
 	defer func() {
-		if finalErr != nil && out.authority.Valid() {
+		if finalErr != nil && out.authority.Valid() && (req.Prepared.forkOperation == nil || req.Prepared.recoveryChildRunID != "") {
 			acknowledged, cleanupErr := out.Fail(ctx, finalErr)
 			finalErr = errors.Join(finalErr, cleanupErr)
 			if acknowledged {
@@ -1253,6 +1253,10 @@ func (c selectedContractForkLocalRuntimeContainer) Fail(ctx context.Context, cau
 		// fence this generation and its open claims before issuing a successor.
 		return false, fmt.Errorf("selected predecessor awaits fenced recovery: %w", worklifetime.ErrRetired)
 	}
+	return c.failJoined(ctx, cause)
+}
+
+func (c selectedContractForkLocalRuntimeContainer) failJoined(ctx context.Context, cause error) (bool, error) {
 	failure := runtimefailures.FromError(cause, runfork.RunForkSelectedContractForkLocalRuntimeContainerOwner, "execute")
 	raw, err := json.Marshal(failure.Failure)
 	if err != nil {

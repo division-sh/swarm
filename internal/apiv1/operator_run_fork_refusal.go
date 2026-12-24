@@ -91,6 +91,26 @@ var forkRefusalReasons = map[string]forkRefusalReason{
 	"retained paused fork source":                                                                         {"records", ""},
 }
 
+func reportEndedFork(ctx context.Context, req Request, opts RunForkHandlerOptions, stored runfork.ForkOperationRecord, cause error) error {
+	if stored.Status != runfork.ForkOperationFailed || stored.Failure == nil {
+		return nil
+	}
+	reason, report := stored.Failure.PreactivationReason()
+	if reason == "" {
+		return nil
+	}
+	remediation := "The fork failed: " + reason + ". It was ended and won't start again."
+	remediation += "\n" + forkRefusalState(ctx, req.Params, opts, false, false)
+	if report {
+		remediation += "\nThis should not happen. Please report it with this message and your Swarm version:\nhttps://github.com/division-sh/swarm/issues"
+	}
+	return &runForkReportedRefusal{
+		error:       failures.Wrap(failures.ClassInternalFailure, "unclassified_runtime_error", "api", "run.fork", nil, cause),
+		remediation: remediation,
+		reasons:     []string{stored.Failure.Code},
+	}
+}
+
 func reportRunForkRefusal(ctx context.Context, req Request, opts RunForkHandlerOptions, beforePause bool, err, evidence error) error {
 	if opts.ReadLanding == nil || unsettledForkRefusal(err) || unsettledForkRefusal(evidence) || hasRunForkWriteConflict(err) || hasRunForkWriteConflict(evidence) {
 		return err
@@ -173,7 +193,7 @@ func unsettledForkRefusal(err error) bool {
 func forkRefusalState(ctx context.Context, params map[string]any, opts RunForkHandlerOptions, beforePause, pauseLost bool) string {
 	beforePause = beforePause && !pauseLost
 	source, _ := requiredUUIDParam(params, "source_run_id")
-	if source != "" {
+	if source != "" && opts.ReadLanding != nil {
 		landing, found, err := opts.ReadLanding(ctx, source)
 		switch {
 		case landing.RunID == "":
