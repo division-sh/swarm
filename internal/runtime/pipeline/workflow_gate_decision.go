@@ -661,6 +661,9 @@ func (pc *PipelineCoordinator) prepareWorkflowGateDecisionMutation(ctx context.C
 		return command, false, err
 	}
 	instance := evaluated.instance
+	if anchor.Source.Life() != instance.Life {
+		return command, false, InstanceRestarted(address.FlowInstance, anchor.Source.Life(), instance.Life)
+	}
 	currentStage := strings.TrimSpace(instance.CurrentState)
 	carrier, err := workflowInstanceStateCarrier(instance)
 	if err != nil {
@@ -702,6 +705,10 @@ func (pc *PipelineCoordinator) prepareWorkflowGateDecisionMutation(ctx context.C
 		return command, false, err
 	}
 	effect, err := (pipelineWorkflowLifecycleOwner{coordinator: pc}).AcceptedEventEffect(anchor.Route, address.EntityID, evt, currentStage, nextStage, &cause)
+	if err != nil {
+		return command, false, err
+	}
+	effect, err = effect.WithLife(anchor.Source.Life())
 	if err != nil {
 		return command, false, err
 	}

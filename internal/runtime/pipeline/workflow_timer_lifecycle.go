@@ -205,6 +205,10 @@ func (pc *PipelineCoordinator) handleWorkflowStageTimerFire(ctx context.Context,
 	if err != nil {
 		return true, false, err
 	}
+	effect, err = effect.WithLife(activation.RoutingSource.Life())
+	if err != nil {
+		return true, false, err
+	}
 	effect, err = effect.WithExecutionOccurrence("timer", activation.Ref.ActivationID)
 	if err != nil {
 		return true, false, err
