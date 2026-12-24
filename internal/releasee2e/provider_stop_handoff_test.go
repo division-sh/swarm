@@ -812,7 +812,8 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	binary := buildReleaseBinary(t, root)
 	cutBinary := sync.OnceValue(func() string { return buildOwnedMockLifecycleBinary(t, root) })
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result"} {
+		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result",
+			"changed_kill", "changed_unpublished_result", "changed_paused_kill"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut, false)
 			})
@@ -823,7 +824,8 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 func TestApprovedHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	binary := buildReleaseBinary(t, goldenReleaseRoot(t))
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"kill", "shutdown", "unpublished_result", "foreign_decision"} {
+		for _, cut := range []string{"kill", "shutdown", "unpublished_result", "foreign_decision",
+			"changed_kill", "changed_unpublished_result", "changed_paused_kill"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, nil, backend, cut, true)
 			})
@@ -833,6 +835,8 @@ func TestApprovedHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 
 func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary func() string, backend, cut string, approved bool) {
 	t.Helper()
+	cut, changedSource := strings.CutPrefix(cut, "changed_")
+	paused := cut == "paused_shutdown" || cut == "paused_kill"
 	var nativeCutBinary string
 	if cut == "recovery_kill" {
 		nativeCutBinary = cutBinary()
@@ -1225,6 +1229,12 @@ event_name: {literal: raw}
 		if strings.Contains(p.output.String(), "Swarm stopped because of an internal failure") {
 			t.Fatalf("ordinary stop reported an internal failure:\n%s", p.output.String())
 		}
+	case "paused_kill":
+		control(p, "pause")
+		waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
+		if err := p.killAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
 	case "shutdown":
 		stopHeldActivityProcess(t, p)
 	case "timeout_stop":
@@ -1378,10 +1388,20 @@ event_name: {literal: raw}
 		}
 	}
 
+	if changedSource {
+		writeReleaseFile(t, filepath.Join(source, "README.md"), "Unrelated source edit after the exact activity cut.\n")
+	}
 	var recovered fullLifecycleEvent
 	for restart := 1; restart <= 2; restart++ {
 		p = start()
-		if cut == "paused_shutdown" && restart == 1 {
+		if changedSource {
+			current := goldenServedBundleHash(t, p.rpc, "live")
+			if current == hash {
+				t.Fatal("restart did not load the changed source")
+			}
+			waitForFullLifecycleStandingRun(t, p.rpc, current, run)
+		}
+		if paused && restart == 1 {
 			waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
 			if seen := eventsOf(p, run, "activity.observed"); len(seen) != 0 {
 				t.Fatalf("paused flow handled its result before Continue: %+v", seen)
@@ -1428,7 +1448,7 @@ event_name: {literal: raw}
 			}
 			return false, nil
 		})
-		if cut == "paused_shutdown" {
+		if paused {
 			if restart == 1 {
 				if len(eventsOf(p, run, "activity.observed")) != 0 {
 					t.Fatal("paused flow processed the result while the sibling progressed")
