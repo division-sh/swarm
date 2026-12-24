@@ -17,7 +17,7 @@ const (
 func isReleaseActivityUpgradeExclusion(packages []string, run, skip, count, budget string) bool {
 	return len(packages) == 1 && packages[0] == releaseProofPackage && count == "count-1" && budget == "full" &&
 		run == `^(Test($|[^CDGS].*|CatalogTypeAdmissionPublicRestartBothStores|CatalogTypeAdmissionTemplateRoutingBothStores|CatalogTypeNamespacePublicAdmissionBothStores|CatalogTypeDetachmentPublicRestartBothStores|DeclaredClockFiniteAndPublicReadbackBothStores|DeclaredClockNestedBinaryDeliveryBothStores|DescribePackPublicReadOnlyJourney|DurableDataOperationAggregatePublicRestartBothStores|GoldenI.*|Channel.*|Claude.*|Command.*|CompiledProcessLifecycle.*|CompiledWorkspace.*)|Example.*|Fuzz.*)$` &&
-		skip == `^Test((Ordinary|Approved)HTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores)$`
+		skip == `^Test((Ordinary|Approved)HTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores|PausedStartup(BreakerDispatch|ClockCatchUp|ForkControls|PartialFeed|RuntimeReplacement)?BothStores)$`
 }
 
 func composeReleaseRest(profile, venue string, extras []string) bool {

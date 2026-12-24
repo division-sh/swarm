@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
@@ -263,6 +264,46 @@ func TestOperatorRunForkMaterializedOperationResumesBeforeAvailability(t *testin
 	}
 	if availability.calls != 1 || executor.calls != 2 || executor.last.ForkOperation.OperationID != operationID || operations.byID[operationID].Status != runfork.ForkOperationActivated {
 		t.Fatalf("resume borrowed mutable state or changed operation: availability=%d execution=%d record=%#v", availability.calls, executor.calls, operations.byID[operationID])
+	}
+}
+
+func TestOperatorRunForkHeldHintRequiresCleanRefusal(t *testing.T) {
+	held := errors.Join(runforkexecution.ErrHeldForkRecovery, nil)
+	for _, tc := range []struct {
+		name                string
+		execution, readback error
+	}{
+		{"held", held, nil},
+		{"readback", held, errors.New("unavailable")},
+		{"cleanup", errors.Join(held, errors.New("cleanup failed")), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, _ := sourceartifactfixture.Rooted(t, "selected-target", runForkTestArtifact)
+			operations := newRecordingRunForkOperations()
+			operations.idReadErr = tc.readback
+			opts := RunForkHandlerOptions{
+				Availability: &recordingRunForkAvailability{rows: map[string]runbundle.Availability{
+					runForkTestSourceRunID: runForkAvailable(runForkTestSourceRunID, target.Admission()),
+				}},
+				Operations: operations,
+				Executor:   &recordingRunForkExecutor{selectedSource: target, err: tc.execution},
+			}
+			req := runForkOperationTestRequest("", tc.name)
+			resp := (&Handler{handlers: OperatorRunForkHandlers(opts)}).dispatchPrepared(t.Context(), req)
+			if resp.Error == nil || resp.Error.Code != codeInternalError || operations.idReads != 1 {
+				t.Fatalf("fork refused without exact outcome read: %+v", resp)
+			}
+			details := resp.Error.Data.(standardErrorData).Details.(map[string]any)
+			if _, ok := details["remediation"]; ok != (tc.name == "held") {
+				t.Fatalf("wrong restart advice: %+v", details)
+			}
+			if tc.readback != nil {
+				failure := details["failure"].(failures.Envelope)
+				if failure.Class != failures.ClassOutcomeUncertain || failure.Detail.Code != "run_fork_commit_unconfirmed" {
+					t.Fatalf("lost uncertain outcome: %+v", failure)
+				}
+			}
+		})
 	}
 }
 
