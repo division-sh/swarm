@@ -176,6 +176,10 @@ func TestOrdinaryContinuationNativeStoreFailureFencesRuntimeBothStores(t *testin
 	}
 }
 
+type unhashableContinuationError []string
+
+func (e unhashableContinuationError) Error() string { return e[0] }
+
 func TestServeContinuationFailureKeepsSharedLeafObservationsAndMarksLimits(t *testing.T) {
 	for _, verbose := range []bool{false, true} {
 		var out bytes.Buffer
@@ -185,6 +189,10 @@ func TestServeContinuationFailureKeepsSharedLeafObservationsAndMarksLimits(t *te
 		p.continuationFailure(first)
 		p.continuationFailure(errors.Join(first, late))
 		p.continuationFailure(errors.Join(first, late))
+		const unhashableText = "private unhashable cause"
+		unhashable := unhashableContinuationError{unhashableText}
+		p.continuationFailure(unhashable)
+		p.continuationFailure(unhashable)
 		tooMany := make([]error, 128)
 		for i := range tooMany {
 			tooMany[i] = errors.New("private overflow")
@@ -199,7 +207,23 @@ func TestServeContinuationFailureKeepsSharedLeafObservationsAndMarksLimits(t *te
 			strings.Contains(out.String(), "private two:") != verbose {
 			t.Fatalf("lost shared cause or leaked verbose text (verbose=%t): %s", verbose, out.String())
 		}
+		wantPrivate := 0
+		if verbose {
+			wantPrivate = 2
+		}
+		if strings.Count(out.String(), "serveapp.unhashableContinuationError (error text omitted)") != 2 ||
+			strings.Count(out.String(), unhashableText) != wantPrivate {
+			t.Fatalf("unhashable cause was remembered or leaked (verbose=%t): %s", verbose, out.String())
+		}
 	}
+	t.Run("unrelated_panic_escapes", func(t *testing.T) {
+		defer func() {
+			if recover() == nil {
+				t.Error("map assignment panic was swallowed")
+			}
+		}()
+		rememberContinuationCause(nil, errors.New("hashable error"))
+	})
 }
 
 func requireContinuationProbe(t *testing.T, ctx context.Context, endpoint string, status int) {

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -59,13 +58,9 @@ func (p *serveLifecyclePresenter) describeContinuationFailure(err error, indent 
 		return false
 	}
 	observed, observation := err.(*deliverycontinuation.FailureObservation)
-	var seen bool
-	if reflect.ValueOf(err).Comparable() {
-		_, seen = p.continuationCauses[err]
-		if seen && (observation || !insideObservation) {
-			return false
-		}
-		p.continuationCauses[err] = struct{}{}
+	seen := rememberContinuationCause(p.continuationCauses, err)
+	if seen && (observation || !insideObservation) {
+		return false
 	}
 	*remaining--
 	var children []error
@@ -103,7 +98,7 @@ func (p *serveLifecyclePresenter) describeContinuationFailure(err error, indent 
 		}
 	} else {
 		fmt.Fprintf(safe, "%s%s (error text omitted)\n", indent, safeContinuationCause(err))
-		if p.verbose && !seen && reflect.TypeOf(err) != continuationJoin {
+		if p.verbose && !seen && fmt.Sprintf("%T", err) != continuationJoin {
 			fmt.Fprintln(private, err.Error())
 		}
 	}
@@ -111,8 +106,26 @@ func (p *serveLifecyclePresenter) describeContinuationFailure(err error, indent 
 	return true
 }
 
+func rememberContinuationCause(causes map[error]struct{}, err error) (seen bool) {
+	// Non-comparable error values are still reported, but cannot be remembered.
+	defer func() {
+		if failure := recover(); failure != nil {
+			key, ok := failure.(runtime.Error)
+			if !ok || !strings.HasPrefix(strings.TrimPrefix(key.Error(), "runtime error: "), "hash of unhashable type") {
+				panic(failure)
+			}
+			seen = false
+		}
+	}()
+	_, seen = causes[err]
+	if !seen {
+		causes[err] = struct{}{}
+	}
+	return seen
+}
+
 var continuationSQLState = regexp.MustCompile(`^[A-Z0-9]{5}$`)
-var continuationJoin = reflect.TypeOf(errors.Join(context.Canceled))
+var continuationJoin = fmt.Sprintf("%T", errors.Join(context.Canceled))
 
 func safeContinuationCause(err error) string {
 	switch typed := err.(type) {
