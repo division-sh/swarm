@@ -13,25 +13,25 @@ import (
 	"github.com/division-sh/swarm/internal/packartifact"
 	"github.com/division-sh/swarm/internal/packmodel"
 	"github.com/division-sh/swarm/internal/runtime/contracts"
-	"gopkg.in/yaml.v3"
+	"github.com/division-sh/swarm/internal/yamlsource"
 )
 
 // GenerateHiveIndex is the build tool's offline entry. Descriptions are the
 // only publisher input; the directory and admitted declarations own the rest.
 func GenerateHiveIndex(root string, descriptions io.Reader, out io.Writer) error {
-	var publisher struct {
-		Entries map[string]struct {
-			Description string `yaml:"description"`
-		} `yaml:"entries"`
-	}
-	decoder := yaml.NewDecoder(descriptions)
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&publisher); err != nil {
+	raw, err := io.ReadAll(descriptions)
+	if err != nil {
 		return fmt.Errorf("decode Hive descriptions: %w", err)
 	}
-	var extra yaml.Node
-	if err := decoder.Decode(&extra); err != io.EOF || publisher.Entries == nil {
+	snapshot, err := yamlsource.Load(raw)
+	var publisher map[string]map[string]map[string]string
+	if err != nil || snapshot.Decode(&publisher) != nil || len(publisher) != 1 || publisher["entries"] == nil {
 		return fmt.Errorf("Hive descriptions require one entries mapping")
+	}
+	for name, row := range publisher["entries"] {
+		if _, ok := row["description"]; !ok || len(row) != 1 {
+			return fmt.Errorf("Hive description %q must have only a description field", name)
+		}
 	}
 	platformFile, err := EmbeddedPlatformSpecPath()
 	if err != nil {
@@ -58,7 +58,7 @@ func GenerateHiveIndex(root string, descriptions io.Reader, out io.Writer) error
 			return nil
 		}
 		seen[name] = true
-		entry, err := generateHiveEntry(dir, label, name, publisher.Entries[name].Description, spec, platformFile, base)
+		entry, err := generateHiveEntry(dir, label, name, publisher["entries"][name]["description"], spec, platformFile, base)
 		var incompatible *packartifact.PackageCompatibilityError
 		if errors.As(err, &incompatible) {
 			refusals = append(refusals, incompatible.HiveIndexRefusal(label))
@@ -74,7 +74,7 @@ func GenerateHiveIndex(root string, descriptions io.Reader, out io.Writer) error
 	if err := errors.Join(append(refusals, err)...); err != nil {
 		return err
 	}
-	for name := range publisher.Entries {
+	for name := range publisher["entries"] {
 		if !seen[name] {
 			return fmt.Errorf("Hive description has no entry named %q", name)
 		}

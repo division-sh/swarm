@@ -41,11 +41,11 @@ entries:
 
 func TestHiveIndexRequiresUniqueNamesAndCategoryFolders(t *testing.T) {
 	selectDemo := func(raw string) (HiveEntry, error) {
-		entries, err := readHiveIndex([]byte(raw))
+		catalog, err := readHiveIndex([]byte(raw), "")
 		if err != nil {
 			return HiveEntry{}, err
 		}
-		return (HiveCatalog{entries: entries}).entry("demo")
+		return catalog.entry("demo")
 	}
 	entry, err := selectDemo(testHiveIndex)
 	if err != nil || entry.Description != "Test flow" {
@@ -83,11 +83,10 @@ func TestHiveBrowseRequiresCompleteFactsButImportIgnoresThem(t *testing.T) {
 		{"unknown type after valid row", index + complete + "- {name: other, type: flwo}\n", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			entries, err := readHiveIndex([]byte(test.raw))
+			catalog, err := readHiveIndex([]byte(test.raw), "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			catalog := HiveCatalog{entries: entries}
 			if _, err := catalog.entry("demo"); err != nil {
 				t.Fatalf("generated fields changed import: %v", err)
 			}
@@ -189,11 +188,11 @@ func TestHiveHeadAndFetchRefuseInexactEvidence(t *testing.T) {
 			t.Fatalf("invalid advertisement selected %q: %v", got, err)
 		}
 	}
-	entries, err := readHiveIndex([]byte(testHiveIndex))
+	catalog, err := readHiveIndex([]byte(testHiveIndex), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (HiveCatalog{entries: entries}).entry("future"); err == nil || !strings.Contains(err.Error(), "unsupported type") {
+	if _, err := catalog.entry("future"); err == nil || !strings.Contains(err.Error(), "unsupported type") {
 		t.Fatalf("unknown type selected: %v", err)
 	}
 	client := &http.Client{Transport: hiveTestTransport(func(req *http.Request) (*http.Response, error) {

@@ -58,7 +58,6 @@ type HiveEntry struct {
 	Path        string   `yaml:"path"`
 	Description string   `yaml:"description"`
 	Files       []string `yaml:"files"`
-	metadata    *yaml.Node
 }
 
 // HiveCatalog retains the index and its published commit without reading any
@@ -66,6 +65,7 @@ type HiveEntry struct {
 type HiveCatalog struct {
 	commit  string
 	entries []HiveEntry
+	index   yamlsource.Snapshot
 }
 
 func hiveHTTPClient() *http.Client {
@@ -90,11 +90,7 @@ func ReadHiveCatalog(ctx context.Context) (HiveCatalog, error) {
 	if err != nil {
 		return HiveCatalog{}, err
 	}
-	entries, err := readHiveIndex(rawIndex)
-	if err != nil {
-		return HiveCatalog{}, err
-	}
-	return HiveCatalog{commit: commit, entries: entries}, nil
+	return readHiveIndex(rawIndex, commit)
 }
 
 func (c HiveCatalog) Entries() ([]HiveEntry, error) {
@@ -112,18 +108,21 @@ func (c HiveCatalog) Entries() ([]HiveEntry, error) {
 }
 
 func (c HiveCatalog) BrowseEntries() ([]HiveBrowseEntry, error) {
+	var generated struct {
+		Entries []PackageFacts `yaml:"entries"`
+	}
+	if err := c.index.Decode(&generated); err != nil || len(generated.Entries) != len(c.entries) {
+		return nil, fmt.Errorf("invalid generated metadata for Hive index")
+	}
 	entries := make([]HiveBrowseEntry, 0, len(c.entries))
-	for _, entry := range c.entries {
+	for i, entry := range c.entries {
 		if !hiveDisplayValue(entry.Type) || sourceartifact.ValidateFlowSegment(entry.Name) != nil {
 			return nil, fmt.Errorf("invalid Hive entry name or type")
 		}
 		if !entry.supported() {
 			return nil, fmt.Errorf("unsupported Hive entry type %q for %q", entry.Type, entry.Name)
 		}
-		row := HiveBrowseEntry{HiveEntry: entry}
-		if entry.metadata == nil || entry.metadata.Decode(&row.PackageFacts) != nil {
-			return nil, fmt.Errorf("invalid generated metadata for Hive entry %q", entry.Name)
-		}
+		row := HiveBrowseEntry{HiveEntry: entry, PackageFacts: generated.Entries[i]}
 		if err := row.Validate(); err != nil {
 			return nil, err
 		}
@@ -189,33 +188,25 @@ func (c HiveCatalog) page(entry HiveEntry) string {
 	return HiveAddress + "/tree/" + c.commit + "/" + entry.Path
 }
 
-func readHiveIndex(raw []byte) ([]HiveEntry, error) {
+func readHiveIndex(raw []byte, commit string) (HiveCatalog, error) {
 	var index struct {
-		Entries []yaml.Node `yaml:"entries"`
+		Entries []HiveEntry `yaml:"entries"`
 	}
 	snapshot, err := yamlsource.Load(raw)
 	if err != nil || snapshot.Decode(&index) != nil || index.Entries == nil || len(index.Entries) > sourceartifact.MaxMembers {
-		return nil, fmt.Errorf("invalid Hive index")
+		return HiveCatalog{}, fmt.Errorf("invalid Hive index")
 	}
 	seen := make(map[string]bool, len(index.Entries))
-	entries := make([]HiveEntry, len(index.Entries))
-	for i := range index.Entries {
-		entry, node := &entries[i], &index.Entries[i]
-		if err := node.Decode(entry); err != nil {
-			return nil, fmt.Errorf("invalid Hive index")
-		}
-		// Import reads only the acquisition fields; browse uses generated facts
-		// from this same snapshot without loading any package files.
-		entry.metadata = node
+	for _, entry := range index.Entries {
 		if err := sourceartifact.ValidateFlowSegment(entry.Name); err != nil {
 			continue
 		}
 		if seen[entry.Name] {
-			return nil, fmt.Errorf("Hive entry %q is listed more than once", entry.Name)
+			return HiveCatalog{}, fmt.Errorf("Hive entry %q is listed more than once", entry.Name)
 		}
 		seen[entry.Name] = true
 	}
-	return entries, nil
+	return HiveCatalog{commit: commit, entries: index.Entries, index: snapshot}, nil
 }
 
 func (c HiveCatalog) entry(name string) (HiveEntry, error) {
