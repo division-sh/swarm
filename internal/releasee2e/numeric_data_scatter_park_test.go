@@ -25,11 +25,11 @@ func TestGoldenNumericDataScatterParkRestartBothStores(t *testing.T) {
 	runNumericDataScatterParkRestart(t, "")
 }
 
-func TestOpenFeedRefusesSourceChangeBothStores(t *testing.T) {
+func TestGoldenOpenFeedRefusesSourceChangeBothStores(t *testing.T) {
 	runNumericDataScatterParkRestart(t, "open")
 }
 
-func TestBlockedFeedAllowsSourceChangeBothStores(t *testing.T) {
+func TestStandingBlockedFeedAllowsSourceChangeBothStores(t *testing.T) {
 	runNumericDataScatterParkRestart(t, "blocked")
 }
 

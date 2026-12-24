@@ -23,7 +23,7 @@ import (
 
 func TestServedChangedFilesRecoversClaimedNodeBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, change := range []string{"unchanged", "prompt", "paused", "removed", "before_pass", "third_version", "after_commit", "write_error"} {
+		for _, change := range []string{"unchanged", "prompt", "paused", "removed", "before_pass", "third_version", "after_commit", "write_error", "disabled_same", "disabled_change", "disabled_interrupted"} {
 			t.Run(backend+"/"+change, func(t *testing.T) { proveChangedFilesClaimedNode(t, backend, change) })
 		}
 	}
@@ -34,7 +34,8 @@ func proveChangedFilesClaimedNode(t *testing.T, backend, change string) {
 	isolateCLIAPIConfigEnv(t)
 	unsetStoreSelectorEnv(t)
 	root, source := t.TempDir(), canonicalrouting.CopyRootIngressServedFollowUp(t)
-	if change == "after_commit" {
+	disabled := strings.HasPrefix(change, "disabled_")
+	if change == "after_commit" || disabled {
 		writeWorkflowValidationFixtureFile(t, filepath.Join(source, "state.yaml"), "count: 0\n")
 	}
 	prompt := filepath.Join(source, "prompts", "guide.md")
@@ -91,7 +92,7 @@ func proveChangedFilesClaimedNode(t *testing.T, backend, change string) {
 	}
 	claim := hold("seed")
 	var other uncalledAgentClaim
-	if change == "after_commit" {
+	if change == "after_commit" || disabled {
 		other = hold("other")
 		if other.Run == claim.Run {
 			t.Fatal("expected independent runs")
@@ -100,7 +101,7 @@ func proveChangedFilesClaimedNode(t *testing.T, backend, change string) {
 			claim, other = other, claim
 		}
 	}
-	interrupted := change == "before_pass" || change == "third_version" || change == "after_commit"
+	interrupted := change == "before_pass" || change == "third_version" || change == "after_commit" || change == "disabled_interrupted"
 	paused := change == "paused" || (interrupted && other.Run == "")
 	if paused {
 		requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": claim.Run, "idempotency_key": "pause-claimed-node"})
@@ -118,7 +119,7 @@ func proveChangedFilesClaimedNode(t *testing.T, backend, change string) {
 		t.Fatalf("expected just the interrupted first attempt: %+v", before)
 	}
 	switch change {
-	case "prompt", "paused", "before_pass", "third_version", "after_commit", "write_error":
+	case "prompt", "paused", "before_pass", "third_version", "after_commit", "write_error", "disabled_change", "disabled_interrupted":
 		writeWorkflowValidationFixtureFile(t, prompt, "After the crash.\n")
 	case "removed":
 		path := filepath.Join(source, "nodes.yaml")
@@ -135,7 +136,7 @@ func proveChangedFilesClaimedNode(t *testing.T, backend, change string) {
 		writeWorkflowValidationFixtureFile(t, path, string(data))
 	}
 	newHash := servedEventPublishFixtureBundleHash(t, source)
-	if (newHash == oldHash) != (change == "unchanged") {
+	if (newHash == oldHash) != (change == "unchanged" || change == "disabled_same") {
 		t.Fatal("fixture did not produce the expected source change")
 	}
 	if change == "write_error" {
@@ -174,7 +175,7 @@ func proveChangedFilesClaimedNode(t *testing.T, backend, change string) {
 		if got := readChangedSourceNodePhase(t, reader, claim); got != before {
 			t.Fatalf("adoption launched a node on its own: %+v", got)
 		}
-		if other.Run != "" {
+		if change == "after_commit" {
 			for _, c := range []uncalledAgentClaim{claim, other} {
 				want := oldHash
 				if c == claim {
@@ -190,6 +191,27 @@ func proveChangedFilesClaimedNode(t *testing.T, backend, change string) {
 			writeWorkflowValidationFixtureFile(t, prompt, "A third version.\n")
 			newHash = servedEventPublishFixtureBundleHash(t, source)
 		}
+	}
+	if disabled {
+		setServeRuntimeRecovery(t, config, true, false)
+		denied := startServedCrashProcessBeforeReadiness(t, "TestOwnedMockLifecycleProcessEntry", env)
+		select {
+		case <-denied.exited:
+		case <-time.After(serveRuntimeReadyTimeout):
+			t.Fatal("startup with recovery disabled did not end")
+		}
+		if output := denied.output.String(); denied.waitError() == nil || (!strings.Contains(output, "recovery_on_startup=false") &&
+			!(interrupted && strings.Contains(output, "dynamic topology startup requires recovery"))) {
+			t.Fatalf("expected the disabled recovery refusal: %v\n%s", denied.waitError(), output)
+		}
+		want := oldHash
+		if interrupted {
+			want = newHash
+		}
+		for _, c := range []uncalledAgentClaim{claim, other} {
+			requireAdoptionStamps(t, reader, c.Run, c.Event, want, oldHash, "in_progress", 1, 1)
+		}
+		setServeRuntimeRecovery(t, config, false, true)
 	}
 	second := startServedCrashProcessBeforeReadiness(t, "TestOwnedMockLifecycleProcessEntry", env)
 	if change == "removed" {

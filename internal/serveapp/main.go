@@ -1349,7 +1349,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 			presenter.fail(5, "pinned_bundle_admission", errors.New("bundle upgrade read owner is unavailable"))
 			return 3
 		}
-		bundleUpgrade, err = cliapp.PrepareBundleUpgrade(ctx, reader, stores.SourceArtifactStore(), repo, source, platformPackBases, false)
+		bundleUpgrade, err = cliapp.PrepareBundleUpgrade(ctx, reader, stores.SourceArtifactStore(), repo, source, platformPackBases, false, cfg.Runtime.RecoveryOnStartup)
 		if err != nil {
 			if recovery, available := stores.StartupRecovery(); available {
 				if exitCode := runServeSourceArtifactStartupRecovery(ctx, recovery, stores.SourceArtifactStore(), presenter); exitCode != 0 {
