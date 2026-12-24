@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/division-sh/swarm/internal/sourceartifact"
-	"gopkg.in/yaml.v3"
+	"github.com/division-sh/swarm/internal/yamlsource"
 )
 
 const (
@@ -152,7 +152,8 @@ func readHiveIndex(raw []byte) ([]HiveEntry, error) {
 	var index struct {
 		Entries []HiveEntry `yaml:"entries"`
 	}
-	if err := yaml.Unmarshal(raw, &index); err != nil || index.Entries == nil || len(index.Entries) > sourceartifact.MaxMembers {
+	snapshot, err := yamlsource.Load(raw)
+	if err != nil || snapshot.Decode(&index) != nil || index.Entries == nil || len(index.Entries) > sourceartifact.MaxMembers {
 		return nil, fmt.Errorf("invalid Hive index")
 	}
 	entries := index.Entries[:0]
