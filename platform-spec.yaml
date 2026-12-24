@@ -39158,6 +39158,11 @@ api_specification:
         This does not perform Dynamic Load or make the target available for ordinary ingress. Normal runtime
         admission and deferred-work replay refusals remain unchanged. The swarm run fork CLI consumes this
         method and cannot call runtime/store helpers directly.
+
+        For run.fork only, error.data.details.failure.detail.code run_fork_failed with retryable false means
+        that the fork was made and then ended before it went live. Swarm confirmed the stored end and failed
+        operation. The same key gives the same answer and starts nothing. A new attempt requires a new key.
+        This does not describe an unknown outcome or a failure after activation.
       scope:
         required:
         - write:runs

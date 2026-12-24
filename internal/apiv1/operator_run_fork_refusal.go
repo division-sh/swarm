@@ -103,7 +103,7 @@ func reportEndedFork(ctx context.Context, req Request, opts RunForkHandlerOption
 		remediation += "\nThis should not happen. Please report it with this message and your Swarm version:\nhttps://github.com/division-sh/swarm/issues"
 	}
 	return &runForkReportedRefusal{
-		error:       failures.Wrap(failures.ClassInternalFailure, "unclassified_runtime_error", "api", "run.fork", nil, cause),
+		error:       failures.Wrap(failures.ClassInternalFailure, "run_fork_failed", "api", "run.fork", nil, cause),
 		remediation: remediation,
 		reasons:     []string{stored.Failure.Code},
 	}

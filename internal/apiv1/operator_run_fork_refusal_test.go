@@ -275,7 +275,10 @@ func TestForkEndReadbackControlsRefusalInsteadOfAnInnerError(t *testing.T) {
 	failure := runfork.NewPreactivationFailure(cause)
 	notice := reportEndedFork(t.Context(), req, RunForkHandlerOptions{}, runfork.ForkOperationRecord{Status: runfork.ForkOperationFailed, Failure: &failure}, cause)
 	reply := (&Handler{}).responseFromResult(req, nil, notice)
-	requireRPCFailure(t, reply.Error, failures.ClassInternalFailure, "unclassified_runtime_error")
+	wire := requireRPCFailure(t, reply.Error, failures.ClassInternalFailure, "run_fork_failed")
+	if wire.Retryable || reply.Error.Code != codeInternalError {
+		t.Fatal("a confirmed fork end must not be retryable")
+	}
 	if !strings.HasPrefix(notice.(*runForkReportedRefusal).remediation, "The fork failed: "+runfork.ForkPublishInput+"; "+runfork.ForkActivateChild+".") || !errors.Is(notice, retiring) {
 		t.Fatal("joined refusal redacted or collapsed a known cause")
 	}
