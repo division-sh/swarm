@@ -972,8 +972,8 @@ func (r *ServiceRegistry) postgresImageID(ctx context.Context) (string, error) {
 	}
 	var listedID string
 	if images == "" {
-		if out, err := r.runDocker(ctx, "pull", postgresImage); err != nil {
-			return "", fmt.Errorf("pull %s: %w output=%s", postgresImage, err, strings.TrimSpace(string(out)))
+		if err := r.pullPostgresImage(ctx); err != nil {
+			return "", err
 		}
 	} else {
 		fields := strings.Fields(images)
@@ -1004,6 +1004,28 @@ func (r *ServiceRegistry) postgresImageID(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("local %s image identity changed before admission", postgresImage)
 	}
 	return imageID, nil
+}
+
+func (r *ServiceRegistry) pullPostgresImage(ctx context.Context) error {
+	for attempt := 0; ; attempt++ {
+		out, err := r.runDocker(ctx, "pull", postgresImage)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		detail := strings.TrimSpace(string(out))
+		if attempt != 0 || !strings.Contains(detail, "failed to fetch oauth token") ||
+			!strings.Contains(detail, "https://auth.docker.io/token") || !strings.HasSuffix(detail, "403 Forbidden") {
+			return fmt.Errorf("pull %s: %w output=%s", postgresImage, err, detail)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 func (r *ServiceRegistry) dockerOutput(ctx context.Context, args ...string) (string, error) {
