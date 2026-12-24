@@ -106,6 +106,8 @@ func TestServiceRegistryProvisionAdmitsLocalPostgresImage(t *testing.T) {
 
 type imageDockerFunc func(context.Context, ...string) ([]byte, error)
 
+const refusedToken = "failed to fetch oauth token: unexpected status from GET request to https://auth.docker.io/token: 403 Forbidden\n"
+
 func TestPostgresImageRetriesDockerHubTokenRefusalOnlyAtPull(t *testing.T) {
 	registry, _ := testRegistryRecord(t, ServicePrepared)
 	imageID := "sha256:" + strings.Repeat("a", 64)
@@ -116,7 +118,7 @@ func TestPostgresImageRetriesDockerHubTokenRefusalOnlyAtPull(t *testing.T) {
 		case 1, 3:
 			return nil, nil
 		case 2:
-			return []byte("failed to fetch oauth token: unexpected status from GET request to https://auth.docker.io/token: 403 Forbidden\n"), errors.New("exit status 1")
+			return []byte(refusedToken), errors.New("exit status 1")
 		case 4:
 			return []byte(imageID), nil
 		default:
@@ -128,6 +130,31 @@ func TestPostgresImageRetriesDockerHubTokenRefusalOnlyAtPull(t *testing.T) {
 	if err != nil || got != imageID || len(calls) != 4 || calls[1] != "pull postgres:16" || calls[2] != calls[1] ||
 		!strings.HasPrefix(calls[0], "image ls ") || !strings.HasPrefix(calls[3], "image inspect ") {
 		t.Fatalf("image=%q error=%v calls=%v", got, err, calls)
+	}
+}
+
+func TestPostgresImageTokenRefusalStopsAtBudgetOrCancellation(t *testing.T) {
+	for _, cancelDuringWait := range []bool{false, true} {
+		registry, _ := testRegistryRecord(t, ServicePrepared)
+		ctx, cancel := context.WithCancel(t.Context())
+		pulls := 0
+		refusal := errors.New("exit status 1")
+		registry.docker = imageDockerFunc(func(_ context.Context, args ...string) ([]byte, error) {
+			if strings.Join(args, " ") != "pull postgres:16" {
+				t.Fatalf("unexpected operation: %v", args)
+			}
+			pulls++
+			if cancelDuringWait {
+				time.AfterFunc(10*time.Millisecond, cancel)
+			}
+			return []byte(refusedToken), refusal
+		})
+		err := registry.pullPostgresImage(ctx)
+		cancel()
+		if cancelDuringWait && (pulls != 1 || !errors.Is(err, context.Canceled)) ||
+			!cancelDuringWait && (pulls != 2 || !errors.Is(err, refusal) || !strings.Contains(err.Error(), "403 Forbidden")) {
+			t.Fatalf("cancel=%t pulls=%d error=%v", cancelDuringWait, pulls, err)
+		}
 	}
 }
 
