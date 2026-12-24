@@ -1395,6 +1395,9 @@ event_name: {literal: raw}
 			}
 		}()
 	}
+	if cut == "unpublished_result" && started.ReplyContextID != "" {
+		t.Fatalf("ordinary no-answer control unexpectedly owes a reply: %+v", started)
+	}
 	prior := started
 	resultName := "send.failed"
 	if joined {
@@ -1657,6 +1660,19 @@ event_name: {literal: raw}
 			if !reflect.DeepEqual(retained, prior) {
 				t.Fatalf("recovery rewrote original terminal evidence: %+v", retained)
 			}
+		}
+		if cut == "unpublished_result" {
+			await("published result has one pipeline receipt", func() (bool, error) {
+				var count int
+				err := inspection.InspectSnapshot(ctx, func(scoped context.Context) (err error) {
+					count, err = storetest.CountPipelineEventReceiptStorage(scoped, inspection, retained.ResultEventID)
+					return err
+				})
+				if count > 1 {
+					return false, fmt.Errorf("result %s has %d receipts", retained.ResultEventID, count)
+				}
+				return count == 1, err
+			})
 		}
 		if resultName == "send.failed" && (retained.Status != "uncertain" || retained.Failure == nil || retained.Failure.Detail.Code != "activity_provider_outcome_uncertain") {
 			t.Fatalf("held request lost typed uncertainty: %+v", retained)

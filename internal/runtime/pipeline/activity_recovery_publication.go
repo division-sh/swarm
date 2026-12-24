@@ -9,6 +9,7 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/replycontext"
 )
 
 // RecoveredHTTPActivity retains content read by the native recovery owner. It
@@ -19,6 +20,7 @@ type RecoveredHTTPActivity struct {
 	OriginBundleHash string
 	BundleHash       string // current source for publication, not evidence for the original request
 	Approval         *ActivityRecoveryApproval
+	Reply            *replycontext.Record
 }
 
 // PublishRecoveredHTTPActivity consumes acknowledged recovery through the
@@ -52,7 +54,7 @@ func (pc *PipelineCoordinator) PublishRecoveredHTTPActivity(ctx context.Context,
 	if err := requireRecoveredHTTPActivityReadback(stored, recovered.ActivityAttemptRecord); err != nil {
 		return err
 	}
-	intent, err := activityIntentFromRequestEvent(recovered.Request)
+	intent, err := recovered.requestIntent()
 	if err != nil {
 		return err
 	}

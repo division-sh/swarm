@@ -46,13 +46,31 @@ func (recovered RecoveredHTTPActivity) PrepareResult() (ActivityAttemptRecord, e
 	return record.withTerminal(ActivityAttemptStatusUncertain, publication.eventID, string(publication.eventType), activityFailurePayload(intent, cause), &failure), nil
 }
 
+func (recovered RecoveredHTTPActivity) requestIntent() (runtimeengine.ActivityIntent, error) {
+	intent, err := activityIntentFromRequestEvent(recovered.Request)
+	if err != nil {
+		return runtimeengine.ActivityIntent{}, err
+	}
+	if reply := recovered.Reply; reply != nil {
+		if err := reply.Validate(); err != nil {
+			return runtimeengine.ActivityIntent{}, err
+		}
+		carried := intent.Context.ReplyContextID()
+		if reply.ID != recovered.ReplyContextID || reply.RunID != recovered.Request.RunID() || (carried != "" && carried != reply.ID) {
+			return runtimeengine.ActivityIntent{}, fmt.Errorf("activity recovery reply differs from its original attempt")
+		}
+		intent.Context.Reply = &events.ReplyContextRef{ID: reply.ID}
+	}
+	return intent, nil
+}
+
 func admitActivityRecoveryRequest(recovered RecoveredHTTPActivity) (runtimeengine.ActivityIntent, error) {
 	request, record, bundleHash := recovered.Request, recovered.ActivityAttemptRecord, recovered.OriginBundleHash
 	if request.Type() != activityRequestEventType || request.ID() != record.RequestEventID || request.RunID() != record.RunID ||
 		request.ExecutionMode() != runtimeeffects.ExecutionModeLive || record.ExecutionMode != runtimeeffects.ExecutionModeLive {
 		return runtimeengine.ActivityIntent{}, fmt.Errorf("activity recovery requires its exact original live request")
 	}
-	intent, err := activityIntentFromRequestEvent(request)
+	intent, err := recovered.requestIntent()
 	if err != nil {
 		return runtimeengine.ActivityIntent{}, err
 	}
@@ -66,6 +84,9 @@ func admitActivityRecoveryRequest(recovered RecoveredHTTPActivity) (runtimeengin
 	}
 	var expected events.Event
 	if recovered.Approval != nil {
+		if recovered.Approval.replyID != intent.Context.ReplyContextID() {
+			return runtimeengine.ActivityIntent{}, fmt.Errorf("activity recovery reply differs from its approved request")
+		}
 		expected = recovered.Approval.request
 	} else {
 		constructed, err := activityRequestEmitIntentFromAdmittedSource(intent)
@@ -110,6 +131,7 @@ func validateActivityRecoveryRequestEvent(request, expected events.Event) error 
 type ActivityRecoveryApproval struct {
 	request events.Event
 	cardID  string
+	replyID string
 }
 
 func ProveActivityRecoveryApproval(decision events.Event, card decisioncard.Card, effect decisioncard.ProposedEffectContinuation) (*ActivityRecoveryApproval, error) {
@@ -138,7 +160,7 @@ func ProveActivityRecoveryApproval(decision events.Event, card decisioncard.Card
 	if request.Event.ID() != effect.RequestEventID {
 		return nil, fmt.Errorf("activity recovery request differs from canonical construction")
 	}
-	return &ActivityRecoveryApproval{request: request.Event, cardID: card.CardID}, nil
+	return &ActivityRecoveryApproval{request: request.Event, cardID: card.CardID, replyID: request.Context.ReplyContextID()}, nil
 }
 
 func validateActivityRecoveryTerminal(intent runtimeengine.ActivityIntent, record ActivityAttemptRecord) error {

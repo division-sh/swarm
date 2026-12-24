@@ -3,10 +3,12 @@ package schemastore
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	"github.com/division-sh/swarm/internal/runtime/core/processbinding"
+	"github.com/division-sh/swarm/internal/store/internal/backend/activityjournal"
 	"github.com/google/uuid"
 )
 
@@ -59,8 +61,12 @@ func verifyActivityExecutionBindingColumn(t *testing.T, db *sql.DB, runID string
 	}
 }
 
-func verifyActivityReplyLiveParents(t *testing.T, db *sql.DB, runID, otherRunID, sourceEventID string) {
+func verifyActivityReplyLiveParents(t *testing.T, db *sql.DB, backend, runID, otherRunID, sourceEventID string) {
 	t.Helper()
+	dialect := activityjournal.DialectSQLite
+	if backend == "postgres" {
+		dialect = activityjournal.DialectPostgres
+	}
 	replies := []string{uuid.NewString(), uuid.NewString()}
 	for _, id := range replies {
 		if _, err := db.Exec(`INSERT INTO reply_contexts
@@ -102,6 +108,15 @@ func verifyActivityReplyLiveParents(t *testing.T, db *sql.DB, runID, otherRunID,
 			if _, err := db.Exec(`DELETE FROM activity_attempt_live_parents WHERE request_event_id=$1`, id); err != nil {
 				t.Fatal(err)
 			}
+			refusesRead := func(cut string) {
+				t.Helper()
+				if _, found, err := activityjournal.Load(t.Context(), db, dialect, id); found || err == nil || !strings.Contains(err.Error(), "lacks its exact live-parent association") {
+					t.Fatalf("%s: native journal read = found %t, %v", cut, found, err)
+				}
+			}
+			if present {
+				refusesRead("absent reply association")
+			}
 			for _, fault := range []string{"null_request", "false_presence", "null_presence", "false_null_reply", "different_reply", "different_run"} {
 				args := []any{id, runID, reply, present}
 				switch fault {
@@ -126,6 +141,9 @@ func verifyActivityReplyLiveParents(t *testing.T, db *sql.DB, runID, otherRunID,
 				}
 				if _, err := db.Exec(pair, args...); err == nil {
 					t.Fatalf("journal accepted contradictory live parents: attributed=%t reply=%t fault=%s", attributed, present, fault)
+				}
+				if present && fault == "different_reply" {
+					refusesRead("after native refusal of another reply's association")
 				}
 			}
 			if _, err := db.Exec(insert, uuid.NewString(), runID, attribution, reply, !present); err == nil {

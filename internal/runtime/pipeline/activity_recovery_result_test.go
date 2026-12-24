@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/processbinding"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/plangeneration"
+	"github.com/division-sh/swarm/internal/runtime/replycontext"
 	"github.com/google/uuid"
 )
 
@@ -88,6 +89,31 @@ func TestDisplacedActivityResultRefusesForeignAndIncompleteEvidence(t *testing.T
 	for _, bundle := range []string{"", "bundle-v2:sha256:" + strings.Repeat("b", 64)} {
 		if _, err := DisplacedHTTPActivityResult(request, record, bundle); err == nil {
 			t.Fatal("recovery accepted foreign source evidence")
+		}
+	}
+}
+
+func TestDisplacedActivityResultRestoresExactRetainedReply(t *testing.T) {
+	request, started, bundle := activityRecoveryContentForTest(t)
+	reply := replycontext.Record{
+		ID: uuid.NewString(), RunID: request.RunID(), RequestEventID: request.ParentEventID(), SourceRequestEventID: request.ParentEventID(),
+		RequesterFlowID: ".", RequestOutputPin: "request", ReplyInputPin: "reply", ProviderFlowID: "provider", ProviderInputPin: "request", ProviderOutputPin: "reply",
+		Origin: request.RoutingSource().Route(), OriginLife: 1, RequestCorrelationID: request.ParentEventID(),
+	}
+	started.ReplyContextID = reply.ID
+	recovered := RecoveredHTTPActivity{ActivityAttemptRecord: started, Request: request, BundleHash: bundle, Reply: &reply}
+	terminal, err := recovered.PrepareResult()
+	if err != nil || terminal.Status != ActivityAttemptStatusUncertain || terminal.ReplyContextID != reply.ID || !request.DeliveryContext().Empty() {
+		t.Fatalf("exact reply was not restored from the journal without changing the event: %+v %v", terminal, err)
+	}
+	foreign := reply
+	foreign.RunID = uuid.NewString()
+	wrongID := reply
+	wrongID.ID = uuid.NewString()
+	for _, candidate := range []*replycontext.Record{nil, &foreign, &wrongID} {
+		recovered.Reply = candidate
+		if _, err := recovered.PrepareResult(); err == nil {
+			t.Fatalf("missing or foreign reply authorized recovery: %+v", candidate)
 		}
 	}
 }
