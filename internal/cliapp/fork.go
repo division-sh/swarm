@@ -139,9 +139,23 @@ func runForkCommand(ctx context.Context, out, errOut io.Writer, opts forkCommand
 		params["data_pin_overrides"] = overrides
 	}
 	var result runForkResult
+	if err := sendRunFork(ctx, client, params, &result, errOut); err != nil {
+		return err
+	}
+	if err := validateRunForkResult(result); err != nil {
+		return returnCLIAPIError(errOut, err, runForkAPIErrorClassifier())
+	}
+	return renderCLIOutput(out, errOut, opts.output, result, func(w io.Writer) {
+		writeRunForkHuman(w, result)
+	}, func() ([]string, error) {
+		return []string{result.ForkRunID}, nil
+	})
+}
+
+func sendRunFork(ctx context.Context, client *cliAPIClient, params map[string]any, result *runForkResult, errOut io.Writer) error {
 	var sent atomic.Bool
 	requestCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: func() { sent.Store(true) }})
-	if err := client.call(requestCtx, runForkMethod, params, &result); err != nil {
+	if err := client.call(requestCtx, runForkMethod, params, result); err != nil {
 		var transport *cliAPITransportError
 		if sent.Load() && errors.As(err, &transport) {
 			if errOut != nil {
@@ -154,14 +168,7 @@ func runForkCommand(ctx context.Context, out, errOut io.Writer, opts forkCommand
 		}
 		return returnCLIAPIError(errOut, err, runForkAPIErrorClassifier())
 	}
-	if err := validateRunForkResult(result); err != nil {
-		return returnCLIAPIError(errOut, err, runForkAPIErrorClassifier())
-	}
-	return renderCLIOutput(out, errOut, opts.output, result, func(w io.Writer) {
-		writeRunForkHuman(w, result)
-	}, func() ([]string, error) {
-		return []string{result.ForkRunID}, nil
-	})
+	return nil
 }
 
 const forkNoAnswer = "The command ended before Swarm answered. It isn't known whether the fork was made, and the run that receives your messages may be paused. `swarm run list` shows your runs and which of them are paused. A fork can still appear for a moment after this, so look again before you try once more."

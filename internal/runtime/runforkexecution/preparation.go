@@ -269,19 +269,9 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 	if err := validateSelectedContractExecutionFrontierForMutation(frontier); err != nil {
 		return nil, err
 	}
-	var pinInspection *runfork.RunForkPinInspection
-	if previous == nil && req.Recovery == nil {
-		pinInspection = &runfork.RunForkPinInspection{
-			TargetBundleHash: loadedSource.SourceArtifactFact.BundleHash(),
-			Overrides:        req.DataPinOverrides,
-		}
-	}
-	blockers, err := ports.fork.InspectSelectedMaterializationReplay(ctx, plan, pinInspection)
-	if err != nil {
+	fresh := previous == nil && req.Recovery == nil
+	if err := inspectSelectedPreparationReplay(ctx, ports.fork, plan, loadedSource.SourceArtifactFact.BundleHash(), req.DataPinOverrides, fresh); err != nil {
 		return nil, err
-	}
-	if len(blockers) != 0 {
-		return nil, fmt.Errorf("selected-contract fork execution materialization blocked: %s", selectedContractBlockerCodes(blockers))
 	}
 	routeTopology, err := BuildSelectedContractRouteTopology(SelectedContractRouteTopologyRequest{
 		Admission:      frontier,
@@ -290,7 +280,7 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 	if err != nil {
 		return nil, err
 	}
-	if blocker, blocked := routeTopology.ReconstructionBlocker(frontier); blocked && previous == nil && req.Recovery == nil {
+	if blocker, blocked := routeTopology.ReconstructionBlocker(frontier); blocked && fresh {
 		return nil, errors.New(blocker.Message)
 	}
 	model, err := BuildSelectedContractExecutionModel(SelectedContractExecutionModelRequest{
@@ -334,6 +324,21 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 	}
 	transferred = true
 	return prepared, nil
+}
+
+func inspectSelectedPreparationReplay(ctx context.Context, store SelectedContractForkLifecycle, plan runfork.RunForkPlan, target string, overrides []durabledata.ExplicitPin, fresh bool) error {
+	var pins *runfork.RunForkPinInspection
+	if fresh {
+		pins = &runfork.RunForkPinInspection{TargetBundleHash: target, Overrides: overrides}
+	}
+	blockers, err := store.InspectSelectedMaterializationReplay(ctx, plan, pins)
+	if err != nil {
+		return err
+	}
+	if len(blockers) != 0 {
+		return fmt.Errorf("selected-contract fork execution materialization blocked: %s", selectedContractBlockerCodes(blockers))
+	}
+	return nil
 }
 
 func (o SelectedContractExecutionOwner) admitPreparationOperation(ctx context.Context, req SelectedContractExecutionRequest, ports *selectedContractExecutionPorts, operation *selectedContractOperation, previous *PreparedSelectedFork) (*selectedContractOperation, error) {
