@@ -11,26 +11,30 @@ import (
 	storedurabledata "github.com/division-sh/swarm/internal/store/internal/durabledata"
 )
 
-func resolveRunForkFeedPoint(ctx context.Context, tx *sql.Tx, data *storedurabledata.Owner, runID, publicationID string) (*runfork.RunForkPoint, error) {
+func resolveRunForkPublicationPoint(ctx context.Context, tx *sql.Tx, data *storedurabledata.Owner, runID, publicationID string, resolve runForkRevisionPointResolver) (runfork.RunForkPoint, error) {
 	record, found, err := storedurabledata.ReadFeedPublicationTx(data, ctx, tx, publicationID)
-	if err != nil || !found {
-		return nil, err
+	if err != nil {
+		return runfork.RunForkPoint{}, err
+	}
+	if !found {
+		cursor, err := resolve(ctx, tx, runID, publicationID)
+		return runfork.RunForkPoint{Kind: cursor.Kind, Revision: cursor.Revision, Input: publicationID, EventID: cursor.EventID}, err
 	}
 	if record.Summary.RunID != runID || record.Summary.Outcome != "created" || len(record.DeploymentFeedIDs()) == 0 {
-		return nil, fmt.Errorf("publication is not an accepted feed of the selected source run")
+		return runfork.RunForkPoint{}, fmt.Errorf("publication is not an accepted feed of the selected source run")
 	}
 	point := runfork.RunForkPoint{Kind: runfork.RunForkPointStateRevision}
 	for _, feedID := range record.DeploymentFeedIDs() {
 		revision, err := runforkrevision.FirstDeploymentFeedRevisionTx(ctx, tx, runID, feedID)
 		if err != nil {
-			return nil, err
+			return runfork.RunForkPoint{}, err
 		}
 		if point.Revision != 0 && point.Revision != revision {
-			return nil, fmt.Errorf("publication feeds do not share one committed revision")
+			return runfork.RunForkPoint{}, fmt.Errorf("publication feeds do not share one committed revision")
 		}
 		point.Revision = revision
 	}
-	return &point, point.Validate()
+	return point, point.Validate()
 }
 
 type runForkDeploymentProjection struct {
