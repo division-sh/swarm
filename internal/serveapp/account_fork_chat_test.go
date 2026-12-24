@@ -109,11 +109,25 @@ func TestAccountForkTakeoverBothStores(t *testing.T) {
 				if err := os.WriteFile(gate, nil, 0600); err != nil {
 					t.Fatal(err)
 				}
+				var sent []string
 				if mode == "live" {
-					for _, text := range want[:3] {
-						reply(text, from, lid)
+					for range want {
+						select {
+						case got := <-peer.sent:
+							text := got.Body.GetConversation()
+							to, linked := from, lid
+							if text == "new" {
+								to, linked = otherID, otherLID
+							}
+							if got.ID == "" || !slices.Contains(want, text) || slices.Contains(sent, text) ||
+								(got.To.ToNonAD() != to.ToNonAD() && got.To.ToNonAD() != linked.ToNonAD()) {
+								t.Fatalf("unexpected or repeated reply: %+v", got)
+							}
+							sent = append(sent, text)
+						case <-time.After(servedProofPollDeadline):
+							t.Fatal("missing reply", sent)
+						}
 					}
-					reply("new", otherID, otherLID)
 					holder(child)
 				}
 				requireServedRunStatus(t, endpoint, child, mode)
@@ -136,6 +150,10 @@ func TestAccountForkTakeoverBothStores(t *testing.T) {
 						}
 					}
 					if mode == "failed" || done && len(servedClockEvents(t, endpoint, child, "customer_reply.succeeded")) == len(inputs) {
+						if mode == "live" && len(servedClockEvents(t, endpoint, child, "platform.activity_requested")) != len(inputs) {
+							t.Fatal("expected one send request per input")
+						}
+						// Same-sender handling order is a separate DC-6 issue.
 						break
 					}
 					if time.Now().After(deadline) {
