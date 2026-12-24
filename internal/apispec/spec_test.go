@@ -259,6 +259,40 @@ func TestGeneratedOpenRPCArtifactMatchesPlatformSpec(t *testing.T) {
 	}
 }
 
+func TestForkErrorDetailDeclarationsAreMethodLocal(t *testing.T) {
+	api := loadRepoAPISpec(t)
+	generate := func() OpenRPCDocument {
+		t.Helper()
+		raw, err := GenerateOpenRPC(api)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc OpenRPCDocument
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	withFork := generate()
+	fork := api.MethodCatalog["run.fork"]
+	fork.ErrorDetailProperties = nil
+	api.MethodCatalog["run.fork"] = fork
+	withoutFork := generate()
+	if !reflect.DeepEqual(withFork.Components, withoutFork.Components) {
+		t.Fatal("fork detail declarations changed shared schemas")
+	}
+	for i, method := range withFork.Methods {
+		if equal := reflect.DeepEqual(method, withoutFork.Methods[i]); equal == (method.Name == "run.fork") {
+			t.Fatalf("unexpected method error-schema diff for %s", method.Name)
+		}
+	}
+	fork.ErrorDetailProperties = map[string]any{"RUN_NOT_FOUND": map[string]any{"run_id": map[string]any{"type": "number"}}}
+	api.MethodCatalog["run.fork"] = fork
+	if _, err := GenerateOpenRPC(api); err == nil || !strings.Contains(err.Error(), `"run_id" would replace`) {
+		t.Fatalf("generator admitted a replacement for a shared property: %v", err)
+	}
+}
+
 func TestGeneratedOpenRPCBundleIdentityDescriptionsPreserveConstraints(t *testing.T) {
 	artifactPath := platform.DefaultOpenRPCFile(repoRoot(t))
 	artifact, err := os.ReadFile(artifactPath)

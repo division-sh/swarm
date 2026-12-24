@@ -88,15 +88,16 @@ type MailboxDecisionEventRoute struct {
 }
 
 type Method struct {
-	Tier               string              `yaml:"tier" json:"tier,omitempty"`
-	Deprecated         bool                `yaml:"deprecated,omitempty" json:"deprecated,omitempty"`
-	Description        string              `yaml:"description" json:"description,omitempty"`
-	Scope              Scope               `yaml:"scope" json:"scope"`
-	Idempotency        any                 `yaml:"idempotency,omitempty" json:"idempotency,omitempty"`
-	Params             []ContentDescriptor `yaml:"params" json:"params"`
-	Result             *ContentDescriptor  `yaml:"result" json:"result,omitempty"`
-	NotificationSchema any                 `yaml:"notification_schema,omitempty" json:"notification_schema,omitempty"`
-	Errors             []string            `yaml:"errors" json:"errors"`
+	Tier                  string              `yaml:"tier" json:"tier,omitempty"`
+	Deprecated            bool                `yaml:"deprecated,omitempty" json:"deprecated,omitempty"`
+	Description           string              `yaml:"description" json:"description,omitempty"`
+	Scope                 Scope               `yaml:"scope" json:"scope"`
+	Idempotency           any                 `yaml:"idempotency,omitempty" json:"idempotency,omitempty"`
+	Params                []ContentDescriptor `yaml:"params" json:"params"`
+	Result                *ContentDescriptor  `yaml:"result" json:"result,omitempty"`
+	NotificationSchema    any                 `yaml:"notification_schema,omitempty" json:"notification_schema,omitempty"`
+	Errors                []string            `yaml:"errors" json:"errors"`
+	ErrorDetailProperties map[string]any      `yaml:"error_detail_properties,omitempty" json:"error_detail_properties,omitempty"`
 }
 
 type Scope struct {
@@ -390,8 +391,15 @@ func GenerateOpenRPC(api *APISpecification) ([]byte, error) {
 		methodName := entry.name
 		method := entry.method
 		errors := make([]OpenRPCError, 0, len(method.Errors))
+		if err := validateMethodErrorDetailSelectors(method); err != nil {
+			return nil, fmt.Errorf("method %s: %w", methodName, err)
+		}
 		for _, code := range method.Errors {
-			errors = append(errors, openRPCApplicationError(code, api.Components.Errors[code], errorCodes[code]))
+			details, err := methodErrorDetails(method, code, api.Components.Errors[code])
+			if err != nil {
+				return nil, fmt.Errorf("method %s error %s: %w", methodName, code, err)
+			}
+			errors = append(errors, openRPCApplicationError(code, details, errorCodes[code]))
 		}
 		methods = append(methods, OpenRPCMethod{
 			Name:               methodName,
@@ -426,6 +434,48 @@ func GenerateOpenRPC(api *APISpecification) ([]byte, error) {
 		return nil, err
 	}
 	return append(raw, '\n'), nil
+}
+
+func validateMethodErrorDetailSelectors(method Method) error {
+	codes := stringSet(method.Errors)
+	for _, code := range keys(method.ErrorDetailProperties) {
+		if _, ok := codes[code]; code != "*" && !ok {
+			return fmt.Errorf("additional error details for undeclared error %q", code)
+		}
+	}
+	return nil
+}
+
+func methodErrorDetails(method Method, code string, shared any) (any, error) {
+	if method.ErrorDetailProperties["*"] == nil && method.ErrorDetailProperties[code] == nil {
+		return shared, nil
+	}
+	schema, ok := normalizeValue(shared).(map[string]any)
+	if !ok || schema["type"] != "object" {
+		return nil, fmt.Errorf("additional error details require an object schema")
+	}
+	properties, _ := schema["properties"].(map[string]any)
+	if properties == nil {
+		properties = make(map[string]any)
+		schema["properties"] = properties
+	}
+	for _, selector := range []string{"*", code} {
+		raw, present := method.ErrorDetailProperties[selector]
+		if !present {
+			continue
+		}
+		additional, ok := raw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("additional error details for %q must be a property map", selector)
+		}
+		for _, name := range keys(additional) {
+			if _, exists := properties[name]; exists {
+				return nil, fmt.Errorf("additional error detail %q would replace an existing property", name)
+			}
+			properties[name] = additional[name]
+		}
+	}
+	return schema, nil
 }
 
 func validateDescriptor(label string, descriptor ContentDescriptor, problems *[]string) {

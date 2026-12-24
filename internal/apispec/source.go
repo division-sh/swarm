@@ -127,6 +127,11 @@ func admitAPIMethod(value yamlsource.Value) (Method, error) {
 			return out, err
 		}
 	}
+	if v, ok := f["error_detail_properties"]; ok {
+		if out.ErrorDetailProperties, err = apiLiteralMap(v); err != nil {
+			return out, err
+		}
+	}
 	return out, nil
 }
 
