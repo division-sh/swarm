@@ -345,7 +345,9 @@ func Test2376ForkSourceAndPinsFollowSourceRunBothStores(t *testing.T) {
 						missing := copy2376ForkSourceWithFeed(t)
 						write2376SourceFile(t, missing, "README.md", "Unstored source D.\n")
 						args = append(args, "--source", missing)
-						want = "BUNDLE_UNAVAILABLE: load exact rooted selected source: " + sourceartifact.ErrRootAdmissionMissing.Error()
+						landing := requireServedLiveLandingRunID(t, servedB.Endpoint, servedB.BundleHash, ".")
+						want = "This server can't make the fork: the required flow files are not available. `swarm run list` shows the state of your runs.\n" +
+							fmt.Sprintf("Run %s was not paused by this command.", landing)
 					} else {
 						args = append(args, "--pin", "work.requested@v1", "--pin", "work.requested@"+string(imported.Candidate.VersionID))
 					}
@@ -353,7 +355,11 @@ func Test2376ForkSourceAndPinsFollowSourceRunBothStores(t *testing.T) {
 					var beforeRun map[string]any
 					requireServedJSONRPCResult(t, servedB.Endpoint, "run.get", map[string]any{"run_id": p.runID}, &beforeRun)
 					out, errOut, code := runServedCLICommand(t, servedB.Endpoint, args)
-					if code == 0 || (name == "missing" && code != 3) || !strings.Contains(errOut, want) {
+					refused := code != 0 && strings.Contains(errOut, want)
+					if name == "missing" {
+						refused = code == 3 && out == "" && strings.TrimSuffix(errOut, "\n") == want
+					}
+					if !refused {
 						t.Fatalf("refusal=%d %s / %s", code, out, errOut)
 					}
 					var afterRun map[string]any
