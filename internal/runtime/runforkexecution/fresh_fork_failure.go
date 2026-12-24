@@ -9,10 +9,12 @@ import (
 )
 
 type freshForkFailure struct {
-	runID     string
-	container *selectedContractForkLocalRuntimeContainer
-	cause     error
-	confirmed bool
+	runID        string
+	container    *selectedContractForkLocalRuntimeContainer
+	cause        error
+	confirmed    bool
+	reconcile    func() error
+	reconcileErr error
 }
 
 func finishPreparedSelectedFork(req SelectedContractExecutionRequest, p *PreparedSelectedFork, out *SelectedContractExecutionResult, cause error) error {
@@ -20,20 +22,33 @@ func finishPreparedSelectedFork(req SelectedContractExecutionRequest, p *Prepare
 	if cause != nil && req.Recovery == nil && p.forkOperation != nil && out.Materialization.ForkRunID != "" && !out.Activation.Activated {
 		p.bindMu.Lock()
 		if !p.closed && !p.operation.stopOwnsDisposition() {
-			pending = &freshForkFailure{runID: out.Materialization.ForkRunID, container: out.failureContainer, cause: cause}
+			pending = &freshForkFailure{runID: out.Materialization.ForkRunID, container: out.failureContainer, cause: cause, reconcile: out.reconcilePredecessor}
 			p.pendingFreshFailure = pending
 		}
 		p.bindMu.Unlock()
 	}
 	out.failureContainer = nil
+	reconcile := out.reconcilePredecessor
+	out.reconcilePredecessor = nil
 	dispositionErr := req.Owner.completePreparation(p)
-	if out.handoffUnacknowledged {
-		p.bindMu.Lock()
-		confirmed := pending != nil && pending.confirmed
-		p.bindMu.Unlock()
-		if !confirmed {
-			cause = errors.Join(cause, errors.New("live handoff was not acknowledged; selected work remains recoverable"))
-		}
+	p.bindMu.Lock()
+	clean := p.cleanupComplete
+	confirmed := pending != nil && pending.confirmed
+	if pending != nil {
+		// A later cleanup attempt cannot borrow this caller's runtime lease.
+		pending.reconcile = nil
+		cause = errors.Join(cause, pending.reconcileErr)
+	}
+	p.bindMu.Unlock()
+	if pending == nil && clean && reconcile != nil {
+		cause = errors.Join(cause, reconcile())
+	}
+	if out.handoffUnacknowledged && !confirmed {
+		cause = errors.Join(cause, errors.New("live handoff was not acknowledged; selected work remains recoverable"))
+	}
+	if release := out.releaseLatePredecessor; release != nil {
+		out.releaseLatePredecessor = nil
+		dispositionErr = errors.Join(dispositionErr, release())
 	}
 	return errors.Join(cause, dispositionErr)
 }
@@ -43,6 +58,13 @@ func finishPreparedSelectedFork(req SelectedContractExecutionRequest, p *Prepare
 func (p *PreparedSelectedFork) settleFreshFailure(pending *freshForkFailure) error {
 	if p.operation.stopOwnsDisposition() || p.originalForkOwnerRetired() {
 		return nil
+	}
+	// The selected runtime has joined. Reconcile only now, before recording
+	// the joined cause while the process still owns the preparation.
+	if pending.reconcile != nil {
+		pending.reconcileErr = pending.reconcile()
+		pending.reconcile = nil
+		pending.cause = errors.Join(pending.cause, pending.reconcileErr)
 	}
 	ctx, err := p.cleanupContext()
 	if err != nil {
