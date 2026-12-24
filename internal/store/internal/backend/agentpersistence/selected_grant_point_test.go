@@ -95,8 +95,7 @@ func TestSelectedGenerationGrantExecutionRequiresExactForkPointBothStores(t *tes
 						VALUES ($1,$2,$3,'state_revision','materialized',$4)`, uuid.NewString(), child, source, string(raw)); err != nil {
 						t.Fatal(err)
 					}
-					fields := agentidentity.StorageFields{RunID: child, AgentID: "new-agent"}
-					err = copyForkMemoryTx(ctx, tx, nil, fields, time.Now(), backend == "sqlite")
+					err = copyForkMemoryTx(ctx, tx, nil, agentidentity.StorageFields{RunID: child, AgentID: "new-agent"}, time.Now(), backend == "sqlite")
 					var refusal *runfork.RefusalError
 					if status == "live" || status == "running" {
 						if !errors.As(err, &refusal) || refusal.Name != runfork.RefusalSourceResumedDuringCopy {
