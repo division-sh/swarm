@@ -67,6 +67,7 @@ func TestRunServeWhatsAppPublicResetRetainsPairingBothStores(t *testing.T) {
 }
 
 type servedNativeJourneyProof struct {
+	issue3214Takeover    bool
 	recoveryOwner        func() *serveSessionBootstrap
 	revokedPairing       bool
 	quotedRetirement     bool
@@ -94,6 +95,10 @@ func testRunServeWhatsAppSignedPairing(t *testing.T, proof servedNativeJourneyPr
 	}
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
+			var takeover *issue3214Takeover
+			if proof.issue3214Takeover {
+				takeover = installIssue3214Takeover(t)
+			}
 			isolateCLIAPIConfigEnv(t)
 			t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
 			peer := newServeNativeProtocolPeer(t)
@@ -103,6 +108,12 @@ func testRunServeWhatsAppSignedPairing(t *testing.T, proof servedNativeJourneyPr
 				WorkspaceBackend: "host", WorkspaceBackendSet: true, StoreMode: backend, StoreModeSet: true}
 			if authoredReply {
 				opts.SourceRoot = filepath.Join(repoRootForTest(), "internal/serveapp/testdata/whatsapp-session-reply")
+			}
+			if proof.issue3214Takeover {
+				original := opts.SourceRoot
+				opts.SourceRoot = filepath.Join(t.TempDir(), "source")
+				copyReleaseFixtureTree(t, original, opts.SourceRoot)
+				addIssue3214HandledOutcome(t, opts.SourceRoot)
 			}
 			if proof.noticeAcknowledgment {
 				opts.SourceRoot = filepath.Join(repoRootForTest(), "internal/serveapp/testdata/whatsapp-session-notice")
@@ -273,6 +284,31 @@ func testRunServeWhatsAppSignedPairing(t *testing.T, proof servedNativeJourneyPr
 			// its exact send before the ordinary-restart no-redispatch cut.
 			pairingRunID := requireServedNativePairingRun(t, endpoint, result.Operation.Coordinate.BundleHash)
 			cards = append(cards, waitServedNativeCardBeforeRestart(t, endpoint, peer, reader, pairingRunID, result.Operation.Coordinate.BundleHash)...)
+			if takeover != nil {
+				observeIssue3214Takeover(t, takeover, endpoint, pairingRunID, reader, func(card issue3214Card) string {
+					selected := awaitServedNativeInputMessage(t, peer, "\nReference: "+card.CardID+"\n")
+					awaitIssue3214NativeReceipt(t, reader, card.CardID, selected.ID)
+					const message = "ISSUE3214_TAKEOVER_REPLY"
+					peer.mu.Lock()
+					before := peer.acceptedSends
+					peer.mu.Unlock()
+					peer.reply("Retire", message, selected)
+					text := render.IntentObservationQuery{Kind: render.IntentText, Provider: "whatsapp",
+						MessageReference: message, ConversationReference: from.String(), InterfaceKey: result.Operation.Interface.Key()}
+					waitTextReplyIntent(t, reader, text, "control")
+					action := servedNativeInputActionObservation(t, endpoint, result.Operation.Coordinate.BundleHash, text)
+					state := observeIssue3214Action(t, reader, action.ProviderEventID)
+					peer.mu.Lock()
+					after := peer.acceptedSends
+					peer.mu.Unlock()
+					t.Logf("WhatsApp encrypted message acknowledged at transport, action=%s new sends=%d", state, after-before)
+					return state
+				})
+				if code := process.stop(); code != 0 {
+					t.Fatalf("takeover observation serve did not join: exit=%d", code)
+				}
+				return
+			}
 			peer.mu.Lock()
 			settledSends := peer.acceptedSends
 			peer.mu.Unlock()

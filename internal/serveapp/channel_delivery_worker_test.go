@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,8 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/channelnative"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
 	"github.com/division-sh/swarm/internal/runtime/publicingress"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
+	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/google/uuid"
 )
 
@@ -374,5 +377,74 @@ func TestChannelActionWorkerRejectsUnresolvedIntentWithoutMutation(t *testing.T)
 	}
 	if !reflect.DeepEqual(store.settled, []runtimechanneldelivery.ActionDisposition{runtimechanneldelivery.ActionRejected}) {
 		t.Fatalf("unresolved callback dispositions = %v", store.settled)
+	}
+}
+
+type channelInputPageProbe struct {
+	runtimechanneldelivery.Store
+	channelWorkerControlCards
+	seen      []string
+	holdReads int
+}
+
+func (p *channelInputPageProbe) ResolveChannelActionFact(_ context.Context, fact operatorchannel.ActionFact) (runtimechanneldelivery.ResolvedAction, bool, error) {
+	p.seen = append(p.seen, fact.TextSource.MessageReference)
+	return runtimechanneldelivery.ResolvedAction{CurrentRender: true, SourceKind: "card", SourceID: "held-card", Action: runtimechanneldelivery.Action{Kind: "verdict"}}, fact.Token == "held", nil
+}
+func (p *channelInputPageProbe) ResolveCurrentChannelText(_ context.Context, fact operatorchannel.InboundText) (runtimechanneldelivery.ResolvedText, bool, error) {
+	p.seen = append(p.seen, fact.MessageReference)
+	return runtimechanneldelivery.ResolvedText{}, false, nil
+}
+func (*channelInputPageProbe) SettleUnappliedChannelAction(_ context.Context, fact operatorchannel.InboundAction, _ runtimechanneldelivery.ActionDisposition) error {
+	if fact.Token == "held" {
+		return errors.New("takeover-pending action was settled")
+	}
+	return nil
+}
+func (*channelInputPageProbe) RejectUnboundChannelText(context.Context, operatorchannel.InboundText) error {
+	return nil
+}
+func (p *channelInputPageProbe) GetDecisionCard(context.Context, string) (decisioncard.Card, error) {
+	p.holdReads++
+	return decisioncard.Card{}, &runfork.SelectedForkDecisionTakeoverPending{}
+}
+
+func TestChannelInputWorkerNativePageOrderingBothStores(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) { proveChannelInputWorkerNativePageOrdering(t, storetest.StartSQLiteRuntimeStore(t)) })
+	t.Run("postgres", func(t *testing.T) {
+		proveChannelInputWorkerNativePageOrdering(t, storetest.StartPostgresRuntimeStore(t))
+	})
+}
+
+func proveChannelInputWorkerNativePageOrdering(t *testing.T, selected runtimechanneldelivery.Store) {
+	t.Helper()
+	iface := operatorchannel.InterfaceIdentity{InterfaceRef: "telegram", ChannelPackID: "telegram", ChannelPackVersion: "1", ChannelManifestHash: "fixture", SemanticGeneration: "fixture"}
+	var seed runtimechanneldelivery.PendingInputPage
+	var want []string
+	at := time.Unix(3214, 0).UTC()
+	for i := 402; i >= 1; i-- {
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+		text := operatorchannel.TextFact{Interface: iface, ExternalAccountRef: "operator", ConversationRef: "chat", ConversationScope: operatorchannel.ConversationScopeDirect, Text: "Approve", MessageReference: id, ReplyToReference: "receipt"}
+		want = append(want, id)
+		if i%2 == 0 {
+			seed.Texts = append(seed.Texts, runtimechanneldelivery.PendingText{PublicationID: id, ReceivedAt: at, Fact: operatorchannel.InboundText{TextFact: text, Provider: "telegram", ProviderEventID: id, PublicationID: id, ProviderAuthorization: "fixture"}})
+			continue
+		}
+		token := "unrelated"
+		if i == 199 || i == 201 {
+			token = "held"
+		}
+		action := operatorchannel.ActionFact{Kind: operatorchannel.ActionSourceReply, TextSource: text, Interface: iface, ExternalAccountRef: text.ExternalAccountRef, ConversationRef: text.ConversationRef, ConversationScope: text.ConversationScope, MessageReference: text.ReplyToReference, Token: token}
+		seed.Actions = append(seed.Actions, runtimechanneldelivery.PendingAction{PublicationID: id, ReceivedAt: at, Fact: operatorchannel.InboundAction{ActionFact: action, Provider: "telegram", ProviderEventID: id, PublicationID: id, ProviderAuthorization: "fixture"}})
+	}
+	seed.Texts[0].ReceivedAt = at.Add(-time.Second) // Highest ID is oldest; the rest tie.
+	if err := storetest.SeedPendingChannelPage(t.Context(), selected, seed); err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(want[1:])
+	p := &channelInputPageProbe{Store: selected}
+	d := &serveChannelDeliveryDispatcher{store: p, cards: p, mailbox: channelWorkerControlMailbox{}, proposedEffects: channelWorkerControlProposed{}}
+	if err := d.reconcileChannelInputs(t.Context()); err != nil || !slices.Equal(p.seen, want) || p.holdReads != 1 {
+		t.Fatalf("native merged page order or cross-page hold differed: order comparison=%d seen=%d held reads=%d err=%v", slices.Compare(p.seen, want), len(p.seen), p.holdReads, err)
 	}
 }

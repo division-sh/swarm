@@ -35,6 +35,10 @@ type ChannelObservation interface {
 type ChannelControlCounts = private.ChannelControlCounts
 type ChannelResetSettlement = private.ChannelResetSettlement
 
+func SeedPendingChannelPage(ctx context.Context, selected render.Store, page render.PendingInputPage) error {
+	return private.SeedPendingChannelPageForTest(ctx, selected, page)
+}
+
 func (o channelObservation) NativeConsumerParent(ctx context.Context, operation string, currentOnly bool) (channelnative.TransportParent, error) {
 	return private.ReadChannelNativeConsumerForTest(ctx, o.selected, operation, currentOnly)
 }

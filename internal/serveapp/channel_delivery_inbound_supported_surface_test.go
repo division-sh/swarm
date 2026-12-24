@@ -21,6 +21,7 @@ import (
 	"github.com/division-sh/swarm/internal/mailbox"
 	"github.com/division-sh/swarm/internal/operatorchannel"
 	"github.com/division-sh/swarm/internal/operatorread"
+	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	render "github.com/division-sh/swarm/internal/runtime/channeldelivery"
 	"github.com/division-sh/swarm/internal/runtime/channelnative"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
@@ -331,6 +332,16 @@ func (r telegramLongNoticeLLMRuntime) ContinueManagedSession(ctx context.Context
 
 func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario string) {
 	t.Helper()
+	var takeover *issue3214Takeover
+	commandWins := scenario == "deployment:issue3214_command_wins"
+	crashTakeover := scenario == "deployment:issue3214_abrupt_restart"
+	orderedTakeover := scenario == "deployment:issue3214_ordered_restart" || commandWins
+	if strings.HasPrefix(scenario, "deployment:issue3214") {
+		if !crashTakeover {
+			takeover = installIssue3214Takeover(t)
+		}
+		scenario = "deployment:verdict"
+	}
 	deploymentTransport := strings.HasPrefix(scenario, "deployment:")
 	scenario = strings.TrimPrefix(scenario, "deployment:")
 	unheld := strings.HasPrefix(scenario, "unheld:")
@@ -365,14 +376,18 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 		}
 		writeStandingCandidateFile(t, path, canonicalrouting.WithoutStandingIngressPins(t, string(body)))
 	}
-	if scenario == "action_pages" {
+	if scenario == "action_pages" || orderedTakeover {
 		schemaPath := filepath.Join(sourceRoot, ".", "schema.yaml")
 		raw, err := os.ReadFile(schemaPath)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var extra strings.Builder
-		for index := 1; index <= 9; index++ {
+		choices := 9
+		if orderedTakeover {
+			choices = 1
+		}
+		for index := 1; index <= choices; index++ {
 			fmt.Fprintf(&extra, "        choice%02d:\n          advances_to: done\n", index)
 		}
 		modified := strings.Replace(string(raw), "        retire:\n          advances_to: done",
@@ -386,6 +401,9 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 	}
 	if scenario == "draft_chooser" || scenario == "quoted_two" {
 		sourceRoot = writeMixedStandingTelegramServeFixture(t, telegram.URL)
+	}
+	if takeover != nil || crashTakeover {
+		addIssue3214HandledOutcome(t, sourceRoot)
 	}
 	if scenario == "required_input" || scenario == "invalid_input" || scenario == "ordered_input" || scenario == "edit_loss_resend" ||
 		scenario == "cancel_input" || scenario == "skip_input" || scenario == "draft_chooser" || scenario == "quoted_two" {
@@ -475,6 +493,10 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 		PublicWebhookListener: publicListener, SelfCheck: true,
 		WorkspaceBackend: "host", WorkspaceBackendSet: true, TestLLMRuntime: telegramPhraseBotLLMRuntime{},
 		StoreMode: backend, StoreModeSet: true,
+	}
+	var manager *runtimepkg.RuntimeContextManager
+	if orderedTakeover {
+		opts.TestRuntimeContextsReadyHook = func(m *runtimepkg.RuntimeContextManager) { manager = m }
 	}
 	if scenario == "notice" || scenario == "notice_ack" || scenario == "shared_audience" || scenario == "summary_open" ||
 		scenario == "summary_open_many" || scenario == "delivery_loss_resend" || scenario == "notice_uncertainty_readback" {
@@ -882,6 +904,123 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 		provider.LoseNextDeliveryAcknowledgment()
 	}
 	callbackURL, signing, _ := provider.Registration()
+	if takeover != nil || crashTakeover {
+		reader := openChannelFixtureObservation(t, backend, observerDSN)
+		run := observedChannelLanding(t, &channelOnboardingE2EHarness{process: process}, ".")
+		if crashTakeover {
+			if code := process.stop(); code != 0 {
+				t.Fatalf("setup stop exited %d", code)
+			}
+			takeover = startIssue3214Crash(t, opts, telegram.URL)
+			endpoint = takeover.crash.endpoint(t)
+		}
+		var first, second string
+		if orderedTakeover {
+			takeover.beforeRelease = func() {
+				if err := manager.SealInboundExecution(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if orderedTakeover || crashTakeover {
+			takeover.restart = func(card issue3214Card) string {
+				if commandWins {
+					h := &channelOnboardingE2EHarness{opts: opts, endpoint: endpoint}
+					registeredChannelMailboxCLI(t, h, true, "decide", card.CardID, "retire")
+				}
+				if code := process.stop(); code != 0 {
+					t.Fatalf("takeover fixture stop exited %d", code)
+				}
+				for _, event := range []string{first, second} {
+					if event == "" {
+						continue
+					}
+					if n, state, _, err := reader.ProviderActionDisposition(t.Context(), event); err != nil || n != 1 || state != "pending" {
+						t.Fatalf("input was not retained pending across stop: %d %s %v", n, state, err)
+					}
+				}
+				process = startServeRuntimeTestProcess(t, opts)
+				process.waitForReadyLine()
+				return "http://" + serveRuntimeAPIListenerFromOutput(t, process.outputString()) + "/v1/rpc"
+			}
+		}
+		expectVerdict := "retire"
+		decided := observeIssue3214Takeover(t, takeover, endpoint+"/v1/rpc", run.RunID, reader, func(card issue3214Card) string {
+			if crashTakeover {
+				callbackURL, signing, _ = provider.Registration()
+			}
+			message := waitObservedChannelReceipt(t, reader, card.CardID)
+			token, ok := telegramCallbackToken(provider.Delivery(message-1), "Retire")
+			if !ok {
+				t.Fatalf("no real Telegram Retire button on the selected card: %v", provider.Delivery(message-1))
+			}
+			before := len(provider.Acknowledgments())
+			_, sends := provider.Counts()
+			edits := len(provider.Edits())
+			const update = 32140001
+			post := func(update int, quote bool, callbackID string) string {
+				from, chat := map[string]any{"id": 7000}, map[string]any{"id": 1001, "type": "private"}
+				payload := map[string]any{"update_id": update}
+				if quote {
+					payload["message"] = map[string]any{"message_id": update, "from": from, "chat": chat,
+						"text": "Choice01", "reply_to_message": map[string]any{"message_id": message}}
+				} else {
+					payload["callback_query"] = map[string]any{"id": callbackID, "from": from, "data": token,
+						"message": map[string]any{"message_id": message, "chat": chat}}
+				}
+				postChannelTelegramOperatorUpdate(t, callbackURL, signing, payload)
+				return channelFixtureProviderEventID(t, fmt.Sprint(update))
+			}
+			firstUpdate, secondUpdate := update, update+1
+			firstQuote := orderedTakeover && backend == "sqlite"
+			if firstQuote && !commandWins {
+				expectVerdict = "choice01"
+			}
+			if orderedTakeover {
+				publication := func(id int) string {
+					return uuid.NewSHA1(uuid.MustParse(registered.OperationID), []byte("deployment-operator-input:"+channelFixtureProviderEventID(t, fmt.Sprint(id)))).String()
+				}
+				if (publication(firstUpdate) > publication(secondUpdate)) != firstQuote {
+					firstUpdate, secondUpdate = secondUpdate, firstUpdate
+				}
+			}
+			first = post(firstUpdate, firstQuote, "issue3214-press")
+			state := observeIssue3214Action(t, reader, first)
+			if crashTakeover && state != "pending" {
+				t.Fatalf("abrupt end did not capture a pending press: %s", state)
+			}
+			if orderedTakeover {
+				second = post(secondUpdate, !firstQuote, "issue3214-press")
+				if got := observeIssue3214Action(t, reader, second); state != "pending" || got != "pending" {
+					t.Fatalf("two original inputs not pending: %s, %s", state, got)
+				}
+				var out, errorOut lockedBuffer
+				code := cliapp.Execute(t.Context(), channelFixtureArguments(configPath, "mailbox", "decide", card.CardID, "retire", "--api-server", endpoint), &out, &errorOut, nil, nil, OpenChannelRegistration)
+				if code != cliapp.CLIExitRuntime || out.String() != "" || !strings.Contains(errorOut.String(), "SELECTED_FORK_CONTROL_UNSUPPORTED: This fork is still finishing the work it took over from its source run. Nothing was changed. Try again later.") {
+					t.Fatalf("mailbox takeover refusal exit=%d output=%q error=%q", code, out.String(), errorOut.String())
+				}
+			}
+			acks := provider.Acknowledgments()
+			_, afterSends := provider.Counts()
+			t.Logf("Telegram action=%s callback acknowledgments=%v new sends=%d new edits=%d", state, acks[before:], afterSends-sends, len(provider.Edits())-edits)
+			return state
+		})
+		if (orderedTakeover || crashTakeover) && decided.Verdict != expectVerdict {
+			t.Fatalf("decision verdict %q, want %q", decided.Verdict, expectVerdict)
+		}
+		if orderedTakeover || crashTakeover {
+			for index, event := range []string{first, second} {
+				if event == "" {
+					continue
+				}
+				applied, got := index == 0 && !commandWins, observeIssue3214Action(t, reader, event)
+				if applied && got != "applied" || !applied && got != "stale" && got != "rejected" {
+					t.Fatalf("input %d settled as %s; expected applied=%t", index, got, applied)
+				}
+			}
+		}
+		return
+	}
 	var restartInteraction func() (string, string)
 	if retainedInteraction {
 		restartInteraction = func() (string, string) {
