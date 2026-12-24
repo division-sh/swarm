@@ -22,7 +22,7 @@ func (eb *EventBus) recordedReplayPlan(ctx context.Context, evt events.Event, se
 	routes := selection.Routes()
 	manifest := deliveryRecipientManifest{}
 	var missing []agentidentity.Identity
-	for _, route := range routes {
+	for i, route := range routes {
 		identity := route.AgentIdentity.Normalize()
 		if available {
 			if descriptor, found := agents[identity]; !found || descriptor.Normalized().Identity != identity {
@@ -33,6 +33,10 @@ func (eb *EventBus) recordedReplayPlan(ctx context.Context, evt events.Event, se
 		manifest.LiveRecipients = append(manifest.LiveRecipients, deliveryRecipientCandidate{
 			ID: route.Recipient.ID(), AgentIdentity: identity, PersistAsDelivery: true,
 		})
+		routes[i], err = operatorread.ProjectReplayDeliveryRoute(route, selection.OriginalEventID())
+		if err != nil {
+			return RoutePlan{}, err
+		}
 	}
 	if len(missing) > 0 {
 		return RoutePlan{}, &exactDirectRecipientsUnavailableError{identities: missing}
