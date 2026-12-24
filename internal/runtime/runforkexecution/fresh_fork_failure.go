@@ -36,7 +36,9 @@ func (p *PreparedSelectedFork) settleFreshFailure(pending *freshForkFailure) err
 		return err
 	}
 	store := p.owner.ports.fork
-	record, found, err := store.LoadForkOperationByID(ctx, p.forkOperation.OperationID)
+	readCtx, cancel := runfork.OutcomeReadback(ctx)
+	record, found, err := store.LoadForkOperationByID(readCtx, p.forkOperation.OperationID)
+	cancel()
 	if err != nil {
 		return err
 	}

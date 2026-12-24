@@ -11,33 +11,59 @@ import (
 
 const (
 	preactivationFailureCode = "selected_execution_failed"
-	forkWriterChanged        = "another writer changed the run"
-	forkRetirementPending    = "the previous runtime could not be safely retired"
+	forkWriterChanged        = "another write got in first"
+	forkRetirementPending    = "earlier work was still stopping"
 	forkWorkExpired          = "the wait for the fork's work ran out"
 	forkWorkInterrupted      = "the fork's work was interrupted"
 	forkWorkFailed           = "Swarm could not finish the required work before activation"
+	ForkIssueExecutor        = "Swarm could not prepare the fork's executor"
+	ForkClaimExecutor        = "Swarm could not claim the fork's executor"
+	ForkPublishInput         = "Swarm could not store the fork's selected input"
+	ForkDispatchInput        = "Swarm could not dispatch the fork's selected input"
+	ForkSettleWork           = "Swarm could not settle the fork's running work"
+	ForkActivateChild        = "Swarm could not make the fork live"
+	ForkCheckEarlierWork     = "Swarm could not check or restore earlier work"
+	ForkReleaseRuntime       = "Swarm could not release the runtime used by the fork"
 )
+
+type forkFailureSeat struct {
+	error
+	reason string
+}
+
+func (e forkFailureSeat) Unwrap() error { return e.error }
+
+func MarkForkFailureSeat(cause error, reason string) error {
+	if cause == nil {
+		return nil
+	}
+	return forkFailureSeat{cause, reason}
+}
 
 func NewPreactivationFailure(cause error) ForkOperationFailure {
 	var reasons []string
-	collectForkFailure(cause, &reasons)
+	collectForkFailure(cause, forkWorkFailed, &reasons)
 	return ForkOperationFailure{Code: preactivationFailureCode, Reason: strings.Join(reasons, "; ")}
 }
 
-func collectForkFailure(cause error, reasons *[]string) {
+func collectForkFailure(cause error, fallback string, reasons *[]string) {
+	if seat, ok := cause.(forkFailureSeat); ok {
+		collectForkFailure(seat.error, seat.reason, reasons)
+		return
+	}
 	if joined, ok := cause.(interface{ Unwrap() []error }); ok {
 		for _, branch := range joined.Unwrap() {
-			collectForkFailure(branch, reasons)
+			collectForkFailure(branch, fallback, reasons)
 		}
 		return
 	}
 	reason := specificForkFailure(cause)
 	if reason == "" {
 		if nested := errors.Unwrap(cause); nested != nil {
-			collectForkFailure(nested, reasons)
+			collectForkFailure(nested, fallback, reasons)
 			return
 		}
-		reason = forkWorkFailed
+		reason = fallback
 	}
 	if !slices.Contains(*reasons, reason) {
 		*reasons = append(*reasons, reason)
@@ -76,7 +102,9 @@ func (f ForkOperationFailure) PreactivationReason() (reason string, report bool)
 	}
 	for _, part := range strings.Split(f.Reason, "; ") {
 		switch part {
-		case forkWriterChanged, forkRetirementPending, forkWorkFailed:
+		case forkWriterChanged, forkRetirementPending, forkWorkFailed,
+			ForkIssueExecutor, ForkClaimExecutor, ForkPublishInput, ForkDispatchInput, ForkSettleWork, ForkActivateChild,
+			ForkCheckEarlierWork, ForkReleaseRuntime:
 			report = true
 		case forkWorkExpired, forkWorkInterrupted:
 		default:
