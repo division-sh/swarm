@@ -9,6 +9,27 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
 
+const ForkSubFlowAddedReason = "fork_subflow_added"
+
+type ForkSubFlowAdded struct{ Flow, Place string }
+
+func (e *ForkSubFlowAdded) Error() string {
+	return fmt.Sprintf("This fork can't be made with these flow files: `%s` at %s is new, and a fork can't add a sub-flow yet. Fork with files that don't add it.", e.Flow, e.Place)
+}
+
+func RefuseForkTreeAddition(ctx context.Context, current, candidate semanticview.Source, runID string, instances []UpgradeInstance) error {
+	check := upgradeCheck{current: current, candidate: candidate, runID: runID}
+	if _, err := check.tree(ctx, instances); err != nil {
+		return err
+	}
+	for _, blocker := range check.blockers {
+		if blocker.Kind == "eager_child_added" {
+			return &ForkSubFlowAdded{Flow: blocker.Detail, Place: blocker.Location}
+		}
+	}
+	return nil
+}
+
 func (c *upgradeCheck) tree(ctx context.Context, instances []UpgradeInstance) (map[string]bool, error) {
 	removed := make(map[string]bool)
 	byPath := make(map[string]UpgradeInstance, len(instances))

@@ -253,6 +253,11 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 	if err := runforkadmission.ValidateFixedConstructionTree(owned.originalSource.Source, plan); err != nil {
 		return nil, fmt.Errorf("admit original atomic construction tree: %w", err)
 	}
+	if req.Recovery == nil && !owned.originalSource.SourceArtifactFact.Matches(loadedSource.SourceArtifactFact) {
+		if err := runforkadmission.RefuseAddedSubFlowAtCut(ctx, owned.originalSource.Source, loadedSource.Source, plan); err != nil {
+			return nil, err
+		}
+	}
 	original, err = retainOriginalFanOutHistory(ctx, req.SourceLoader, original, owned.originalSource.RootedSource.Admission(), plan)
 	if err != nil {
 		return nil, err
