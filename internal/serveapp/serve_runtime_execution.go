@@ -200,7 +200,7 @@ func (s *processLifecycleSupervisor) serveMCP(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	if s.resetting || s.currentRT == nil || s.currentRT.ToolGateway == nil || s.runtimeContexts == nil {
+	if (!s.apiReady && !s.stopping) || s.resetting || s.currentRT == nil || s.currentRT.ToolGateway == nil || s.runtimeContexts == nil {
 		s.mu.RUnlock()
 		http.Error(w, "runtime execution is unavailable", http.StatusServiceUnavailable)
 		return

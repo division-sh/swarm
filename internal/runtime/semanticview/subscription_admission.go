@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/division-sh/swarm/internal/events"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	runtimeidentity "github.com/division-sh/swarm/internal/runtime/core/identity"
 )
@@ -392,6 +393,28 @@ func ResolveExecutableNodeSubscriptionHandler(source Source, node runtimeidentit
 	}
 	handlers := source.ExecutableNodeEventHandlers(node)
 	return resolveExecutableNodeSubscriptionHandler(source, node, eventType, handlers)
+}
+
+// ResolveExecutableNodeDirectDeliveryHandler uses only the exact target route to resolve a local event name.
+func ResolveExecutableNodeDirectDeliveryHandler(source Source, node runtimeidentity.ExecutableNode, eventType string, target events.RouteIdentity) NodeSubscriptionHandlerResolution {
+	target = target.Normalized()
+	flow := node.FlowPath()
+	if flow == "" {
+		flow = RootExecutionFlowID(source)
+	}
+	if target.FlowID == "" || target.FlowID != flow {
+		return NodeSubscriptionHandlerResolution{}
+	}
+	eventType = runtimeidentity.NormalizeEventName(eventType)
+	if resolved := ResolveExecutableNodeSubscriptionHandler(source, node, eventType); resolved.Matched {
+		return resolved
+	}
+	prefix := runtimeidentity.NormalizeEventName(target.FlowInstance) + "/"
+	local, found := strings.CutPrefix(eventType, prefix)
+	if prefix == "/" || !found {
+		return NodeSubscriptionHandlerResolution{}
+	}
+	return ResolveExecutableNodeSubscriptionHandler(source, node, local)
 }
 
 func resolveExecutableNodeSubscriptionHandler(source Source, node runtimeidentity.ExecutableNode, eventType string, handlers map[string]runtimecontracts.SystemNodeEventHandler) NodeSubscriptionHandlerResolution {

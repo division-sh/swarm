@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/google/uuid"
 )
 
@@ -21,6 +22,19 @@ const numericPostSettlementReadbackDeadline = 60 * time.Second
 // Establish the approved observable interruption boundary before giving the
 // larger corpus any recovery credit. No private runtime hooks stop the pump.
 func TestGoldenNumericDataScatterParkRestartBothStores(t *testing.T) {
+	runNumericDataScatterParkRestart(t, "")
+}
+
+func TestOpenFeedRefusesSourceChangeBothStores(t *testing.T) {
+	runNumericDataScatterParkRestart(t, "open")
+}
+
+func TestBlockedFeedAllowsSourceChangeBothStores(t *testing.T) {
+	runNumericDataScatterParkRestart(t, "blocked")
+}
+
+func runNumericDataScatterParkRestart(t *testing.T, change string) {
+	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv(goldenPostgresEnv))
 	if dsn == "" {
 		t.Fatalf("%s is required for both-store numeric recovery proof", goldenPostgresEnv)
@@ -143,6 +157,45 @@ func TestGoldenNumericDataScatterParkRestartBothStores(t *testing.T) {
 			if err := p.killAndWait(5 * time.Second); err != nil {
 				t.Fatal(err)
 			}
+			if change != "" {
+				path := filepath.Join(project, "contracts", "README.md")
+				writeReleaseFile(t, path, "Change while the feed is parked.\n")
+				if change == "blocked" {
+					blockStoppedNumericFeed(t, store, checkpoint)
+					changed := start(ctx)
+					notice := fmt.Sprintf("Run %s: feed %s has stopped with an error at %d of %d, and the rest can't be sent with the changed files. To send it, put the previous files back, start again and run `swarm control continue %s`.", runID, checkpoint.Key.FeedID, checkpoint.Cursor, checkpoint.Cardinality, runID)
+					if output := changed.output.String(); strings.Count(output, notice) != 1 {
+						t.Fatalf("expected one blocked-feed notice: %s", output)
+					}
+					if err := changed.stopAndWait(goldenShutdownGrace + 5*time.Second); err != nil {
+						t.Fatal(err)
+					}
+					checkpoint.Status = "blocked"
+				} else {
+					verify := runReleaseCommand(t, goldenStartupTimeout, project, env, "", binary,
+						"verify", "contracts", "--config", ".swarm/swarm.yaml", "--json")
+					refused := startReleaseServe(t, releaseProcessSpec{
+						BinaryPath: binary, InternalMockLifecycleBinary: lifecycle,
+						WorkingDir: project, Source: "contracts", ConfigPath: ".swarm/swarm.yaml",
+						Store: backend, TokenFile: "api-token", Token: goldenAPIToken, Env: env,
+						ShutdownGrace: goldenShutdownGrace,
+					})
+					if err := refused.waitReady(ctx); verify.err == nil || err == nil || refused.waitError() == nil {
+						t.Fatal("configured verify and serve must both refuse the open feed")
+					}
+					for _, output := range []string{verify.output, refused.output.String()} {
+						for _, want := range []string{runID, checkpoint.Key.FeedID, fmt.Sprintf("%d of %d", checkpoint.Cursor, checkpoint.Cardinality),
+							"swarm control continue " + runID, "swarm run fan-out list " + runID + " --status open"} {
+							if !strings.Contains(output, want) {
+								t.Fatalf("refusal omitted %q: %s", want, output)
+							}
+						}
+					}
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
 			p = start(ctx)
 			retained, err := readNumericFeed(ctx, p.rpc, runID)
 			if err != nil || retained.Cursor != checkpoint.Cursor || retained.Owed != checkpoint.Owed || retained.Status != checkpoint.Status {
@@ -226,6 +279,12 @@ func TestGoldenNumericDataScatterParkRestartBothStores(t *testing.T) {
 				t.Fatalf("numeric shutdown: %v\n%s", err, p.output.String())
 			}
 			t.Logf("100-item shutdown took %s with documented default grace %s", time.Since(shutdownStarted), goldenShutdownGrace)
+			if change != "" {
+				if err := ctx.Err(); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			readback, readbackCancel, err := newNumericPostSettlementReadbackContext(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -273,6 +332,18 @@ func TestGoldenNumericDataScatterParkRestartBothStores(t *testing.T) {
 			}
 			t.Logf("post-settlement readback completed in %s under %s bound", time.Since(readbackStarted), numericPostSettlementReadbackDeadline)
 		})
+	}
+}
+
+// Inject a transient blocked revision only while the real server is down.
+func blockStoppedNumericFeed(t *testing.T, store goldenStoreSelection, checkpoint numericFeedReadback) {
+	t.Helper()
+	location := store.inspectionSQLitePath
+	if store.name == "postgres" {
+		location = store.inspectionPostgresDSN
+	}
+	if err := storetest.BlockStoppedNumericFeed(t.Context(), store.name, location, checkpoint.Key.RunID, checkpoint.Key.FeedID, checkpoint.Cursor); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -335,7 +406,7 @@ func decodeNumericFeedPage(body []byte, runID, status string) (numericFeedReadba
 	if len(raw.Key) != 2 || feed.Key.RunID != runID || feed.Key.FeedID == "" || feed.BundleHash == "" || feed.Cardinality != 100 || feed.Cursor < 0 || feed.Cursor > 100 || feed.Owed < 0 || feed.Owed > 100-feed.Cursor {
 		return feed, fmt.Errorf("numeric deployment origin/shape changed: %s", page.Intents[0])
 	}
-	if _, err := uuid.Parse(feed.Key.FeedID); err != nil || (feed.Status != "open" && feed.Status != "closed") {
+	if _, err := uuid.Parse(feed.Key.FeedID); err != nil || (feed.Status != "open" && feed.Status != "closed" && feed.Status != "blocked") {
 		return feed, fmt.Errorf("numeric feed identity/status changed: %s", page.Intents[0])
 	}
 	return feed, nil

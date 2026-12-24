@@ -5,7 +5,9 @@ import (
 
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	runtimegenericschedule "github.com/division-sh/swarm/internal/runtime/genericschedule"
+	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	runtimeruncontrol "github.com/division-sh/swarm/internal/runtime/runcontrol"
+	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
 
 func (s *PostgresStore) ActivateDeliveryAuthorityOutcome(ctx context.Context, authority runtimedelivery.ExecutionAuthority) (runtimedelivery.ActivationCommit, error) {
@@ -14,6 +16,14 @@ func (s *PostgresStore) ActivateDeliveryAuthorityOutcome(ctx context.Context, au
 
 func (s *SQLiteRuntimeStore) ActivateDeliveryAuthorityOutcome(ctx context.Context, authority runtimedelivery.ExecutionAuthority) (runtimedelivery.ActivationCommit, error) {
 	return s.deliverySQLiteOwner.ActivateDeliveryAuthorityOutcome(ctx, authority)
+}
+
+func (s *PostgresStore) AdoptBundleDeliveries(ctx context.Context, source semanticview.Source, authority runtimedelivery.ExecutionAuthority, probe lifecycleprobe.Observer) ([]string, error) {
+	return s.deliveryPostgresOwner.AdoptBundleDeliveries(ctx, source, authority, probe)
+}
+
+func (s *SQLiteRuntimeStore) AdoptBundleDeliveries(ctx context.Context, source semanticview.Source, authority runtimedelivery.ExecutionAuthority, probe lifecycleprobe.Observer) ([]string, error) {
+	return s.deliverySQLiteOwner.AdoptBundleDeliveries(ctx, source, authority, probe)
 }
 
 func (s *PostgresStore) StopRunControlOutcome(ctx context.Context, req runtimeruncontrol.TransitionRequest) (runtimeruncontrol.StoreTransition, error) {

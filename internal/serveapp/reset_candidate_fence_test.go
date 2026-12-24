@@ -388,6 +388,7 @@ func TestResetCandidateSetFencesConsumersWhileSecondPreparesBothStores(t *testin
 				}
 				supervisor.mu.Lock()
 				supervisor.resetting = false
+				supervisor.apiReady = true
 				supervisor.mu.Unlock()
 				published := requireServedEventPublishRPCResult(t, server.URL+"/v1/rpc", map[string]any{
 					"event_name": "item.received", "bundle_hash": candidates[0].sourceArtifactFact.BundleHash(),
