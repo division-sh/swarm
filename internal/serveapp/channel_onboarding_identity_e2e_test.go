@@ -119,6 +119,16 @@ func registerChannelFixtureAccount(t *testing.T, config, token, account string, 
 			t.Fatalf("deployment claim readback exit=%d out=%s err=%s", code, out.String(), errOut.String())
 		}
 		result = listed.Accounts[0]
+		if result.IdentityOperation.ExternalAccountRef != "7000" || result.IdentityOperation.ConversationRef != "1001" || strings.Contains(out.String(), token) {
+			t.Fatal("deployment list must show the exact references without the credential")
+		}
+		out, errOut = &lockedBuffer{}, &lockedBuffer{}
+		code = cliapp.Execute(t.Context(), channelFixtureArguments(config, "channel", "list"), out, errOut, nil, nil, OpenChannelRegistration)
+		if code != 0 || !strings.Contains(out.String(), "telegram "+account+" ") || !strings.Contains(out.String(), "Account reference: 7000 · Chat ID: 1001") ||
+			strings.Contains(out.String()+errOut.String(), token) {
+			t.Fatal("plain deployment list must show the exact account and chat without the credential")
+		}
+		t.Logf("Telegram list fixture:\n%s", out.String())
 		ack := hitl[0].Delivery(0)
 		if result.Binding == nil || ack == nil || ack["chat_id"] != result.Binding.ConversationRef ||
 			ack["text"] != "Swarm operator successfully connected" {

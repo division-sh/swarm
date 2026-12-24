@@ -12436,9 +12436,9 @@ tool_model:
         only the current admitted interface set. Readback, unbind, and proof revocation resolve the retained projection so
         authoritative bundle deletion cannot make retained predecessor state impossible to inspect or remove. Source
         retirement updates the active interface projection atomically; predecessor state remains loud stale evidence and
-        cannot authorize delivery. User-facing readback masks opaque account/conversation references and presentation values; when
-        provider presentation is absent, claimant display falls back to the safely masked external-account reference and
-        never exposes the raw reference. Stale or absent channels never drop notices; downstream delivery falls back to the
+        cannot authorize delivery. User-facing readback shows account and conversation references in full, including
+        WhatsApp numbers. When provider presentation is absent, claimant display falls back to the external-account
+        reference. Tokens and other secrets are never shown. Stale or absent channels never drop notices; downstream delivery falls back to the
         mailbox.
       no_legacy_rule: >
         Active authority is swarm.hitl-channel/v2 only. v1 readers, aliases, dual plans, compatibility decoders, provider
@@ -12788,7 +12788,7 @@ tool_model:
         infer target, credential, registration, executable activation, confirmation, or READY. Readback must teach exactly
         that activation was lost and require swarm channel reconnect <provider>. Readback preserves independently retained
         active proof identity after unbind so the public proof-revocation route remains reachable, and every operation,
-        transition, and boot presentation uses the same masked claimant fallback as canonical channel readback. When startup
+        transition, and boot presentation uses the same claimant fallback as canonical channel readback. When startup
         finds a nonterminal onboarding operation whose exact runtime-context coordinate is no longer present, it records a
         runtime_context_retired terminal failure, atomically compare-deletes only credentials matching that operation's
         exact store key, write receipt, and admitted keyed value seal,
@@ -41335,7 +41335,7 @@ api_specification:
       errors: [CHANNEL_INTERFACE_NOT_FOUND, CHANNEL_INTERFACE_AMBIGUOUS, CHANNEL_REVISION_CONFLICT, CHANNEL_PROOF_UNAVAILABLE, IDEMPOTENCY_CONFLICT]
     channel.list:
       tier: must_have
-      description: Return generation-aware readback for the exact union of current interfaces, retained bindings, machine proofs, and nonterminal operations. Raw account references and display values are masked, with absent provider presentation falling back to the safely masked external account reference.
+      description: Return generation-aware readback for the exact union of current interfaces, retained bindings, machine proofs, and nonterminal operations. Account references and chat IDs are shown in full in swarm channel list and its JSON output. Absent provider presentation falls back to the external account reference. Tokens and other secrets are never shown.
       scope: {required: [read:channels]}
       params:
       - {name: scope, required: false, schema: {type: string, const: deployment}}

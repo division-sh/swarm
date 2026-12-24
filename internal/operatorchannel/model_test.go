@@ -84,15 +84,18 @@ func TestNewOperatorChallengeUsesFiveDigits(t *testing.T) {
 	}
 }
 
-func TestProjectOperationReadbackMasksAndFallsBackToExternalAccountReference(t *testing.T) {
+func TestProjectOperationReadbackPreservesReferencesAndFallsBackToExternalAccountReference(t *testing.T) {
 	projected := ProjectOperationReadback(Operation{
 		ExternalAccountRef: "123456789", ConversationRef: "987654321", AccountPresentation: "",
 	})
-	if projected.AccountPresentation == "" || projected.AccountPresentation == "123456789" {
+	if projected.AccountPresentation != "123456789" {
 		t.Fatalf("account presentation = %q", projected.AccountPresentation)
 	}
-	if projected.ExternalAccountRef == "123456789" || projected.ConversationRef == "987654321" {
-		t.Fatalf("opaque references were not masked: %#v", projected)
+	if projected.ExternalAccountRef != "123456789" || projected.ConversationRef != "987654321" {
+		t.Fatalf("opaque references changed: %#v", projected)
+	}
+	if got := ClaimantPresentation("@operator", "123456789"); got != "@operator" {
+		t.Fatalf("claimant presentation = %q", got)
 	}
 }
 

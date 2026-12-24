@@ -1163,15 +1163,33 @@ func selectChannelActivationReadback(rows []channelReadbackResult, selector, bun
 	return channelReadbackResult{}, fmt.Errorf("connected channel activation %q is ambiguous; provide --source with its matching source directory and --target from `swarm channel list`", selector)
 }
 
+func channelListReferences(account, chat string) string {
+	var parts []string
+	if account != "" {
+		parts = append(parts, "Account reference: "+cliSanitizeOneLineValue(account))
+	}
+	if chat != "" {
+		parts = append(parts, "Chat ID: "+cliSanitizeOneLineValue(chat))
+	}
+	return strings.Join(parts, " · ")
+}
+
 func writeChannelList(out io.Writer, result channelListResult) {
 	rows := make([][]string, 0, len(result.Channels))
 	footers := []string{}
 	wroteSession := false
 	for _, row := range result.Channels {
+		refs := channelListReferences(row.Identity.ExternalAccountRef, row.Identity.ConversationRef)
 		if row.Identity.Interface.ChannelPackID == "whatsapp" || row.Operation != nil && row.Operation.Provider == "whatsapp" {
 			writeWhatsAppConnection(out, row.Connection, false)
+			if refs != "" {
+				fmt.Fprintln(out, refs)
+			}
 			wroteSession = true
 			continue
+		}
+		if refs != "" {
+			footers = append(footers, cliSanitizeOneLineValue(row.Identity.Interface.Selector)+": "+refs)
 		}
 		account := row.Identity.AccountPresentation
 		if account == "" {
