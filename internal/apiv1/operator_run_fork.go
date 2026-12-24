@@ -26,6 +26,7 @@ type RunForkAvailabilityStore interface {
 }
 
 type RunForkOperationReader interface {
+	ReadForkMemoryNotice(context.Context, runfork.ForkOperationRequest) (string, error)
 	LoadForkOperation(context.Context, string, string, string) (runfork.ForkOperationRecord, bool, error)
 	LoadForkOperationByID(context.Context, string) (runfork.ForkOperationRecord, bool, error)
 }
@@ -46,6 +47,7 @@ type RunForkExecutionRequest struct {
 }
 
 type RunForkExecutionResult struct {
+	MemoryNotice           string            `json:"memory_notice,omitempty"`
 	SourceLabel            string            `json:"source_label"`
 	Owner                  string            `json:"owner"`
 	SourceRunID            string            `json:"source_run_id"`
@@ -230,7 +232,7 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 				return nil, runForkError(params.SourceRunID, params.ForkEventID, fmt.Errorf("durable fork operation disagrees with request coordinates"))
 			}
 			if stored.Status == runfork.ForkOperationActivated {
-				return projectForkOperationResult(ctx, opts.SourceArtifacts, stored)
+				return projectForkOperationResult(ctx, opts, stored)
 			}
 			if refusal := reportEndedFork(ctx, req, opts, stored, nil); refusal != nil {
 				return nil, refusal
@@ -324,7 +326,7 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 			diaglog.ProcessLog(diaglog.LevelWarn, "api", "acknowledged run.fork cleanup failed",
 				"source_run_id", canonical.SourceRunID, "fork_run_id", stored.ForkRunID, "error", executionErr.Error())
 		}
-		return projectForkOperationResult(ctx, opts.SourceArtifacts, stored)
+		return projectForkOperationResult(readbackCtx, opts, stored)
 	}
 	if found {
 		if refusal := reportEndedFork(readbackCtx, req, opts, stored, executionErr); refusal != nil {
@@ -395,7 +397,7 @@ func (f *runForkOutcomeReadbackFailure) Unwrap() []error {
 	return []error{f.execution, f.readback}
 }
 
-func projectForkOperationResult(ctx context.Context, artifacts sourceartifact.Reader, record runfork.ForkOperationRecord) (RunForkExecutionResult, error) {
+func projectForkOperationResult(ctx context.Context, opts RunForkHandlerOptions, record runfork.ForkOperationRecord) (RunForkExecutionResult, error) {
 	if err := record.Validate(); err != nil {
 		return RunForkExecutionResult{}, err
 	}
@@ -418,12 +420,19 @@ func projectForkOperationResult(ctx context.Context, artifacts sourceartifact.Re
 	if err := validateRunForkExecutionResult(result); err != nil {
 		return RunForkExecutionResult{}, err
 	}
-	if artifacts != nil {
-		label, err := sourceartifact.LoadHumanLabel(ctx, artifacts, result.BundleHash)
+	if opts.SourceArtifacts != nil {
+		label, err := sourceartifact.LoadHumanLabel(ctx, opts.SourceArtifacts, result.BundleHash)
 		if err != nil {
 			return RunForkExecutionResult{}, err
 		}
 		result.SourceLabel = label
+	}
+	if !record.Request.AtStart {
+		notice, err := opts.Operations.ReadForkMemoryNotice(ctx, record.Request)
+		if err != nil {
+			return RunForkExecutionResult{}, err
+		}
+		result.MemoryNotice = notice
 	}
 	return result, nil
 }

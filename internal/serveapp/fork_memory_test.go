@@ -209,6 +209,104 @@ func proveInterruptedForkMemory(t *testing.T, store, cut string) {
 	}
 }
 
+func TestForkMemoryNoticeBothStores(t *testing.T) {
+	for _, store := range []string{"sqlite", "postgres"} {
+		t.Run(store, func(t *testing.T) {
+			for _, scenario := range []string{"prior", "stateless", "later"} {
+				t.Run(scenario, func(t *testing.T) {
+					denyProviderJourneyExternalNetwork(t)
+					const key = "fork-notice-fixture"
+					model := llmapi.New(t, llmapi.Anthropic, "/v1/messages", key, func(req llmapi.Request) (llmapi.Reply, error) {
+						return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "claude-test", Text: "Observed.", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}, nil
+					})
+					redirectExternalHosts(t, map[string]string{"api.anthropic.com": model.URL})
+					setDoctorProviderSecret(t, "ANTHROPIC_API_KEY", key)
+					root := writeForkMemorySource(t, "Observe.", false)
+					if scenario == "stateless" {
+						path := filepath.Join(root, "account/agents.yaml")
+						raw, err := os.ReadFile(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						writeWorkflowValidationFixtureFile(t, path, strings.Replace(string(raw), "memory: true", "memory: false", 1))
+					}
+					for file, change := range map[string]string{
+						"schema.yaml": "inputs: [account.asked, cut.marker]",
+						"events.yaml": "cut.marker:",
+						"nodes.yaml":  "  cut.marker: {guard: true}",
+					} {
+						path := filepath.Join(root, file)
+						raw, err := os.ReadFile(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						content := string(raw) + change + "\n"
+						if file == "schema.yaml" {
+							content = strings.Replace(string(raw), "inputs: [account.asked]", change, 1)
+						}
+						writeWorkflowValidationFixtureFile(t, path, content)
+					}
+					_, start := issue2564ServeHarnessWithPosture(t, store, root, false, "", executionposture.Live)
+					configureHostWorkspaceProofLifecycle(t)
+					process, rt := start()
+					defer func() {
+						if code := process.stop(); code != 0 {
+							t.Errorf("stop %d", code)
+						}
+					}()
+					parent := requireServedLiveLandingRunID(t, rt.Endpoint, rt.BundleHash, ".")
+					publish := func(run, event, marker string) string {
+						t.Helper()
+						payload := map[string]any{}
+						if event == "account.asked" {
+							payload = map[string]any{"account_id": "a", "note": marker}
+						}
+						result := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{
+							"run_id": run, "event_name": event, "payload": payload, "idempotency_key": marker,
+						})
+						waitServedRunDeliveryQuiescence(t, rt.persistence.deps.DeliveryStore.SummarizeRun, run)
+						return result.EventID
+					}
+					if scenario != "later" {
+						publish(parent, "account.asked", "before-cut")
+					}
+					cut := publish(parent, "cut.marker", "cut")
+					if scenario == "later" {
+						publish(parent, "account.asked", "after-cut")
+					}
+					if len(model.Requests()) != 1 {
+						t.Fatalf("expected one source turn, got %d", len(model.Requests()))
+					}
+					fork := requireSelectedForkExecutionRPCResult(t, rt.Endpoint, map[string]any{
+						"source_run_id": parent, "fork_event_id": cut, "idempotency_key": "notice",
+					})
+					out, diag, code := runServedCLICommand(t, rt.Endpoint, []string{
+						"run", "fork", parent, "--at-event", cut, "--idempotency-key", "notice",
+					})
+					const sentence = "Agents starting without their earlier conversation: clerk (account)."
+					want := ""
+					wantCount := 0
+					if scenario == "prior" {
+						want = sentence
+						wantCount = 1
+					}
+					if code != 0 || !strings.Contains(out, fork.ForkRunID) || fork.MemoryNotice != want ||
+						strings.Count(out, "Agents starting without their earlier conversation:") != wantCount ||
+						!strings.Contains(out, want) {
+						t.Fatalf("notice %q, want %q; cli %d: %s %s", fork.MemoryNotice, want, code, out, diag)
+					}
+					publish(fork.ForkRunID, "account.asked", "child-only")
+					requests := model.Requests()
+					if len(requests) != 2 || !strings.Contains(string(requests[1].Body), "child-only") ||
+						strings.Contains(string(requests[1].Body), "before-cut") || strings.Contains(string(requests[1].Body), "after-cut") {
+						t.Fatalf("historical fork did not start empty: %d calls", len(requests))
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestForkMemoryBothStores(t *testing.T) {
 	for _, store := range servedparity.RequiredBackends {
 		for _, model := range []struct {
@@ -308,7 +406,11 @@ func TestForkMemoryBothStores(t *testing.T) {
 					var childID string
 					if keyed {
 						turn(parent, "a", "fact-two", "fact-one fact-two")
-						childID = requireSelectedForkExecutionRPCResult(t, rt.Endpoint, params).ForkRunID
+						child := requireSelectedForkExecutionRPCResult(t, rt.Endpoint, params)
+						if child.MemoryNotice != "" {
+							t.Fatalf("unexpected latest notice: %s", child.MemoryNotice)
+						}
+						childID = child.ForkRunID
 					} else {
 						publish(parent, "a", "fact-two")
 						select {
@@ -332,13 +434,11 @@ func TestForkMemoryBothStores(t *testing.T) {
 						}
 						unblock()
 						result := <-done
-						var child struct {
-							ID string `json:"fork_run_id"`
-						}
-						if err := json.Unmarshal(result.Result, &child); result.Error != nil || err != nil || child.ID == "" {
+						var child apiv1.RunForkExecutionResult
+						if err := json.Unmarshal(result.Result, &child); result.Error != nil || err != nil || child.ForkRunID == "" || child.MemoryNotice != "" {
 							t.Fatalf("fork: %+v %v\n%s", result.Error, err, process.outputString())
 						}
-						childID = child.ID
+						childID = child.ForkRunID
 					}
 					requireServedRunStatus(t, rt.Endpoint, childID, "live")
 					turn(childID, "a", "fact-three", "fact-one fact-two fact-three")
@@ -357,8 +457,11 @@ func TestForkMemoryBothStores(t *testing.T) {
 					requireServedOKJSONRPC(t, rt.Endpoint, "run.continue", map[string]any{"run_id": parent, "idempotency_key": "continue-parent"})
 					turn(parent, "a", "fact-original", "fact-one fact-two fact-original")
 					if !keyed {
-						empty := requireSelectedForkExecutionRPCResult(t, rt.Endpoint, map[string]any{"source_run_id": parent, "bundle_hash": rt.BundleHash, "idempotency_key": "from-start", "at_start": true}).ForkRunID
-						turn(empty, "a", "fact-empty", "fact-empty")
+						empty := requireSelectedForkExecutionRPCResult(t, rt.Endpoint, map[string]any{"source_run_id": parent, "bundle_hash": rt.BundleHash, "idempotency_key": "from-start", "at_start": true})
+						if empty.MemoryNotice != "" {
+							t.Fatalf("unexpected start notice: %s", empty.MemoryNotice)
+						}
+						turn(empty.ForkRunID, "a", "fact-empty", "fact-empty")
 						target := writeForkMemorySource(t, "Use the revised instructions.", false)
 						fact, err := prepareServeSourceArtifact(servedRuntimeProofAuthorActivityContext(t, servedTestProcessRuntime(t, process), rt.BundleHash), selected.SourceArtifactWriter(), loadWorkflowValidationBundleAt(t, target))
 						if err != nil || fact.BundleHash() == rt.BundleHash {

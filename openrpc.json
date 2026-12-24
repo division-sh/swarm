@@ -10311,7 +10311,7 @@
     },
     {
       "name": "run.fork",
-      "description": "Public selected-contract run fork mutation. Before domain mutation, resolve the source run's canonical runs.bundle_hash and verify its immutable source artifact. Missing or invalid authority fails closed; nullable identities, compatibility aliases, loaded-runtime modules and ambient filesystem discovery cannot supply it.\nIf bundle_hash is omitted or equals the source hash, use selected_contracts against that exact artifact. A different hash selects the exact retained target artifact and persists mode=bundle_hash. The selected execution owner reconstructs the effective source and its non-executable preparation independently of RuntimeContextManager. A target need not be loaded by this process; missing target bytes fail with BUNDLE_UNAVAILABLE and corrupt or mismatched bytes with BUNDLE_DATA_INTEGRITY_ERROR.\nPreparation fixes source, frontier, declaration correspondence, provider configuration and catalog before domain mutation. Only exact post-materialization binding may issue selected execution authority. Process-owned work retains preparation and selected execution through activation and failure disposition. A same-hash loaded runtime is not authority and cannot supply configuration, module, grants or lifetime. This does not perform Dynamic Load or make the target available for ordinary ingress. Normal runtime admission and deferred-work replay refusals remain unchanged. The swarm run fork CLI consumes this method and cannot call runtime/store helpers directly. A fork carries open human tasks only if the requesting agent is declared by the same name in the same flow in the target files and, for earlier points, the task was known to be open at that point.\nFor run.fork only, error.data.details.failure.detail.code run_fork_failed with retryable false means that the fork was made and then ended before it went live. Swarm confirmed the stored end and failed operation. The same key gives the same answer and starts nothing. A new attempt requires a new key. This does not describe an unknown outcome or a failure after activation.",
+      "description": "Public selected-contract run fork mutation. Before domain mutation, resolve the source run's canonical runs.bundle_hash and verify its immutable source artifact. Missing or invalid authority fails closed; nullable identities, compatibility aliases, loaded-runtime modules and ambient filesystem discovery cannot supply it.\nIf bundle_hash is omitted or equals the source hash, use selected_contracts against that exact artifact. A different hash selects the exact retained target artifact and persists mode=bundle_hash. The selected execution owner reconstructs the effective source and its non-executable preparation independently of RuntimeContextManager. A target need not be loaded by this process; missing target bytes fail with BUNDLE_UNAVAILABLE and corrupt or mismatched bytes with BUNDLE_DATA_INTEGRITY_ERROR.\nPreparation fixes source, frontier, declaration correspondence, provider configuration and catalog before domain mutation. Only exact post-materialization binding may issue selected execution authority. Process-owned work retains preparation and selected execution through activation and failure disposition. A same-hash loaded runtime is not authority and cannot supply configuration, module, grants or lifetime. This does not perform Dynamic Load or make the target available for ordinary ingress. Normal runtime admission and deferred-work replay refusals remain unchanged. The swarm run fork CLI consumes this method and cannot call runtime/store helpers directly. A fork carries open human tasks only if the requesting agent is declared by the same name in the same flow in the target files and, for earlier points, the task was known to be open at that point. Earlier points start agents without their conversations. The optional memory_notice names only memory-enabled agents with turns at that cut. A latest fork carries stored conversations except for claude_cli, which is named instead. A fork at the start has no memory notice.\nFor run.fork only, error.data.details.failure.detail.code run_fork_failed with retryable false means that the fork was made and then ended before it went live. Swarm confirmed the stored end and failed operation. The same key gives the same answer and starts nothing. A new attempt requires a new key. This does not describe an unknown outcome or a failure after activation.",
       "params": [
         {
           "name": "source_run_id",
@@ -23038,6 +23038,11 @@
               "fork_run_status": {
                 "$ref": "#/components/schemas/RunStatus"
               },
+              "memory_notice": {
+                "description": "Names agents starting without a conversation already begun at the selected point.",
+                "minLength": 1,
+                "type": "string"
+              },
               "owner": {
                 "description": "Canonical runtime/store owner that executed the selected-contract fork.",
                 "type": "string"
@@ -23101,6 +23106,11 @@
               },
               "fork_run_status": {
                 "$ref": "#/components/schemas/RunStatus"
+              },
+              "memory_notice": {
+                "description": "Names agents starting without a conversation already begun at the selected point.",
+                "minLength": 1,
+                "type": "string"
               },
               "owner": {
                 "description": "Canonical runtime/store owner that executed the selected-contract fork.",
