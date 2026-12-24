@@ -8,6 +8,7 @@ import (
 	"github.com/division-sh/swarm/internal/packadmission"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	runtimeidentity "github.com/division-sh/swarm/internal/runtime/core/identity"
+	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
 
@@ -113,6 +114,13 @@ func validateActivitySpec(source semanticview.Source, node runtimeidentity.Execu
 		}
 		if tool.Category() != runtimecontracts.ToolCategoryProviderConnector {
 			errs = append(errs, fmt.Errorf("%s: tool %q uses managed_credential; managed credential activity HTTP execution is supported only for provider connector tools", context, toolID))
+		}
+	}
+	if _, mapped := activity.Input["account"]; !mapped && !hasManagedCredential && len(credentials) > 0 && tool.Handler() == runtimecontracts.ToolHandlerHTTP {
+		if _, matched, err := pipeline.ResolveActivityAccountConnector(source, node.FlowPath(), toolID, tool); err != nil {
+			errs = append(errs, fmt.Errorf("%s: tool %q: %w", context, toolID, err))
+		} else if matched {
+			errs = append(errs, fmt.Errorf("%s: %q requires activity.input.account; map it to the connected bot ID (for example, account: policy.operator_account)", context, toolID))
 		}
 	}
 	if activity.Approval != nil {
