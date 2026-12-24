@@ -28,14 +28,18 @@ func TestStageEntryLimitsBothStores(t *testing.T) {
 				copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "internal/releasee2e/testdata/full_lifecycle/standing_telegram/telegram"), filepath.Join(spec.Source, "telegram"))
 				for path, body := range map[string]string{
 					"schema.yaml": `stages: []
-inputs: [task.requested, task.first, inbound.simple.raw]
+inputs: [task.requested, task.first, task.join, task.arrived, inbound.simple.raw]
 outputs: [inbound.simple.raw, proof.answered]
 connect:
   - {event: task.requested, from: ., to: task, resolution: select-or-create}
   - {event: task.first, from: ., to: first, resolution: select-or-create}
+  - {event: task.join, from: ., to: task, resolution: select-or-create}
+  - {event: task.arrived, from: ., to: task, resolution: select}
 `,
 					"events.yaml": `task.requested: {_key: note, note: text}
 task.first: {_key: note, note: text}
+task.join: {_key: note, note: text, members: [text]}
+task.arrived: {_key: note, note: text, member: text, value: text}
 proof.answered:
 `,
 					"task/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
@@ -49,16 +53,32 @@ stages:
       outcomes:
         approve: {advances_to: done}
         reject: {advances_to: done}
+  joining: {}
+  missing: {final: true}
   expired: {final: true}
   done: {final: true}
-inputs: [task.requested]
+inputs: [task.requested, task.join, task.arrived]
 `,
-					"task/state.yaml": "note: text\n",
+					"task/state.yaml": "note: text\nmembers: [text]\n",
 					"task/nodes.yaml": `owner:
   task.requested:
     data_accumulation:
       writes: [{source_field: note, target_field: note}]
     advances_to: review
+  task.join:
+    data_accumulation:
+      writes:
+        - {source_field: note, target_field: note}
+        - {source_field: members, target_field: members}
+    advances_to: joining
+  task.arrived:
+    join:
+      stage: joining
+      members: {from: state.members, by: payload.member}
+      output: payload.value
+      deadline: {after: 10s, from: stage_entry}
+      on_complete: {advances_to: done}
+      on_deadline: {advances_to: missing}
 `,
 					"first/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
 					"first/state.yaml":    "note: text\n",
@@ -157,6 +177,14 @@ inputs: [task.first]
 				}
 				timer := publishRestartFixtureEvent(t, ctx, p, bundle, run, "task.requested", "timer")
 				requireRestartMessageParked(t, ctx, p, run, timer)
+				var request fullLifecycleEvent
+				if err := p.rpc.call(ctx, "event.publish", map[string]any{
+					"bundle_hash": bundle, "run_id": run, "event_name": "task.join", "idempotency_key": "join",
+					"payload": map[string]any{"note": "join", "members": []string{"one"}},
+				}, &request); err != nil || request.EventID == "" {
+					t.Fatalf("publish: %+v %v", request, err)
+				}
+				requireRestartMessageParked(t, ctx, p, run, request.EventID)
 				time.Sleep(11 * time.Second)
 				resumed := time.Now()
 				pausedControl(t, spec, p, "control", "continue", target)
@@ -169,10 +197,31 @@ inputs: [task.first]
 					}
 				}
 				due := limits("review", 1)
+				var entity string
+				if err := pollReleaseCondition(ctx, 50*time.Millisecond, func() (bool, error) {
+					entities, err := readGoldenEntities(ctx, p.rpc, run)
+					for _, item := range entities {
+						if item.CurrentState == "joining" || item.CurrentState == "missing" {
+							entity = item.EntityID
+						}
+					}
+					return entity != "", err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				s := joinedRetainedScenario{t: t, ctx: ctx, process: p, runID: run}
+				stage, arm := s.readRetainedJoin(entity)
+				if stage != "joining" || arm.EntryEvent != request.EventID || arm.ArmedAt.Before(resumed) || arm.DeadlineAt.Sub(arm.ArmedAt) != 10*time.Second {
+					t.Fatalf("join did not start at entry: %s %+v", stage, arm)
+				}
 				if err := p.killAndWait(goldenShutdownGrace); err != nil {
 					t.Fatal(err)
 				}
 				p = start()
+				s.process = p
+				if _, restored := s.readRetainedJoin(entity); !restored.ArmedAt.Equal(arm.ArmedAt) || !restored.DeadlineAt.Equal(arm.DeadlineAt) {
+					t.Fatalf("restart reset join: %+v", restored)
+				}
 				for path, got := range limits("review", 1) {
 					if !got.Equal(due[path]) {
 						t.Fatalf("restart reset timer: %s to %s", due[path], got)
@@ -180,6 +229,7 @@ inputs: [task.first]
 				}
 				limits("expired", -1)
 				limits("finished", -1)
+				limits("missing", -1)
 				assertFullLifecycleTimerCardinality(t, p.rpc, run, 3)
 			})
 		}

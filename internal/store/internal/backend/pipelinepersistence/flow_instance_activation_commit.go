@@ -397,7 +397,7 @@ func insertFlowInstanceActivation(
 	// Explicit initial materializations already supply their occurrence.
 	if plan.CreatingInput.EventID != "" {
 		var err error
-		plan.Lifecycle, err = armStageEntryTimers(ctx, tx, postgres, plan.Lifecycle)
+		record.State, plan.Lifecycle, err = armStageEntry(ctx, tx, postgres, record.State, plan.Lifecycle)
 		if err != nil {
 			return runtimepipeline.CommittedWorkflowLifecycleMutation{}, err
 		}
