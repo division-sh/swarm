@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/agenttopology"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
@@ -24,15 +25,20 @@ import (
 func TestSelectedBranchPointActivationAtomicityBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend+"/live_handoff", func(t *testing.T) {
-			proveSelectedLiveHandoff(t, backend, false)
+			proveSelectedLiveHandoff(t, backend, false, "")
 		})
 		t.Run(backend+"/live_handoff_unacknowledged_publication", func(t *testing.T) {
-			proveSelectedLiveHandoff(t, backend, true)
+			proveSelectedLiveHandoff(t, backend, true, "")
+		})
+	}
+	for _, winner := range []string{"ending", "activation"} {
+		t.Run("postgres/ending_contention/"+winner, func(t *testing.T) {
+			proveSelectedLiveHandoff(t, "postgres", false, winner)
 		})
 	}
 }
 
-func proveSelectedLiveHandoff(t *testing.T, backend string, pending bool) {
+func proveSelectedLiveHandoff(t *testing.T, backend string, pending bool, winner string) {
 	t.Helper()
 	fixture := newActivityForkFixture(t, backend)
 	ctx, request, _ := q1GateComponentSource(t, fixture.owner, !pending, pending, true)
@@ -181,6 +187,14 @@ func proveSelectedLiveHandoff(t *testing.T, backend string, pending bool) {
 		t.Fatal(err)
 	}
 	p.retainedRuntime.manager = nil
+	if winner != "" {
+		proveSelectedEndingContention(t, attachment, activationContext, activationRequest, winner == "ending")
+		if err := p.Close(); err != nil {
+			t.Fatal(err)
+		}
+		attachment.closed = true
+		return
+	}
 	before = q1ComponentSnapshot(t, p.owner.ports.fork)
 	if !acknowledged {
 		if activation, err := p.owner.ports.fork.ActivateRunForkForSelectedContractExecution(activationContext, activationRequest); err == nil || activation.Activated || !strings.Contains(err.Error(), "unparked or foreign continuations") {
@@ -271,6 +285,88 @@ func proveSelectedLiveHandoff(t *testing.T, backend string, pending bool) {
 		t.Fatal(err)
 	}
 	second.closed = true
+}
+
+func proveSelectedEndingContention(t *testing.T, attachment *q1BranchPointAttachment, activationCtx context.Context, req runfork.RunForkSelectedContractExecutionActivateRequest, endingFirst bool) {
+	t.Helper()
+	p := attachment.prepared
+	store, child := p.owner.ports.fork, req.ForkRunID
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	cleanup, err := p.cleanupContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanup, cancelCleanup := context.WithDeadline(cleanup, deadline)
+	defer cancelCleanup()
+	activationCtx, cancelActivation := context.WithDeadline(activationCtx, deadline)
+	defer cancelActivation()
+	cause := errors.New("fixture preactivation failure")
+	wantExecutor := "running"
+	if endingFirst {
+		if err := attachment.container.attachment.runtime.stopExecutionWork(); err != nil {
+			t.Fatal(err)
+		}
+		if ack, err := attachment.container.failJoined(cleanup, cause); err != nil || !ack {
+			t.Fatalf("executor did not settle before ending: ack=%t err=%v", ack, err)
+		}
+		wantExecutor = "closed"
+	}
+	initial, err := storetest.ReadSelectedExecutionStorage(ctx, store, child)
+	if err != nil || initial.State != wantExecutor || initial.LeaseAbsent != endingFirst || initial.RunStatus != "paused" {
+		t.Fatalf("unexpected contention precondition: %+v, %v", initial, err)
+	}
+	oldSource, err := storetest.ReadRunStatusStorage(ctx, store, attachment.materialized.SourceRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := runfork.NewPreactivationFailure(cause)
+	var activation runfork.RunForkActivation
+	var activationErr, endingErr error
+	activate := func() {
+		activation, activationErr = store.ActivateRunForkForSelectedContractExecution(activationCtx, req)
+	}
+	end := func() { endingErr = p.settleConstructionFailure(cleanup, store, child, failure, false) }
+	first, second := activate, end
+	if endingFirst {
+		first, second = end, activate
+	}
+	var committed map[string]storetest.SelectedForkStorageTableSnapshot
+	if err := storetest.WithPostgresForkEndingContention(ctx, store, child, first, second, func() {
+		committed = q1ComponentSnapshot(t, store)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(committed, q1ComponentSnapshot(t, store)) {
+		t.Fatal("losing native transaction changed the winner's committed storage")
+	}
+	op, found, err := store.LoadForkOperationByID(ctx, req.ForkOperation.OperationID)
+	if err != nil || !found || op.ForkRunID != child {
+		t.Fatalf("exact fork operation disappeared: %+v, %v", op, err)
+	}
+	executor, err := storetest.ReadSelectedExecutionStorage(ctx, store, child)
+	if err != nil || executor.ExecutionID != initial.ExecutionID || executor.State != "closed" || !executor.LeaseAbsent || executor.TerminalAt == "" || executor.Occurrences != 1 {
+		t.Fatalf("winner did not leave exactly one sealed executor: %+v, %v", executor, err)
+	}
+	source, err := storetest.ReadRunStatusStorage(ctx, store, attachment.materialized.SourceRunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal := q1ComponentRowsWithIdentity(t, committed, "author_activity_occurrences", "dedup_key", "run-terminal:"+child+":cancelled")
+	if endingFirst {
+		if endingErr != nil || activation.Activated || activationErr == nil || !strings.Contains(activationErr.Error(), `got "cancelled"`) ||
+			op.Status != runfork.ForkOperationFailed || op.Failure == nil || *op.Failure != failure || op.Result != nil ||
+			executor.RunStatus != "cancelled" || source != oldSource || len(terminal) != 1 {
+			t.Fatalf("ending did not win once: activation=%+v/%v ending=%v op=%+v child=%s source=%s terminal=%d",
+				activation, activationErr, endingErr, op, executor.RunStatus, source, len(terminal))
+		}
+	} else if !activation.Activated || activationErr != nil || endingErr == nil || !strings.Contains(endingErr.Error(), "must still be materialized") ||
+		op.Status != runfork.ForkOperationActivated || op.Result == nil || op.Result.ForkRunID != child || op.Failure != nil ||
+		executor.RunStatus != runfork.RunForkLiveStatus || source != "paused" || len(terminal) != 0 {
+		t.Fatalf("activation did not win: activation=%+v/%v ending=%v op=%+v child=%s source=%s terminal=%d",
+			activation, activationErr, endingErr, op, executor.RunStatus, source, len(terminal))
+	}
 }
 
 func q1ComponentSnapshot(t *testing.T, selected any) map[string]storetest.SelectedForkStorageTableSnapshot {

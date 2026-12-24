@@ -15,6 +15,10 @@ func WithForkPublicationFailure(ctx context.Context, selected any, claimRefused 
 	return private.WithForkPublicationFailureForTest(ctx, selected, claimRefused, invoke)
 }
 
+func WithPostgresForkEndingContention(ctx context.Context, selected any, child string, winner, contender, observe func()) error {
+	return private.WithPostgresForkEndingContentionForTest(ctx, selected, child, winner, contender, observe)
+}
+
 func ReadSelectedForkControlStorage(ctx context.Context, selected any, runID, loadedBundleHash, agentID string) (SelectedForkControlStorage, error) {
 	return private.ReadSelectedForkControlStorageForTest(ctx, selected, runID, loadedBundleHash, agentID)
 }
