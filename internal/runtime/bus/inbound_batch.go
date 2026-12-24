@@ -51,15 +51,14 @@ func (eb *EventBus) PrepareInboundEvidence(ctx context.Context, event events.Eve
 type authenticatedProviderPublicationKey struct{}
 
 type authenticatedProviderPublication struct {
-	eventID            string
-	source             events.RouteIdentity
-	provider           string
-	kind               runtimeprovideroutput.Kind
-	account            string
-	admission          providertriggers.PublicationAdmission
-	ordinal            int
-	count              int
-	hasRuntimeConsumer bool
+	eventID   string
+	source    events.RouteIdentity
+	provider  string
+	kind      runtimeprovideroutput.Kind
+	account   string
+	admission providertriggers.PublicationAdmission
+	ordinal   int
+	count     int
 }
 
 func authenticatedProviderPublicationForEvent(ctx context.Context, event events.Event) (authenticatedProviderPublication, bool) {
@@ -241,12 +240,10 @@ func (eb *EventBus) prepareInboundDeliveryBatch(ctx context.Context, batch Inbou
 		return InboundDeliveryPlan{}, err
 	}
 	outputConsumers := runtimepinrouting.NewOutputConsumerResolver(eb.semanticSource)
-	hasRuntimeConsumer := false
 	for index, item := range validated.Events {
 		if err := validated.Admission.ValidateOutput(eb.sourceArtifactFact.BundleHash(), validated.Provider, index, len(validated.Events), item.Event, item.Kind, item.Authorization); err != nil {
 			return InboundDeliveryPlan{}, err
 		}
-		hasRuntimeConsumer = hasRuntimeConsumer || outputConsumers.Classify(string(item.Event.Type()), item.Event.RoutingSource()).HasRuntimeConsumer()
 	}
 	plan := InboundDeliveryPlan{admission: validated.Admission, events: append([]InboundDeliveryEvent(nil), validated.Events...), storeOnly: storeOnly}
 	activationOwners := make(map[runtimeflowidentity.Route]int)
@@ -262,7 +259,6 @@ func (eb *EventBus) prepareInboundDeliveryBatch(ctx context.Context, batch Inbou
 			eventID: item.Event.ID(), source: item.Event.RoutingSource().Route(), kind: item.Kind,
 			provider: validated.Provider, account: validated.Admission.OperatorAccount(),
 			admission: validated.Admission, ordinal: index, count: len(validated.Events),
-			hasRuntimeConsumer: hasRuntimeConsumer,
 		})
 		if item.Kind == runtimeprovideroutput.KindRaw {
 			itemCtx = withoutProviderOutputAuthorization(itemCtx)

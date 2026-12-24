@@ -2290,11 +2290,10 @@ func (eb *EventBus) withAuthorActivityEventDescriptor(ctx context.Context, evt e
 	}
 	if !proof.HasSchema {
 		publication, authenticated := authenticatedProviderPublicationForEvent(ctx, evt)
-		if !authenticated || publication.kind != runtimeprovideroutput.KindRaw || !publication.hasRuntimeConsumer {
+		if !authenticated || publication.kind != runtimeprovideroutput.KindRaw {
 			return ctx, nil
 		}
-		// A consumed delivery's dynamic raw companion needs its exact output
-		// seal for story metadata, not a fabricated authored raw consumer.
+		// A dynamic raw output needs its own seal, even without a subscriber.
 		if err := publication.admission.ValidateOutput(scope.BundleHash, publication.provider, publication.ordinal, publication.count, evt, publication.kind, runtimeprovideroutput.Authorization{}); err != nil {
 			return ctx, fmt.Errorf("raw publication metadata: %w", err)
 		}
