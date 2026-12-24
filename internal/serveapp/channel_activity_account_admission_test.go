@@ -18,7 +18,21 @@ func TestChannelOnboardingAdmittedTelegramActivityAccount(t *testing.T) {
 	root, whatsapp := filepath.Join(work, "telegram-flow"), filepath.Join(work, "whatsapp-flow")
 	repo := repoRootForTest()
 	starter := filepath.Join(repo, "internal/cliapp/archetypes/zero-agent-automation")
-	copyReleaseFixtureTree(t, starter, root)
+	copyPlainStarter := func(dir string) {
+		t.Helper()
+		copyReleaseFixtureTree(t, starter, dir)
+		path := filepath.Join(dir, "nodes.yaml")
+		nodes, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, after, found := strings.Cut(string(nodes), "        account: policy.operator_account\n")
+		if !found {
+			t.Fatal("starter no longer declares the account mapping")
+		}
+		writeWorkflowValidationFixtureFile(t, path, before+after)
+	}
+	copyPlainStarter(root)
 	copyReleaseFixtureTree(t, filepath.Join(repo, "internal/serveapp/testdata/whatsapp-session-reply"), whatsapp)
 	write := func(root, path, body string) {
 		writeWorkflowValidationFixtureFile(t, filepath.Join(root, path), body)
@@ -65,7 +79,7 @@ func TestChannelOnboardingAdmittedTelegramActivityAccount(t *testing.T) {
 		}
 	}
 	child := filepath.Join(root, "plain")
-	copyReleaseFixtureTree(t, starter, child)
+	copyPlainStarter(child)
 	write(root, "events.yaml", "automation.requested: {chat_id: text, text: text}\nchild.requested: {chat_id: text, text: text}\n")
 	write(root, "schema.yaml", "stages: []\ninputs: [automation.requested, child.requested]\noutputs: [automation.requested]\nconnect: [{event: automation.requested, from: ., to: plain}]\n")
 	write(root, "nodes.yaml", mapped+"forward:\n  child.requested:\n    emit: {event: automation.requested, fields: {chat_id: payload.chat_id, text: payload.text}}\n")

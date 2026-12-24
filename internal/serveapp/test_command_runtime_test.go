@@ -464,6 +464,29 @@ func TestScaffoldAdmittedArchetypesRunUneditedZeroCredentialSQLite(t *testing.T)
 	}
 }
 
+func TestScaffoldZeroAgentAutomationSendsThroughLinkedTelegramAccount(t *testing.T) {
+	h := newChannelOnboardingE2EHarness(t, servedparity.BackendDefaultSQLite, true)
+	writeChannelOnboardingLiveToolCredentials(t, h.credentialPath)
+	h.opts.SourceRoot = scaffoldConformanceArchetype(t, "zero-agent-automation")
+	const token = "starter-bot-token"
+	h.provider.SetResourceID(token, 420079)
+	writeStandingCandidateFile(t, filepath.Join(h.opts.SourceRoot, "policy.yaml"), "operator_account: \"420079\"\n")
+	registerChannelFixtureAccount(t, h.opts.ConfigPath, token, "420079")
+	h.start(t)
+	defer h.stop(t)
+	requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
+		"bundle_hash": channelAnchorBundleHash(t, h.rpcEndpoint()), "event_name": "automation.requested",
+		"payload": map[string]any{"chat_id": "1001", "text": "hello from Swarm"}, "idempotency_key": "starter-notification",
+	})
+	for deadline := time.Now().Add(10 * time.Second); h.provider.Delivery(0) == nil && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.stop(t)
+	if got := h.provider.Delivery(0); got["chat_id"] != "1001" || got["text"] != "hello from Swarm" || h.provider.Delivery(1) != nil {
+		t.Fatalf("want exactly one starter notification, got %v and %v", got, h.provider.Delivery(1))
+	}
+}
+
 func TestSwarmTestImportedStarterScenariosRunOnlyWhenSelected(t *testing.T) {
 	isolateCLIAPIConfigEnv(t)
 	unsetStoreSelectorEnv(t)
