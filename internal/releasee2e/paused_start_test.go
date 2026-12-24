@@ -318,12 +318,19 @@ func TestPausedStartupRuntimeReplacementBothStores(t *testing.T) {
 						t.Fatal("expected a distinct replacement source")
 					}
 					source := waitForFullLifecycleStandingRun(t, p.rpc, current, "").RunID
+					// A full handoff can outlast the read client. Use the current
+					// process's endpoint, including after a replacement.
+					forkClient := func() *releaseRPCClient {
+						client := *p.rpc
+						client.client = &http.Client{Timeout: 30 * time.Second}
+						return &client
+					}
 					fork := func() string {
 						t.Helper()
 						var result struct {
 							RunID string `json:"fork_run_id"`
 						}
-						if err := p.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": source, "bundle_hash": old, "idempotency_key": "held-fork"}, &result); err != nil || result.RunID == "" {
+						if err := forkClient().call(ctx, "run.fork", map[string]any{"source_run_id": source, "bundle_hash": old, "idempotency_key": "held-fork"}, &result); err != nil || result.RunID == "" {
 							t.Fatalf("fork: %+v %v\n%s", result, err, p.output.String())
 						}
 						waitForFullLifecycleRunStatus(t, p.rpc, result.RunID, "live")
@@ -337,7 +344,7 @@ func TestPausedStartupRuntimeReplacementBothStores(t *testing.T) {
 						var successor struct {
 							RunID string `json:"fork_run_id"`
 						}
-						if err := p.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": run, "bundle_hash": current, "idempotency_key": "current-fork"}, &successor); err != nil || successor.RunID == "" {
+						if err := forkClient().call(ctx, "run.fork", map[string]any{"source_run_id": run, "bundle_hash": current, "idempotency_key": "current-fork"}, &successor); err != nil || successor.RunID == "" {
 							t.Fatalf("fork back: %+v %v", successor, err)
 						}
 						pauseFullLifecycleRun(t, p.rpc, successor.RunID)
