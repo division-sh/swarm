@@ -111,8 +111,6 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 		if err != nil {
 			return out, err
 		}
-		parked, parkCtx := use.Runtime(), use.WorkContext()
-		reconcile := func() error { return current.reconcilePredecessor(parked, parkCtx, live.RunID) }
 		var predecessorPaused bool
 		if paused.predecessor == nil {
 			finishPark, err := req.Owner.sealSelectedLivePredecessor(ctx, live.RunID)
@@ -121,47 +119,54 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 			}
 			defer func() { finishPark(predecessorPaused || out.Activation.Activated) }()
 		}
-		if live.Source.Matches(current.loadedSource.SourceArtifactFact) {
-			releaseUse := sync.OnceValue(use.Done)
-			defer func() { finalErr = errors.Join(finalErr, releaseUse()) }()
-			req.LiveRuntime = parked
-			finalErr = parked.WithParkedLiveRun(parkCtx, live, execute)
-			if !out.Activation.Activated {
-				out.reconcilePredecessor = reconcile
-			}
-			finished = true
-			finalErr = finishPreparedSelectedFork(req, current, &out, finalErr)
-			finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(releaseUse(), runfork.ForkReleaseRuntime))
-		} else {
-			pauseCtx, release, err := parked.ParkLiveRun(parkCtx, live)
-			if err != nil {
-				return out, errors.Join(err, use.Done())
-			}
-			releaseUse := sync.OnceValue(func() error { release(); return use.Done() })
-			defer func() { finalErr = errors.Join(finalErr, releaseUse()) }()
-			acquire := req.AcquireLiveRuntime
-			alreadyPaused := req.requirePausedSource && live.RunID == current.plan.SourceRunID
-			req.AcquireLiveRuntime = func(ctx context.Context, root sourceartifact.RootAdmissionReference) (*runtimepkg.RuntimeContextUse, error) {
-				use, sourcePaused, err := pauseLiveSourceAndAcquire(ctx, pauseCtx, parked, live.RunID, alreadyPaused, root, releaseUse, acquire)
-				predecessorPaused = sourcePaused
-				return use, err
-			}
-			finalErr = execute(ctx)
-			if !predecessorPaused && !out.Activation.Activated {
-				// Reconciliation needs the attachment lock held by this park.
-				// Release the park, but retain the ordinary lease through cleanup.
-				release()
-				out.reconcilePredecessor = reconcile
-			}
-			finished = true
-			finalErr = finishPreparedSelectedFork(req, current, &out, finalErr)
-			finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(releaseUse(), runfork.ForkReleaseRuntime))
-		}
+		finalErr = executeParkedPredecessor(ctx, &req, current, live, use, &predecessorPaused, &finished, &out, execute)
 	} else {
 		finalErr = execute(ctx)
 	}
 	finalErr = reconcileLiveForkIfNeeded(ctx, req, out, finalErr)
 	return out, finalErr
+}
+
+func executeParkedPredecessor(ctx context.Context, req *SelectedContractExecutionRequest, current *PreparedSelectedFork, live runlifecycle.LiveRun, use *runtimepkg.RuntimeContextUse, predecessorPaused, finished *bool, out *SelectedContractExecutionResult, execute func(context.Context) error) (finalErr error) {
+	parked, parkCtx := use.Runtime(), use.WorkContext()
+	reconcile := func() error { return current.reconcilePredecessor(parked, parkCtx, live.RunID) }
+	if live.Source.Matches(current.loadedSource.SourceArtifactFact) {
+		releaseUse := sync.OnceValue(use.Done)
+		defer func() { finalErr = errors.Join(finalErr, releaseUse()) }()
+		req.LiveRuntime = parked
+		finalErr = parked.WithParkedLiveRun(parkCtx, live, execute)
+		if !out.Activation.Activated {
+			out.reconcilePredecessor = reconcile
+		}
+		*finished = true
+		finalErr = finishPreparedSelectedFork(*req, current, out, finalErr)
+		finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(releaseUse(), runfork.ForkReleaseRuntime))
+	} else {
+		pauseCtx, release, err := parked.ParkLiveRun(parkCtx, live)
+		if err != nil {
+			return out, errors.Join(err, use.Done())
+		}
+		releaseUse := sync.OnceValue(func() error { release(); return use.Done() })
+		defer func() { finalErr = errors.Join(finalErr, releaseUse()) }()
+		acquire := req.AcquireLiveRuntime
+		alreadyPaused := req.requirePausedSource && live.RunID == current.plan.SourceRunID
+		req.AcquireLiveRuntime = func(ctx context.Context, root sourceartifact.RootAdmissionReference) (*runtimepkg.RuntimeContextUse, error) {
+			use, sourcePaused, err := pauseLiveSourceAndAcquire(ctx, pauseCtx, parked, live.RunID, alreadyPaused, root, releaseUse, acquire)
+			*predecessorPaused = sourcePaused
+			return use, err
+		}
+		finalErr = execute(ctx)
+		if !*predecessorPaused && !out.Activation.Activated {
+			// Reconciliation needs the attachment lock held by this park.
+			// Release the park, but retain the ordinary lease through cleanup.
+			release()
+			out.reconcilePredecessor = reconcile
+		}
+		*finished = true
+		finalErr = finishPreparedSelectedFork(*req, current, out, finalErr)
+		finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(releaseUse(), runfork.ForkReleaseRuntime))
+	}
+	return finalErr
 }
 
 func (p *PreparedSelectedFork) reconcilePredecessor(parked *runtimepkg.Runtime, ctx context.Context, runID string) error {
@@ -668,11 +673,7 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 		FrontierAdmission:     p.frontier, RouteTopology: p.routeTopology, RecipientPlanning: *p.model.RecipientPlanning,
 	})
 	out.Activation = activation
-	if out.Activation.Activated {
-		c.attachment.liveHandoff = req.LiveContexts
-		out.liveReconciliationAttempted = true
-	}
-	if refusal := p.checkLiveHandoff(ctx, &out, err); refusal != nil {
+	if refusal := c.checkLiveHandoff(ctx, p, req.LiveContexts, &out, err); refusal != nil {
 		return out, refusal
 	}
 	return out, err
@@ -743,11 +744,13 @@ func (c selectedContractForkLocalRuntimeContainer) acquireUnpausedSelection(cont
 	}
 }
 
-func (p *PreparedSelectedFork) checkLiveHandoff(ctx context.Context, out *SelectedContractExecutionResult, activationErr error) error {
+func (c selectedContractForkLocalRuntimeContainer) checkLiveHandoff(ctx context.Context, p *PreparedSelectedFork, contexts *runtimepkg.RuntimeContextManager, out *SelectedContractExecutionResult, activationErr error) error {
 	if !out.Activation.Activated {
 		out.handoffUnacknowledged = true
 		return cmp.Or(activationErr, errors.New("native activation returned no result"))
 	}
+	c.attachment.liveHandoff = contexts
+	out.liveReconciliationAttempted = true
 	if p.forkOperation == nil {
 		return nil
 	}
