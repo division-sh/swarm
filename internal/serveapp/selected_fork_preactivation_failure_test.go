@@ -23,14 +23,15 @@ func TestSelectedForkPreactivationFailureEndsOperationBothStores(t *testing.T) {
 		t.Run(string(backend), func(t *testing.T) {
 			for _, successor := range []bool{false, true} {
 				t.Run(fmt.Sprintf("successor_%t", successor), func(t *testing.T) {
-					proveSelectedForkPreactivationFailure(t, backend, successor)
+					proveSelectedForkPreactivationFailure(t, backend, successor, false)
 				})
 			}
+			t.Run("claim_refused", func(t *testing.T) { proveSelectedForkPreactivationFailure(t, backend, false, true) })
 		})
 	}
 }
 
-func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Backend, successor bool) {
+func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Backend, successor, claimRefused bool) {
 	t.Helper()
 	prior := buildSelectedAPICapabilities
 	type seat struct {
@@ -67,7 +68,7 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 	var exit int
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	err := storetest.WithForkPublicationFailure(ctx, native.store, func() {
+	err := storetest.WithForkPublicationFailure(ctx, native.store, claimRefused, func() {
 		_, stderr, exit = runServedCLICommand(t, h.endpoint, failedArgs)
 	})
 	if err != nil {
@@ -79,8 +80,8 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 	default:
 		t.Fatalf("fork never reached the execution owner: exit=%d, %q", exit, stderr)
 	}
-	witness := "test selected publication refused"
-	if backend == servedparity.BackendExplicitPostgres {
+	witness := "test selected fork write refused"
+	if backend == servedparity.BackendExplicitPostgres && !claimRefused {
 		witness = "could not serialize access due to concurrent update"
 	}
 	if failed.err == nil || !strings.Contains(failed.err.Error(), witness) {
@@ -91,10 +92,10 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 		t.Fatalf("failed fork answered without its durable end: %+v, found=%v err=%v, reply=%q (exit %d)", record, found, err, stderr, exit)
 	}
 	reason, _ := record.Failure.PreactivationReason()
-	if backend == servedparity.BackendExplicitPostgres && !strings.Contains(reason, "another writer changed the run") {
+	if backend == servedparity.BackendExplicitPostgres && !claimRefused && !strings.Contains(reason, "another write got in first") {
 		t.Fatalf("durable explanation lost the write clash: %q", reason)
 	}
-	if strings.Contains(failed.err.Error(), "retains predecessor retirement") && !strings.Contains(reason, "the previous runtime could not be safely retired") {
+	if strings.Contains(failed.err.Error(), "retains predecessor retirement") && !strings.Contains(reason, "earlier work was still stopping") {
 		t.Fatalf("durable explanation lost the joined retirement cause: %q", reason)
 	}
 	want := fmt.Sprintf("The fork failed: %s. It was ended and won't start again.\nRun %s is now paused and answers nobody. Start it again with `swarm control continue %s`. Stored messages are then handled.", reason, seed.RunID, seed.RunID)
@@ -105,6 +106,14 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 		t.Fatalf("same key gave another answer: exit=%d, %q", code, got)
 	}
 	requireServedRunStatus(t, h.rpcEndpoint(), record.ForkRunID, "cancelled")
+	readExecutor := func() storetest.SelectedExecutionStorage {
+		execution, err := storetest.ReadSelectedExecutionStorage(t.Context(), native.store, record.ForkRunID)
+		if err != nil || execution.State != "closed" || execution.ExecutionID == "" || execution.TerminalAt == "" || execution.Occurrences != 1 {
+			t.Fatalf("fork's issued executor was not closed exactly once: %+v, %v", execution, err)
+		}
+		return execution
+	}
+	priorExecutor := readExecutor()
 	if _, got, code := runServedCLICommand(t, h.endpoint, []string{"control", "continue", seed.RunID}); code != 0 {
 		t.Fatalf("original did not continue: exit=%d, %q", code, got)
 	}
@@ -158,6 +167,9 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 		})
 		h.start(t)
 		native = ready.Load()
+		if got := readExecutor(); got != priorExecutor {
+			t.Fatalf("restart %d changed failed executor: got %+v, want %+v", restart+1, got, priorExecutor)
+		}
 		requireServedRunStatus(t, h.rpcEndpoint(), live, "live")
 		requireServedRunStatus(t, h.rpcEndpoint(), record.ForkRunID, "cancelled")
 		if successor {

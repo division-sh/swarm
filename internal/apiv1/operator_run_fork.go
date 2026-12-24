@@ -218,6 +218,7 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 	}
 	actorKey := string(actor.Kind) + ":" + actor.ID
 	var operation runfork.ForkOperationRequest
+	hadMaterialization := false
 	if params.IdempotencyKey != "" {
 		stored, found, err := opts.Operations.LoadForkOperation(ctx, actorKey, params.IdempotencyKey, req.RequestHash)
 		if err != nil {
@@ -237,6 +238,7 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 			if stored.Status != runfork.ForkOperationMaterialized {
 				return nil, runForkError(params.SourceRunID, params.ForkEventID, fmt.Errorf("durable fork operation ended with %s", stored.Status))
 			}
+			hadMaterialization = true
 			operation = stored.Request
 		}
 	}
@@ -298,13 +300,15 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 		BundleHash:       canonical.TargetBundleHash,
 		DataPinOverrides: canonical.DataPinOverrides, ContractSelection: canonical.ContractSelection,
 	})
-	readbackCtx := context.WithoutCancel(ctx)
+	readbackCtx, cancelReadback := runfork.OutcomeReadback(ctx)
+	defer cancelReadback()
 	stored, found, lookupErr := loadRunForkOutcomeForRequest(readbackCtx, opts.Operations, canonical, executionErr)
 	beforePause = execution.refusedBeforePause
 	evidence = lookupErr
 	clean = clean && !found && !execution.activationAcknowledged && execution.ForkRunID == "" && lookupErr != nil
+	knownChild := hadMaterialization || execution.ForkRunID != ""
 	if lookupErr != nil {
-		if execution.ForkRunID != "" {
+		if knownChild {
 			return nil, unconfirmedMaterializedFork(params, lookupErr)
 		}
 		return nil, runForkError(params.SourceRunID, params.ForkEventID, lookupErr)
@@ -320,6 +324,8 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 		if refusal := reportEndedFork(readbackCtx, req, opts, stored, executionErr); refusal != nil {
 			return nil, refusal
 		}
+	}
+	if found || knownChild {
 		return nil, unconfirmedMaterializedFork(params, executionErr)
 	}
 	if executionErr != nil {
@@ -330,10 +336,10 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 
 func unconfirmedMaterializedFork(params runForkParams, cause error) error {
 	err := runForkError(params.SourceRunID, params.ForkEventID, cause)
-	if failure, ok := runtimefailures.EnvelopeFromError(err); !ok || failure.Class != runtimefailures.ClassOutcomeUncertain {
+	if failure, ok := runtimefailures.EnvelopeFromError(err); !ok || failure.Class != runtimefailures.ClassOutcomeUncertain || failure.Detail.Code != "run_fork_commit_unconfirmed" {
 		err = runtimefailures.Wrap(runtimefailures.ClassOutcomeUncertain, "run_fork_commit_unconfirmed", "run-fork", "confirm", nil, cause)
 	}
-	return &runForkReportedRefusal{error: err}
+	return &runForkReportedRefusal{error: runtimefailures.ProjectUnconfirmedForkMessage(err)}
 }
 
 var errForkActivationIdentity = errors.New("selected fork activation has no exact acknowledged identity")

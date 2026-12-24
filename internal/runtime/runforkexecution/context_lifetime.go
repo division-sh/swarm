@@ -95,12 +95,12 @@ func (o SelectedContractExecutionOwner) materializePreparedWithSourceStatus(ctx 
 			if p.forkOperation == nil || isolatedSelectedForkOperationReplay(err) != nil {
 				return runfork.RunForkMaterialization{}, false, err
 			}
-			return o.readBackUnacknowledgedMaterialization(context.WithoutCancel(ctx), p, entry, err)
+			return o.readBackUnacknowledgedMaterialization(ctx, p, entry, err)
 		}
 		result = committed
 	}
 	if bindingErr := requireExactSelectedForkMaterialization(req, result); bindingErr != nil {
-		return o.readBackUnacknowledgedMaterialization(context.WithoutCancel(ctx), p, entry, errors.Join(err, bindingErr))
+		return o.readBackUnacknowledgedMaterialization(ctx, p, entry, errors.Join(err, bindingErr))
 	}
 	entry.binding = *result.SelectedContractBinding
 	return result, true, err
@@ -112,6 +112,8 @@ func (o SelectedContractExecutionOwner) readBackUnacknowledgedMaterialization(ct
 	if p.forkOperation == nil {
 		return runfork.RunForkMaterialization{}, false, cause
 	}
+	ctx, cancel := runfork.OutcomeReadback(ctx)
+	defer cancel()
 	record, found, err := o.ports.fork.LoadForkOperationByID(ctx, p.forkOperation.OperationID)
 	if !found || err != nil || record.Status != runfork.ForkOperationMaterialized {
 		return runfork.RunForkMaterialization{}, false, errors.Join(cause, err)

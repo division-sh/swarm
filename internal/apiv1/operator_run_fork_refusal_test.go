@@ -266,20 +266,50 @@ func TestForkRefusalKeepsUnderlyingReasonsThroughAPIMapping(t *testing.T) {
 
 func TestForkEndReadbackControlsRefusalInsteadOfAnInnerError(t *testing.T) {
 	req := Request{Method: "run.fork", Params: map[string]any{"source_run_id": runForkTestSourceRunID}}
-	cause := errors.Join(context.DeadlineExceeded, NewApplicationError(BundleUnavailableCode, false, nil))
+	cause := errors.Join(runfork.MarkForkFailureSeat(errors.New("private publication error"), runfork.ForkPublishInput),
+		runfork.MarkForkFailureSeat(NewApplicationError(BundleUnavailableCode, false, nil), runfork.ForkActivateChild))
 	failure := runfork.NewPreactivationFailure(cause)
-	for _, status := range []runfork.ForkOperationStatus{runfork.ForkOperationFailed, runfork.ForkOperationMaterialized} {
-		t.Run(string(status), func(t *testing.T) {
-			got := reportEndedFork(t.Context(), req, RunForkHandlerOptions{}, runfork.ForkOperationRecord{Status: status, Failure: &failure}, cause)
-			if status == runfork.ForkOperationMaterialized {
-				if got != nil {
-					t.Fatal("materialization alone is not a recorded failure")
-				}
-				got = unconfirmedMaterializedFork(runForkParams{SourceRunID: runForkTestSourceRunID}, cause)
+	notice := reportEndedFork(t.Context(), req, RunForkHandlerOptions{}, runfork.ForkOperationRecord{Status: runfork.ForkOperationFailed, Failure: &failure}, cause)
+	reply := (&Handler{}).responseFromResult(req, nil, notice)
+	requireRPCFailure(t, reply.Error, failures.ClassInternalFailure, "unclassified_runtime_error")
+	if !strings.HasPrefix(notice.(*runForkReportedRefusal).remediation, "The fork failed: "+runfork.ForkPublishInput+"; "+runfork.ForkActivateChild+".") {
+		t.Fatal("joined refusal redacted or collapsed a known cause")
+	}
+}
+
+func TestKnownForkUncertaintyWireBothReadbackCuts(t *testing.T) {
+	for _, mode := range []string{"loaded_then_missing", "settlement_failed", "read_failed"} {
+		t.Run(mode, func(t *testing.T) {
+			ops := newRecordingRunForkOperations()
+			req := runForkOperationTestRequest("held-key", "exact-held-hash")
+			request := runfork.ForkOperationRequest{OperationID: runForkTestForkRunID, Actor: "bearer_token:" + req.ActorTokenID,
+				IdempotencyKey: "held-key", TransportHash: req.RequestHash, SourceRunID: runForkTestSourceRunID,
+				ForkEventID: runForkTestEventID, TargetBundleHash: runForkTestBundleHash, TargetRootReference: apiArtifactRoot(t, runForkTestArtifact).Reference(),
+				ContractSelection: runfork.RunForkContractSelection{Mode: runfork.RunForkContractSelectionModeSelectedContracts}}
+			if err := ops.activate(request, runForkActivatedTestResult()); err != nil {
+				t.Fatal(err)
 			}
-			reply := (&Handler{}).responseFromResult(req, nil, got)
-			if reply.Error == nil || reply.Error.Code != codeInternalError {
-				t.Fatalf("inner application error overrode fork disposition: %+v", reply.Error)
+			record := ops.byID[request.OperationID]
+			record.Status, record.Result = runfork.ForkOperationMaterialized, nil
+			ops.byID[request.OperationID] = record
+			opts := RunForkHandlerOptions{Operations: ops, Availability: &recordingRunForkAvailability{}, Executor: &recordingRunForkExecutor{
+				execute: func(context.Context, RunForkExecutionRequest) (RunForkExecutionResult, error) {
+					switch mode {
+					case "loaded_then_missing":
+						clear(ops.byKey)
+						return RunForkExecutionResult{}, nil
+					case "read_failed":
+						ops.readErr = context.DeadlineExceeded
+					}
+					return RunForkExecutionResult{}, failures.New(failures.ClassOutcomeUncertain, "effect_recovery_outcome_unconfirmed", "test", "settle", nil)
+				},
+			}}
+			_, err := executeRunFork(t.Context(), req, opts, time.Time{})
+			rpcErr := (&Handler{}).responseFromResult(req, nil, err).Error
+			wire := requireRPCFailure(t, rpcErr, failures.ClassOutcomeUncertain, "run_fork_commit_unconfirmed")
+			if wire.Retryable || !strings.Contains(wire.Message, "Do not fork again yet:") ||
+				!strings.HasSuffix(wire.Message, "Please report this with the whole message and your Swarm version:\nhttps://github.com/division-sh/swarm/issues") {
+				t.Fatalf("unexpected uncertain advice: %+v", wire)
 			}
 		})
 	}
