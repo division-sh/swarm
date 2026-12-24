@@ -40,7 +40,7 @@ func TestSelectedForkWhatsAppInputBothStores(t *testing.T) {
 			peer.customer("session input", "SERVED_FORK_CUSTOMER")
 			check := func(runID string) string {
 				t.Helper()
-				for deadline := time.Now().Add(servedProofPollDeadline); time.Now().Before(deadline); time.Sleep(10*time.Millisecond) {
+				for deadline := time.Now().Add(servedProofPollDeadline); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 					inputs := servedClockEvents(t, endpoint, runID, "inbound.whatsapp.message")
 					if len(inputs) == 1 && len(inputs[0].Deliveries) == 1 && inputs[0].Deliveries[0].Status == "delivered" && inputs[0].Deliveries[0].Terminal {
 						var entity operatorread.OperatorEntityFull
