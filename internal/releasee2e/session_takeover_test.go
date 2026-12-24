@@ -120,6 +120,26 @@ func proveSessionTakeover(t *testing.T, binary, dir, backend, scenario string) {
 	case <-ctx.Done():
 		t.Fatalf("first turn did not reach its cut: %s", p.output.String())
 	}
+	var interrupted goldenEvent
+	if scenario == "second_kill" {
+		events, err := listGoldenEvents(ctx, p.rpc, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range events {
+			if event.EventName == "account.ready" && event.Payload["note"] == "cut" {
+				if interrupted.EventID != "" || len(event.Deliveries) != 1 {
+					t.Fatalf("ambiguous interrupted event: %+v", event)
+				}
+				interrupted = event
+			}
+		}
+		if interrupted.EventID == "" || interrupted.Deliveries[0].DeliveryID == "" || interrupted.Deliveries[0].Status != "in_progress" {
+			t.Fatalf("missing original in-flight delivery: %+v", interrupted)
+		}
+		// Hold dispatch on the middle boot, not the recovery of the old call.
+		pausedControl(t, spec, p, "control", "pause", "--all")
+	}
 	kill := func() {
 		t.Helper()
 		if err := p.killAndWait(goldenShutdownGrace); err != nil || p.waitError() == nil {
@@ -157,6 +177,25 @@ func proveSessionTakeover(t *testing.T, binary, dir, backend, scenario string) {
 		p = start()
 	}
 	if scenario == "second_kill" {
+		pausedControl(t, spec, p, "control", "continue", "--all")
+		var health struct {
+			Alive, Ready bool
+			Restart      bool `json:"restart_required"`
+		}
+		if err := p.rpc.call(ctx, "health.check", map[string]any{}, &health); err != nil || !health.Alive || !health.Ready || !health.Restart {
+			t.Fatalf("middle boot did not hold dispatch: %+v %v", health, err)
+		}
+		var waiting goldenEvent
+		if err := p.rpc.call(ctx, "event.get", map[string]any{"event_id": interrupted.EventID}, &waiting); err != nil ||
+			waiting.EventID != interrupted.EventID || waiting.RunID != run || len(waiting.Deliveries) != 1 {
+			t.Fatalf("interrupted event readback: %+v %v", waiting, err)
+		}
+		d := waiting.Deliveries[0]
+		if d.DeliveryID != interrupted.Deliveries[0].DeliveryID || d.Status != "failed" || d.Terminal ||
+			!d.RetryScheduled || d.RetryCount != 1 || d.ReasonCode != "effect_recovery_outcome_unconfirmed" || len(model.Requests()) != 1 {
+			t.Fatalf("second kill requires the original scheduled retry: %+v calls=%d", d, len(model.Requests()))
+		}
+		t.Logf("held retry before second kill: %s %+v", waiting.EventID, d)
 		kill()
 		if len(model.Requests()) != 1 {
 			t.Fatal("the second kill missed the wait before the interrupted call resumed")
@@ -218,8 +257,12 @@ func proveSessionTakeover(t *testing.T, binary, dir, backend, scenario string) {
 		t.Fatalf("delivery: %v, answered %v; events %+v\n%s", err, answered, last, p.output.String())
 	}
 	if scenario != "tool" {
+		if scenario == "second_kill" && answered["cut"] != interrupted.EventID {
+			t.Fatalf("answered a different event: %q, want %q", answered["cut"], interrupted.EventID)
+		}
 		for _, event := range last {
-			if event.EventID == answered["cut"] && (len(event.Deliveries) != 1 || event.Deliveries[0].RetryCount != 1) {
+			if event.EventID == answered["cut"] && (len(event.Deliveries) != 1 || event.Deliveries[0].RetryCount != 1 ||
+				scenario == "second_kill" && event.Deliveries[0].DeliveryID != interrupted.Deliveries[0].DeliveryID) {
 				t.Fatalf("interrupted delivery did not use exactly one retry: %+v", event)
 			}
 		}
