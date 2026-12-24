@@ -91,7 +91,7 @@ func proveHivePackageCommands(t *testing.T, backend string) {
 	})
 	telegram := filepath.Join(repoRootForTest(), "packs/providers/telegram")
 	chatMembers := map[string]string{
-		"manifest.yaml": strings.Replace(read(telegram, "manifest.yaml"), "call_provider_actions: [", "call_provider_actions: [credential_probe, ", 1),
+		"manifest.yaml": read(telegram, "manifest.yaml"),
 		"trigger.yaml":  read(telegram, "trigger.yaml"),
 		"channel.yaml":  read(telegram, "channel.yaml"),
 		"connector.yaml": read(telegram, "connector.yaml") + `
