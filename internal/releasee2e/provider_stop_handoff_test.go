@@ -931,6 +931,7 @@ event_name: {literal: raw}
 		BinaryPath: binary, WorkingDir: root, ConfigPath: config, Source: source,
 		Store: backend, Env: env, DefaultExecutionSelection: true,
 		TokenFile: token, Token: goldenAPIToken, ShutdownGrace: 2 * time.Second,
+		Verbose: cut == "unpublished_result",
 	}
 	start := func() *releaseServeProcess {
 		t.Helper()
@@ -943,6 +944,7 @@ event_name: {literal: raw}
 		return p
 	}
 	p := start()
+	options.Verbose = false
 	hash := goldenServedBundleHash(t, p.rpc, "live")
 	run := waitForFullLifecycleStandingRun(t, p.rpc, hash, "").RunID
 	sibling := waitForFullLifecycleStandingRun(t, p.rpc, hash, "", "healthy").RunID
@@ -1135,12 +1137,11 @@ event_name: {literal: raw}
 			prior, found, err = readAttempt(ctx)
 			return err == nil && found && prior.Status == "succeeded", err
 		})
-		if prior.CompletedAt == nil || prior.ResultEventID == "" || prior.ResultEventType != resultName || len(eventsOf(p, run, resultName)) != 0 {
+		if prior.CompletedAt == nil || prior.ResultEventID == "" || prior.ResultEventType != resultName {
 			t.Fatalf("original result was not an acknowledged unpublished success: %+v", prior)
 		}
-		if err := p.killAndWait(12 * time.Second); err != nil {
-			t.Fatal(err)
-		}
+		joinUnpublishedActivityWriter(t, p, backend)
+		requireServedResultAbsent(t, inspection, run, prior.ResultEventID, resultName)
 		removeFault()
 	default:
 		if err := p.killAndWait(12 * time.Second); err != nil {
@@ -1302,6 +1303,55 @@ func bindActivityRecoverySnapshot[T any](inspection storetest.ReleaseProcessRead
 			return readErr
 		})
 		return
+	}
+}
+
+func joinUnpublishedActivityWriter(t *testing.T, p *releaseServeProcess, backend string) {
+	t.Helper()
+	const fatal = "Swarm stopped because of an internal failure: delivery continuation failed."
+	if !strings.Contains(p.output.String(), fatal) {
+		if err := p.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-p.exited:
+	case <-time.After(12 * time.Second):
+		t.Fatal("original writer did not join at the committed result cut")
+	}
+	state := p.cmd.ProcessState
+	if state == nil {
+		t.Fatal("original writer joined without a process state")
+	}
+	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {
+		t.Log("original writer joined after the planned kill")
+		return
+	}
+	code := "SQLite result code 1811"
+	if backend == "postgres" {
+		code = "SQLSTATE P0001"
+	}
+	output := p.output.String()
+	if state.ExitCode() != 1 || !strings.Contains(output, fatal) || !strings.Contains(output, code) ||
+		!strings.Contains(output, "test activity result publication blocked") {
+		t.Fatalf("original writer ended outside the planned kill or the injected publication failure: %v\n%s", p.waitError(), output)
+	}
+	t.Logf("original writer joined after the injected publication failure (%s)", code)
+}
+
+func requireServedResultAbsent(t *testing.T, inspection storetest.ReleaseProcessReadOnlyInspection, run, resultID, resultName string) {
+	t.Helper()
+	rows, err := storetest.DecodeSelectedForkSnapshotRows(providerCrashFullRows(t, inspection)["events"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		id, idErr := row["event_id"].Text()
+		name, nameErr := row["event_name"].Text()
+		rowRun, _ := row["run_id"].Text()
+		if idErr != nil || nameErr != nil || id == resultID || (rowRun == run && name == resultName) {
+			t.Fatalf("original writer must leave the acknowledged result unpublished: event=%q name=%q id_error=%v name_error=%v", id, name, idErr, nameErr)
+		}
 	}
 }
 
