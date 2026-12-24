@@ -2,18 +2,13 @@ package releasee2e
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
 func TestKeyedAgentReplayBothStores(t *testing.T) {
@@ -49,12 +44,16 @@ func replayAgentSource(t *testing.T, source, cell string) {
 	write("account/agents.yaml", agent)
 	write("account/events.yaml", "account.answered:\n  account_id: text\n  note: text\n")
 	if cell == "keyless" {
-		write("account/schema.yaml", "stages: []\ninputs: [account.ready]\noutputs: [account.answered]\n")
+		write("account/schema.yaml", "stages: []\ninputs: [account.ready]\n")
 		write("schema.yaml", "stages: []\ninputs: [account.ready]\nconnect:\n  - {event: account.ready, from: ., to: account}\n")
 		write("events.yaml", events)
 		return
 	}
-	write("account/schema.yaml", "instance: account_id\nstages:\n  open: {}\n  closed: {final: true}\ninputs: [account.ready, account.close]\noutputs: [account.answered]\n")
+	childSchema := "instance: account_id\nstages:\n  open: {}\n  closed: {final: true}\ninputs: [account.ready, account.close]\n"
+	if strings.HasPrefix(cell, "fan_out") {
+		childSchema += "outputs: [account.answered]\n"
+	}
+	write("account/schema.yaml", childSchema)
 	write("account/state.yaml", "account_id: text\n")
 	write("account/nodes.yaml", "closing:\n  account.close: {advances_to: closed}\n")
 	connect := `connect:
@@ -104,37 +103,13 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	fan := strings.HasPrefix(cell, "fan_out")
-	var failed atomic.Bool
-	model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "restart-model-key", func(request llmapi.Request) (llmapi.Reply, error) {
-		reply := llmapi.Reply{ID: fmt.Sprint(request.Number), Model: "fixture", Text: "Answered.", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}
-		var body struct {
-			Messages []struct{ Role, Content string }
-		}
-		if err := json.Unmarshal(request.Body, &body); err != nil {
-			return reply, err
-		}
-		for _, message := range body.Messages {
-			if message.Role == "tool" {
-				return reply, nil
-			}
-		}
-		for _, message := range body.Messages {
-			if message.Role != "user" {
-				continue
-			}
-			var data map[string]string
-			if err := json.Unmarshal([]byte(message.Content), &data); err != nil || data["account_id"] == "" {
-				return reply, fmt.Errorf("customer input missing: %q: %v", message.Content, err)
-			}
-			if (cell == "given_up" || fan && data["account_id"] == "b") && failed.CompareAndSwap(false, true) {
-				return llmapi.Reply{StatusCode: http.StatusInternalServerError, ErrorBody: `{"error":{"message":"fixture refused first request"}}`}, nil
-			}
-			args, err := json.Marshal(data)
-			reply.Tools = []llmapi.ToolCall{{ID: "answer-" + reply.ID, Name: "emit_account_answered", Arguments: args}}
-			return reply, err
-		}
-		return reply, fmt.Errorf("missing customer message")
-	})
+	var failCustomer string
+	if cell == "given_up" {
+		failCustomer = "a"
+	} else if fan {
+		failCustomer = "b"
+	}
+	model := startReplayModel(t, failCustomer)
 	store := goldenSQLiteStore(root)
 	if backend == "postgres" {
 		store = goldenPostgresStore(t, os.Getenv(goldenPostgresEnv))
@@ -163,6 +138,18 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 			t.Fatal(err)
 		}
 		return list
+	}
+	answers := func() map[string]int {
+		counts := map[string]int{}
+		for _, row := range events() {
+			if row.EventName != "account.answered" && !strings.HasSuffix(row.EventName, "/account.answered") {
+				continue
+			}
+			customer, _ := row.Payload["account_id"].(string)
+			note, _ := row.Payload["note"].(string)
+			counts[customer+"/"+note]++
+		}
+		return counts
 	}
 	ready := func(customer, note, status string) fullLifecycleEvent {
 		var result fullLifecycleEvent
@@ -235,6 +222,23 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		original = second
 	}
 	before := listGoldenEntities(t, ctx, s.process.rpc, s.runID)
+	wantAnswers := map[string]int{"a/first": 1}
+	switch cell {
+	case "given_up":
+		delete(wantAnswers, "a/first")
+	case "two_customers":
+		wantAnswers["b/other"] = 1
+	case "second", "ended", "new_life":
+		wantAnswers["a/second"] = 1
+		if cell == "new_life" {
+			wantAnswers["a/new"] = 1
+		}
+	case "fan_out", "fan_out_restart":
+		wantAnswers = map[string]int{"a/a": 1, "c/c": 1}
+	}
+	if got := answers(); !reflect.DeepEqual(got, wantAnswers) {
+		t.Fatalf("answers before replay: got %v want %v", got, wantAnswers)
+	}
 	if cell == "ended" || cell == "new_life" {
 		for _, event := range []fullLifecycleEvent{second, first} {
 			result := runReplayCLI(t, s, event, cell)
@@ -253,12 +257,28 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		}
 		id := strings.Fields(tail)[0]
 		delivered := s.waitReceiver(id, "clerk", "agent", "delivered")
+		wantAnswers[fmt.Sprintf("%s/%s", original.Payload["account_id"], original.Payload["note"])]++
 		if len(original.Deliveries) != 1 || delivered.DeliveryID == original.Deliveries[0].DeliveryID ||
 			delivered.Target.FlowInstance != original.Deliveries[0].Target.FlowInstance || delivered.Target.EntityID != original.Deliveries[0].Target.EntityID {
 			t.Fatalf("replay changed the receiver: %v vs %v", delivered, original.Deliveries)
 		}
 	}
+	if fan {
+		if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
+			for _, row := range events() {
+				if row.EventName == "platform.join_complete" {
+					return true, nil
+				}
+			}
+			return false, nil
+		}); err != nil {
+			t.Fatalf("join did not finish: %v", err)
+		}
+	}
 	after := listGoldenEntities(t, ctx, s.process.rpc, s.runID)
+	if got := answers(); !reflect.DeepEqual(got, wantAnswers) {
+		t.Fatalf("answers after replay: got %v want %v", got, wantAnswers)
+	}
 	if !fan && !reflect.DeepEqual(before, after) {
 		t.Fatalf("replay changed instances: before=%+v after=%+v", before, after)
 	}
