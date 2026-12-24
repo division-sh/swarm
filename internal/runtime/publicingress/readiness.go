@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -143,14 +144,47 @@ func (o *RegistrationSnapshotOwner) mutate(change func(*registrationProcessSnaps
 	o.mu.Lock()
 	next := cloneRegistrationProcessSnapshot(o.snapshot)
 	change(&next)
-	next.revision = o.snapshot.revision + 1
+	if !sameIngressFacts(o.snapshot, next) {
+		next.revision++
+	}
 	o.snapshot = next
 	o.mu.Unlock()
 }
 
+// A renewal that only observes the same facts again is no change for a post
+// under way. Whatever is not known to be the same counts as a change.
+func sameIngressFacts(left, right registrationProcessSnapshot) bool {
+	return left.exposureRevision == right.exposureRevision && left.failure == right.failure && left.routeReason == right.routeReason &&
+		left.selectionFor == right.selectionFor && left.exposureGeneration == right.exposureGeneration &&
+		maps.Equal(left.routes, right.routes) && maps.EqualFunc(left.registrations, right.registrations, sameVerifiedRegistration)
+}
+
+func sameExposure(left *ExposureEvidence, right ExposureEvidence) bool {
+	if left == nil {
+		return false
+	}
+	prior := *left
+	prior.ObservedAt, prior.ExpiresAt, prior.CertificateExpiry = right.ObservedAt, right.ExpiresAt, right.CertificateExpiry
+	return prior == right
+}
+
+func sameVerifiedRegistration(left, right registrationState) bool {
+	if left.LastVerified == nil || right.LastVerified == nil || left.Attempt != nil || right.Attempt != nil || left.Terminal != nil || right.Terminal != nil {
+		return false
+	}
+	prior, next := *left.LastVerified, *right.LastVerified
+	prior.ObservedAt, prior.ExpiresAt, prior.Authority.LeaseExpiresAt = next.ObservedAt, next.ExpiresAt, next.Authority.LeaseExpiresAt
+	return left.Phase == right.Phase && left.Failure == right.Failure && left.SelectedBase == right.SelectedBase &&
+		left.SelectionSlotID == right.SelectionSlotID && left.Pair.Parent == right.Pair.Parent &&
+		left.Pair.DeploymentAdmission.Diagnostic() == right.Pair.DeploymentAdmission.Diagnostic() &&
+		sameRegistrationSelection(left.Pair, right.Pair) && reflect.DeepEqual(prior, next)
+}
+
 func (o *RegistrationSnapshotOwner) setExposure(evidence ExposureEvidence) {
 	o.mutate(func(next *registrationProcessSnapshot) {
-		next.exposureRevision++
+		if !sameExposure(next.exposure, evidence) {
+			next.exposureRevision++
+		}
 		copy := evidence
 		next.exposure = &copy
 		next.exposureGeneration = evidence.GenerationID
@@ -217,7 +251,8 @@ func (o *RegistrationSnapshotOwner) recordAdmissionFailure(pair RegistrationPair
 				continue
 			}
 			hasSemanticSelection = true
-			if sameRegistrationSelection(candidate.Pair, pair) {
+			// An account registered to the deployment has no coordinate; it keeps its verified state until that expires.
+			if pair.OnboardingCoordinate.Validate() == nil && sameRegistrationSelection(candidate.Pair, pair) {
 				key = candidateKey
 				break
 			}
@@ -247,7 +282,7 @@ func sameRegistrationSelection(left, right RegistrationPair) bool {
 		left.ChannelActivationGeneration.Diagnostic() == right.ChannelActivationGeneration.Diagnostic() &&
 		left.OnboardingRevision == right.OnboardingRevision &&
 		left.ActivationRevision == right.ActivationRevision &&
-		left.OnboardingCoordinate.Matches(right.OnboardingCoordinate) &&
+		left.OnboardingCoordinate.Normalized() == right.OnboardingCoordinate.Normalized() &&
 		strings.TrimSpace(left.PrebindingOperationID) == strings.TrimSpace(right.PrebindingOperationID) &&
 		maps.Equal(left.CredentialKeys, right.CredentialKeys) &&
 		slices.Equal(left.CredentialAdmissions, right.CredentialAdmissions) &&

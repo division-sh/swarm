@@ -12,7 +12,7 @@ import (
 )
 
 func TestAuthorRouteExposureUsesCanonicalReadinessCurrentness(t *testing.T) {
-	for _, disposition := range []string{"current", "unrelated_registration_failed", "unrelated_registration_current", "unrelated_registration_update", "missing", "expired", "revoked", "failed", "foreign_authority", "authority_read_error", "revoked_during_evaluation", "replaced_during_evaluation"} {
+	for _, disposition := range []string{"current", "unrelated_registration_failed", "unrelated_registration_current", "unrelated_registration_update", "missing", "expired", "revoked", "failed", "foreign_authority", "authority_read_error", "revoked_during_evaluation", "replaced_during_evaluation", "renewed_during_evaluation", "renewed_for_another_owner_during_evaluation", "revoked_and_restored_during_evaluation"} {
 		t.Run(disposition, func(t *testing.T) {
 			now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 			readiness := NewReadinessOwner(true)
@@ -29,6 +29,13 @@ func TestAuthorRouteExposureUsesCanonicalReadinessCurrentness(t *testing.T) {
 					readiness.RevokeExposure("withdrawn during evaluation")
 				case "replaced_during_evaluation":
 					readiness.SetExposure(ExposureEvidence{GenerationID: "replacement", StartupAuthorityID: "startup", ObservedAt: now, ExpiresAt: now.Add(EvidenceTTL)})
+				case "renewed_during_evaluation":
+					readiness.SetExposure(ExposureEvidence{GenerationID: "exposure", StartupAuthorityID: "startup", ObservedAt: now.Add(RenewalInterval), ExpiresAt: now.Add(RenewalInterval + EvidenceTTL), CertificateExpiry: now.Add(time.Hour)})
+				case "renewed_for_another_owner_during_evaluation":
+					readiness.SetExposure(ExposureEvidence{GenerationID: "exposure", StartupAuthorityID: "successor", ObservedAt: now, ExpiresAt: now.Add(EvidenceTTL)})
+				case "revoked_and_restored_during_evaluation":
+					readiness.RevokeExposure("withdrawn during evaluation")
+					readiness.SetExposure(ExposureEvidence{GenerationID: "exposure", StartupAuthorityID: "startup", ObservedAt: now, ExpiresAt: now.Add(EvidenceTTL)})
 				}
 				return disposition != "foreign_authority", nil
 			}, func(context.Context, map[string]string) (bool, error) { credentials++; return true, nil },
@@ -52,7 +59,7 @@ func TestAuthorRouteExposureUsesCanonicalReadinessCurrentness(t *testing.T) {
 			case "unrelated_registration_current", "unrelated_registration_update":
 				installReadinessRegistration(t, readiness, RegistrationEvidence{BindingID: "other", Alias: "other", Provider: "partner", StartupAuthorityID: "startup", ObservedAt: now, ExpiresAt: now.Add(EvidenceTTL)})
 			}
-			want := disposition == "current" || disposition == "unrelated_registration_failed" || disposition == "unrelated_registration_current" || disposition == "unrelated_registration_update"
+			want := disposition == "current" || disposition == "unrelated_registration_failed" || disposition == "unrelated_registration_current" || disposition == "unrelated_registration_update" || disposition == "renewed_during_evaluation"
 			if got := controller.ExposureCurrent(t.Context()); got != want {
 				t.Fatalf("exposure=%t want=%t snapshot=%+v", got, want, readiness.Snapshot(now))
 			}
