@@ -49,6 +49,69 @@ func TestSQLitePossessionCoordinateDoesNotBlockDatabaseWrites(t *testing.T) {
 	}
 }
 
+// Closing any descriptor of the database would drop SQLite's locks of this
+// process. A program that looks into the store could then take itself for the
+// last one and delete the WAL under the open connection. SQLite since 3.51 has
+// a protection of its own there, so the child asks the kernel for the lock.
+func TestSQLiteIdentityReadsKeepEngineLocks(t *testing.T) {
+	const childPath = "SWARM_TEST_SQLITE_ENGINE_LOCK_PATH"
+	if path := os.Getenv(childPath); path != "" {
+		file, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		// SQLite's shared range: PENDING_BYTE + 2, 510 bytes.
+		lock := unix.Flock_t{Type: unix.F_WRLCK, Start: 0x40000002, Len: 510}
+		if err := unix.FcntlFlock(file.Fd(), unix.F_GETLK, &lock); err != nil {
+			t.Fatal(err)
+		}
+		if lock.Type == unix.F_UNLCK {
+			t.Fatal("no process holds SQLite's shared lock on the open database")
+		}
+		return
+	}
+
+	path := filepath.Join(t.TempDir(), "runtime.db")
+	possession, err := acquireSQLiteConstructionPossession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = possession.Release() }()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec(`PRAGMA journal_mode=WAL; CREATE TABLE work (value TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	var identity *SQLiteBackendIdentity
+	for _, step := range []struct {
+		name string
+		run  func() error
+	}{
+		{"open", func() error { return nil }},
+		{"inspection", func() (err error) { identity, err = CaptureSQLiteInspectionIdentity(path); return err }},
+		{"probe", func() error { _, err := probeSQLitePossession(context.Background(), path, identity); return err }},
+		{"release", possession.Release},
+	} {
+		// Every step starts with the lock held, also when an earlier one lost it.
+		if _, err := db.Exec(`PRAGMA journal_mode=DELETE; PRAGMA journal_mode=WAL; INSERT INTO work VALUES ('more')`); err != nil {
+			t.Fatal(err)
+		}
+		if err := step.run(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		child := exec.Command(os.Args[0], "-test.run=^TestSQLiteIdentityReadsKeepEngineLocks$")
+		child.Env = append(os.Environ(), childPath+"="+path)
+		if output, err := child.CombinedOutput(); err != nil {
+			t.Errorf("after %s: %v\n%s", step.name, err, output)
+		}
+	}
+}
+
 func TestSQLiteProcessCapabilityRejectsAliasPath(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "runtime.db")
