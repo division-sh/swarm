@@ -294,12 +294,7 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 	})
 	stored, found, lookupErr := loadRunForkOutcomeForRequest(ctx, opts.Operations, canonical, executionErr)
 	beforePause = execution.refusedBeforePause
-	var readback *runForkOutcomeReadbackFailure
-	clean = clean && !found && !execution.activationAcknowledged && !errors.As(lookupErr, &readback)
-	if clean && executionErr != nil {
-		branches := 0
-		clean = runtimefailures.OnlyBranches(executionErr, func(error) bool { branches++; return branches == 1 })
-	}
+	clean = clean && !found && !execution.activationAcknowledged && reportableRunForkOutcome(lookupErr, executionErr)
 	if lookupErr != nil {
 		return nil, runForkError(params.SourceRunID, params.ForkEventID, lookupErr)
 	}
@@ -314,6 +309,13 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 		return nil, runForkError(params.SourceRunID, params.ForkEventID, executionErr)
 	}
 	return nil, runForkError(params.SourceRunID, params.ForkEventID, fmt.Errorf("run.fork returned without a durable activation result"))
+}
+
+func reportableRunForkOutcome(lookupErr, executionErr error) bool {
+	var readback *runForkOutcomeReadbackFailure
+	branches := 0
+	return !errors.As(lookupErr, &readback) && (executionErr == nil ||
+		runtimefailures.OnlyBranches(executionErr, func(error) bool { branches++; return branches == 1 }))
 }
 
 func loadRunForkOutcomeForRequest(ctx context.Context, reader RunForkOperationReader, request runfork.ForkOperationRequest, executionErr error) (runfork.ForkOperationRecord, bool, error) {
