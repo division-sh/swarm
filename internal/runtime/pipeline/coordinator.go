@@ -877,8 +877,17 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 				State:           application.State(),
 			}, false, emissions != nil)
 		}()
+		var platformFailure bool
 		if !outcome.ContinueDispatch() {
-			return false, outcome, err
+			// A claimed route owns a delivery attempt, not the event-wide
+			// obligation. Settle that attempt before returning its carrier.
+			failure := platformNodeFailure(outcome)
+			if failure == nil || result.Committed || outcome.Committed || err != nil {
+				return false, outcome, err
+			}
+			err = runtimefailures.FromEnvelope(*failure)
+			platformFailure = true
+			outcome = runtimepipelineobligation.Continue()
 		}
 		if result.Committed {
 			err = errors.Join(err, pc.transferCommittedHandlerFollowUp(executionCtx, result.FollowUp, emissions))
@@ -893,6 +902,7 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 			claim: claim, heartbeat: heartbeat, started: started,
 			result: result, executionErr: err,
 			retryBase: semanticview.HandlerRetryBase(source), recoveryClaim: recoveryClaim,
+			platformFailure: platformFailure,
 		})
 		probeErr = errors.Join(probeErr, finishProbeErr)
 		outcome.Committed = outcome.Committed || result.Committed
@@ -906,16 +916,17 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 }
 
 type claimedNodeAttempt struct {
-	ctx, statusCtx context.Context
-	node           identity.ExecutableNode
-	event          events.Event
-	claim          runtimedelivery.Claim
-	heartbeat      *runtimedelivery.ClaimHeartbeat
-	started        time.Time
-	result         contractHandlerExecutionResult
-	executionErr   error
-	retryBase      time.Duration
-	recoveryClaim  bool
+	ctx, statusCtx  context.Context
+	node            identity.ExecutableNode
+	event           events.Event
+	claim           runtimedelivery.Claim
+	heartbeat       *runtimedelivery.ClaimHeartbeat
+	started         time.Time
+	result          contractHandlerExecutionResult
+	executionErr    error
+	retryBase       time.Duration
+	recoveryClaim   bool
+	platformFailure bool
 }
 
 func (pc *PipelineCoordinator) transferCommittedHandlerFollowUp(ctx context.Context, followUp handlerCommittedFollowUp, deferred *pipelineEmissionPlan) error {
@@ -1029,6 +1040,9 @@ func (pc *PipelineCoordinator) finishClaimedNodeAttempt(a claimedNodeAttempt) (h
 		failure := runtimefailures.FromError(a.executionErr, runtimeWorkflowID, "execute_handler")
 		disposition := runtimedelivery.FailureRetry
 		reason := "handler_failure"
+		if a.platformFailure && failure.Failure.Class == runtimefailures.ClassDependencyUnavailable {
+			reason = failure.Failure.Detail.Code
+		}
 		if admission, ok := managedexecution.FromContext(a.ctx); ok && admission.Kind == managedexecution.KindSelectedContractFork {
 			disposition = runtimedelivery.FailureDeadLetter
 			reason = "terminal_failure"
