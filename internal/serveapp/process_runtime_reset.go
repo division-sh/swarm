@@ -74,6 +74,9 @@ func (s *processLifecycleSupervisor) checkRetainingResetPrices(ctx context.Conte
 	contexts := append([]serveRuntimeBundleContext(nil), s.resetContexts...)
 	s.mu.RUnlock()
 	for _, current := range contexts {
+		if current.runtime == nil {
+			continue // A cleanup-only projection has no loaded source to price.
+		}
 		if err := current.checkLandingPrices(ctx, nil); err != nil {
 			return err
 		}

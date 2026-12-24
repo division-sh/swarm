@@ -196,6 +196,9 @@ func TestDescribePackChatConsumptionCompilesConcreteSubstitution(t *testing.T) {
 		if strings.HasSuffix(fragment.File, "/nodes.yaml") && fragment.Purpose != "tool example: telegram.send_message" {
 			continue
 		}
+		if fragment.Purpose == "tool example: telegram.send_message" && !strings.Contains(fragment.YAML, "account: policy.operator_account") {
+			t.Fatal("channel-backed Telegram send must use the generated policy account")
+		}
 		body := strings.ReplaceAll(fragment.YAML, "REPLACE_CHAT_ID", "12345")
 		body = strings.ReplaceAll(body, "REPLACE_TEXT", "synthetic reply")
 		body = strings.ReplaceAll(body, "REPLACE_OPERATOR_ACCOUNT", "420079")

@@ -44,7 +44,7 @@ func packConsumptionFragments(provider string, component PackComponentDescriptio
 			fragments[0].YAML += "# whatsapp.send_text activity example withheld: native admission requires account: policy.operator_account (or state.operator_account) and the exact whatsapp/trigger.yaml in the activity's owning flow.\n# Use `swarm new whatsapp-receptionist` as an authored starting point; do not place this activity in the generated receiver child.\n"
 			continue
 		}
-		fragment, err := packToolActivityFragment(component.Scope, receiver, example, tool)
+		fragment, err := packToolActivityFragment(component.Scope, receiver, example, tool, component.HasChannel)
 		if err != nil {
 			return nil, err
 		}
@@ -123,7 +123,7 @@ func consumptionEvents(receive *PackReceiveDescription) []PackEventDescription {
 	return raw
 }
 
-func packToolActivityFragment(scope, receiver string, event PackEventDescription, tool PackToolDescription) (PackConsumptionFragment, error) {
+func packToolActivityFragment(scope, receiver string, event PackEventDescription, tool PackToolDescription, hasChannel bool) (PackConsumptionFragment, error) {
 	input := map[string]any{}
 	var notes []string
 	for _, name := range tool.Input.RequiredProperties() {
@@ -135,6 +135,9 @@ func packToolActivityFragment(scope, receiver string, event PackEventDescription
 			}
 		}
 		notes = append(notes, fmt.Sprintf("# %s: required %s", name, schema.Kind()))
+	}
+	if tool.ID == "telegram.send_message" && hasChannel {
+		input["account"] = "policy.operator_account"
 	}
 	activity := map[string]any{"id": "consume_event", "tool": tool.ID, "input": input}
 	var nodes any = map[string]any{"activity": activity}

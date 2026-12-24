@@ -13,6 +13,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 )
 
 func TestA9KeyedStandingGenerationDoesNotConstructBothStores(t *testing.T) {
@@ -29,7 +30,18 @@ func TestA9KeyedStandingGenerationDoesNotConstructBothStores(t *testing.T) {
 				}
 				documents[filepath.Join(keyed, "schema.yaml")] += "instance: tenant\n"
 				documents[filepath.Join(keyed, "state.yaml")] = "tenant: text\n"
-				f := newReceiverConfigActivationFixtureWithDocuments(t, backend, false, documents, nil)
+				f := newReceiverConfigActivationFixtureWithOwnership(t, backend, false, documents, nil, ownStoreTestAgentManager, func(opts *pipeline.PipelineCoordinatorOptions) {
+					bundle, ok := semanticview.Bundle(opts.Module.SemanticSource())
+					if !ok {
+						t.Fatal("standing fixture requires its compiled bundle")
+					}
+					root, err := bundle.RootedSource()
+					if err != nil {
+						t.Fatal(err)
+					}
+					ctx := correlation.WithRootAdmission(t.Context(), root.Admission())
+					opts.SourcePrices = runlifecyclefixture.UncappedSourcePrices(t, ctx, "parent/service")
+				})
 				source := semanticview.Wrap(f.bundle)
 				fact, found := correlation.SourceArtifactFactFromContext(f.ctx)
 				if !found {
