@@ -581,10 +581,8 @@ func (b *endpointCensusBuilder) addAutoEmitEndpoints() {
 	if bundle, ok := Bundle(b.source); ok && bundle != nil && bundle.RootSchema != nil {
 		if eventType := strings.TrimSpace(bundle.RootSchema.AutoEmitOnCreate.Event); eventType != "" {
 			endpoint := b.endpoint(EventEndpointProducer, EventEndpointAutoEmit, ".", eventType)
-			if root, ok := bundle.FlowSources["."]; ok {
-				endpoint.SourceFile = strings.TrimSpace(root.Schema)
-			}
-			endpoint.SourceLocation = "auto_emit_on_create"
+			b.lifecycleSource(&endpoint, "auto_emit_on_create")
+			endpoint.Site = ""
 			b.add(endpoint)
 		}
 	}
@@ -594,7 +592,8 @@ func (b *endpointCensusBuilder) addAutoEmitEndpoints() {
 		}
 		if eventType := strings.TrimSpace(scope.AutoEmitEvent); eventType != "" {
 			endpoint := b.endpoint(EventEndpointProducer, EventEndpointAutoEmit, scope.ID, eventType)
-			endpoint.SourceLocation = "auto_emit_on_create"
+			b.lifecycleSource(&endpoint, "auto_emit_on_create")
+			endpoint.Site = ""
 			b.add(endpoint)
 		}
 	}

@@ -588,6 +588,7 @@ func (c *checkerContext) invalidFieldDetection() []Finding {
 	for _, record := range c.source.ExecutableNodeRecords() {
 		c.appendInvalidExecutableNodeFindings(record)
 	}
+	c.invalidFindings = append(c.invalidFindings, keylessAutoEmitFindings(c.source)...)
 	for _, declaration := range semanticview.AgentDeclarations(c.source) {
 		scopeLabel := agentDeclarationScopeLabel(c.source, declaration)
 		agentID := strings.TrimSpace(declaration.LocalID)
@@ -633,6 +634,38 @@ func (c *checkerContext) appendInvalidExecutableNodeFindings(record runtimecontr
 		})
 		return
 	}
+}
+
+// keylessAutoEmitFindings refuses the field where no message creates the
+// instance: such a flow is built at startup and has no trigger to follow.
+func keylessAutoEmitFindings(source semanticview.Source) []Finding {
+	bundle, ok := semanticview.Bundle(source)
+	if !ok || bundle == nil {
+		return nil
+	}
+	var findings []Finding
+	for _, endpoint := range semanticview.BuildAuthoredEventEndpointCensus(source).Producers() {
+		if endpoint.Kind != semanticview.EventEndpointAutoEmit {
+			continue
+		}
+		location := authoredEndpointLocation(endpoint)
+		keyless, err := runtimepipeline.StandingConstructionIsKeyless(source, endpoint.FlowID)
+		if err != nil {
+			findings = append(findings, NewHardInvalidityFinding("invalid_field_detection", location, fmt.Sprintf("%s: auto_emit_on_create: %v", location, err), "Fix the flow tree, then rerun `swarm verify`."))
+			continue
+		}
+		if !keyless {
+			continue
+		}
+		message := location + ": auto_emit_on_create needs a flow with a key (`instance:`), here or in a flow above."
+		// Every flow's run builds its own copy of a flow without a key, so in a
+		// project with more flows the timer would fire once for each (#3325).
+		if len(bundle.FlowSources) == 1 {
+			message += fmt.Sprintf(" To send `%[1]s` when the server starts, give the first stage `timers: [{after: 5s, emit: %[1]s}]`.", endpoint.Event.Authored)
+		}
+		findings = append(findings, NewHardInvalidityFinding("invalid_field_detection", location, message, "Remove auto_emit_on_create, or give this flow or a flow above it a key with `instance:`."))
+	}
+	return findings
 }
 
 func appendAgentMemoryFindings(findings []Finding, scopeLabel string, proof semanticview.AgentMemoryProof, agentID string, agent runtimecontracts.AgentRegistryEntry) []Finding {

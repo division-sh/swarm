@@ -170,14 +170,18 @@ func invalidAuthoredConsumersForEvent(census semanticview.AuthoredEventEndpointC
 }
 
 func invalidAuthoredSubscriptionLocation(subscription semanticview.InvalidAuthoredSubscription) string {
-	file := strings.TrimSpace(subscription.Consumer.SourceFile)
-	if file != "" && subscription.Consumer.SourceLine > 0 {
-		return fmt.Sprintf("%s:%d", file, subscription.Consumer.SourceLine)
+	return authoredEndpointLocation(subscription.Consumer)
+}
+
+func authoredEndpointLocation(endpoint semanticview.AuthoredEventEndpoint) string {
+	file := strings.TrimSpace(endpoint.SourceFile)
+	if file != "" && endpoint.SourceLine > 0 {
+		return fmt.Sprintf("%s:%d", file, endpoint.SourceLine)
 	}
 	if file != "" {
 		return file
 	}
-	return strings.TrimSpace(subscription.Consumer.SourceLocation)
+	return strings.TrimSpace(endpoint.SourceLocation)
 }
 
 func topologyWarningEndpoints(endpoints []semanticview.AuthoredEventEndpoint, producers bool) map[string]semanticview.AuthoredEventEndpoint {
