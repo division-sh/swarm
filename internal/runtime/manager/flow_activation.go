@@ -156,10 +156,17 @@ func (am *AgentManager) FinalizeCommittedFlowInstanceActivation(
 	for _, child := range committed.Children {
 		descendantsErr = errors.Join(descendantsErr, am.FinalizeCommittedFlowInstanceActivation(ctx, child))
 	}
-	if descendantsErr != nil {
+	runID := committed.Plan.Readiness.RunID
+	paused := runtimebus.OnlyPausedInboundAttachment(ctx, runID, descendantsErr)
+	if committed.StartedOver && paused {
+		descendantsErr = errors.Join(descendantsErr, errors.New("cannot defer restarted entry finalization"))
+		paused = false
+	}
+	if descendantsErr != nil && !paused {
 		am.signalDynamicFlowRuntimeReadiness()
 		return descendantsErr
 	}
+	ctx = runtimebus.DeferPausedInboundAttachment(ctx, runID, descendantsErr)
 	plan := committed.Plan
 	if committed.StartedOver {
 		if err := am.requireCurrentRestartedInstance(ctx, committed); err != nil {
@@ -176,8 +183,13 @@ func (am *AgentManager) FinalizeCommittedFlowInstanceActivation(
 		return err
 	}
 	err := am.reconcileCommittedDynamicFlowRuntimeReadinessPlan(ctx, plan.Readiness, committed.ReadinessAttemptOrdinal, am.semanticReadinessSource.source)
-	if err == nil && committed.StartedOver {
-		err = am.finalizeRestartedEntry(ctx, committed)
+	if committed.StartedOver {
+		if err == nil {
+			err = am.finalizeRestartedEntry(ctx, committed)
+		}
+		if runtimebus.OnlyPausedInboundAttachment(ctx, runID, err) {
+			err = errors.Join(err, errors.New("cannot defer restarted entry finalization"))
+		}
 	}
 	if err != nil {
 		am.signalDynamicFlowRuntimeReadiness()
