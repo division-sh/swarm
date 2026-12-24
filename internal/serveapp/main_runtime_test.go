@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1421,6 +1422,7 @@ func runServedRunControlBackendProof(t *testing.T, backend servedparity.Backend)
 
 func runServedRunForkBackendProof(t *testing.T, backend servedparity.Backend) {
 	t.Helper()
+	journey := observeForkJourney(t, backend == servedparity.BackendExplicitPostgres)
 	rt := startServedControlProofRuntimeWithFixture(t, backend, func(t *testing.T) string {
 		return canonicalrouting.CopyRootIngressServedFollowUp(t)
 	})
@@ -1457,12 +1459,14 @@ func runServedRunForkBackendProof(t *testing.T, backend servedparity.Backend) {
 		"fork_event_id":   published.EventID,
 		"idempotency_key": "issue-2361-" + rt.Backend + "-run-fork",
 	}
-	stdout, stderr, code := runServedCLICommand(t, rt.Endpoint, []string{
+	args := []string{
 		"run", "fork", started.RunID,
 		"--at-event", published.EventID,
 		"--idempotency-key", forkParams["idempotency_key"].(string),
 		"--json",
-	})
+	}
+	stdout, stderr, code, wantRows := journey.cli(t, rt.Endpoint, started.RunID, published.EventID, args)
+	forkParams["idempotency_key"] = args[slices.Index(args, "--idempotency-key")+1]
 	if code != 0 || strings.TrimSpace(stderr) != "" {
 		t.Fatalf("swarm run fork code=%d stderr=%q stdout=%s\nsource debug:\n%s", code, stderr, stdout, servedEventPublishDebugSummary(t, rt.DB, rt.Backend, started.RunID))
 	}
@@ -1483,8 +1487,8 @@ func runServedRunForkBackendProof(t *testing.T, backend servedparity.Backend) {
 		forkCountQuery = `SELECT COUNT(*) FROM runs WHERE forked_from_run_id = $1::uuid AND forked_from_event_id = $2::uuid`
 	}
 	var forkRows int
-	if err := rt.DB.QueryRowContext(context.Background(), forkCountQuery, started.RunID, published.EventID).Scan(&forkRows); err != nil || forkRows != 1 {
-		t.Fatalf("%s durable fork rows = %d, err=%v, want 1", rt.Backend, forkRows, err)
+	if err := rt.DB.QueryRowContext(context.Background(), forkCountQuery, started.RunID, published.EventID).Scan(&forkRows); err != nil || forkRows != wantRows {
+		t.Fatalf("%s durable fork rows = %d, err=%v, want %d", rt.Backend, forkRows, err, wantRows)
 	}
 	waitServedSelectedForkFrontier(t, rt.ReceiverStateReader, rt.ReadRunDeliveries, fork.ForkRunID, published.EventID)
 	deadline := time.Now().Add(servedProofPollDeadline)
