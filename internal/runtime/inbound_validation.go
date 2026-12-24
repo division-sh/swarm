@@ -38,8 +38,11 @@ func logInboundRequiredFieldOmissions(logger *RuntimeLogger, ctx context.Context
 	for _, missing := range delivery.RequiredFieldOmissions() {
 		diaglog.ProcessLog(diaglog.LevelWarn, "inbound-gateway", "normalized provider event omitted: required field missing",
 			"provider", provider, "event", missing.Event, "field", missing.Field)
-		handleRuntimeLogPersistenceError("inbound-gateway", action, logger.Warn(ctx, "inbound-gateway", action,
-			map[string]any{"provider": provider, "event": missing.Event, "field": missing.Field}, nil))
+		handleRuntimeLogPersistenceError("inbound-gateway", action, logger.Log(ctx, RuntimeLogEntry{
+			Level: diaglog.LevelWarn, Component: "inbound-gateway", Action: action,
+			Message: provider + ": " + missing.Event + " omitted: missing " + missing.Field,
+			Detail:  map[string]any{"provider": provider, "event": missing.Event, "field": missing.Field},
+		}))
 	}
 }
 
