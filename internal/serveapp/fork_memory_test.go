@@ -85,6 +85,10 @@ func TestForkMemoryControlAtEntryBothStores(t *testing.T) {
 						t.Fatalf("resumed source: %+v", result)
 					}
 					requireServedRunStatus(t, rt.Endpoint, parent, "live")
+					replay := requestServedJSONRPCWithTimeout(t, rt.Endpoint, "run.fork", map[string]any{"source_run_id": parent, "idempotency_key": "entry"}, serveRuntimeReadyTimeout)
+					if replay.Error == nil || !strings.Contains(fmt.Sprint(replay.Error.Data), "Fork it again") {
+						t.Fatalf("replayed refusal: %+v", replay)
+					}
 					turn(parent, "fact-next")
 				} else {
 					if err := json.Unmarshal(result.Result, &child); result.Error != nil || err != nil || child.ForkRunID == "" {
