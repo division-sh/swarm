@@ -768,6 +768,17 @@ func (p *Process) Retire() {
 	}
 }
 
+// Retired reports withdrawal of the original process, not of a child occurrence.
+func (p *Process) Retired() bool {
+	if p == nil {
+		return false
+	}
+	g := p.occurrence.gate
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.state == gateRetired
+}
+
 func (p *Process) Wait(ctx context.Context) error {
 	if p == nil {
 		return nil
