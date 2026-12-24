@@ -35,7 +35,7 @@ func (p *serveLifecyclePresenter) continuationFailure(err error) {
 	}
 	var safe, private strings.Builder
 	remaining := 128
-	p.describeContinuationFailure(err, "", &safe, &private, &remaining)
+	p.describeContinuationFailure(err, "", &safe, &private, &remaining, false)
 	if safe.Len() == 0 {
 		return
 	}
@@ -54,20 +54,18 @@ func (p *serveLifecyclePresenter) continuationFailure(err error) {
 	fmt.Fprint(p.errOut, safe.String())
 }
 
-func (p *serveLifecyclePresenter) describeContinuationFailure(err error, indent string, safe, private *strings.Builder, remaining *int) bool {
+func (p *serveLifecyclePresenter) describeContinuationFailure(err error, indent string, safe, private *strings.Builder, remaining *int, insideObservation bool) bool {
 	if err == nil {
 		return false
 	}
-	comparable := reflect.ValueOf(err).Comparable()
-	if comparable {
-		if _, seen := p.continuationCauses[err]; seen {
+	observed, observation := err.(*deliverycontinuation.FailureObservation)
+	var seen bool
+	if reflect.ValueOf(err).Comparable() {
+		_, seen = p.continuationCauses[err]
+		if seen && (observation || !insideObservation) {
 			return false
 		}
 		p.continuationCauses[err] = struct{}{}
-	}
-	if *remaining == 0 {
-		fmt.Fprintln(safe, indent+"cause chain incomplete")
-		return true
 	}
 	*remaining--
 	var children []error
@@ -78,17 +76,19 @@ func (p *serveLifecyclePresenter) describeContinuationFailure(err error, indent 
 		children = []error{node.Unwrap()}
 	}
 	var nested strings.Builder
-	fresh := len(children) == 0
+	fresh := observation || len(children) == 0
 	for _, child := range children {
-		fresh = p.describeContinuationFailure(child, indent+"  ", &nested, private, remaining) || fresh
 		if *remaining == 0 {
+			fmt.Fprintln(&nested, indent+"  cause chain incomplete")
+			fresh = true
 			break
 		}
+		fresh = p.describeContinuationFailure(child, indent+"  ", &nested, private, remaining, insideObservation || observation) || fresh
 	}
 	if !fresh {
 		return false
 	}
-	if observed, ok := err.(*deliverycontinuation.FailureObservation); ok {
+	if observation {
 		fmt.Fprintf(safe, "%s%s observation stack (run=%q flow=%q):\n", indent, observed.Phase, observed.Run, observed.Flow)
 		frames := runtime.CallersFrames(observed.PCs)
 		for {
@@ -98,9 +98,12 @@ func (p *serveLifecyclePresenter) describeContinuationFailure(err error, indent 
 				break
 			}
 		}
+		if observed.StackIncomplete {
+			fmt.Fprintln(safe, indent+"  observation stack incomplete")
+		}
 	} else {
 		fmt.Fprintf(safe, "%s%s (error text omitted)\n", indent, safeContinuationCause(err))
-		if p.verbose && reflect.TypeOf(err) != continuationJoin {
+		if p.verbose && !seen && reflect.TypeOf(err) != continuationJoin {
 			fmt.Fprintln(private, err.Error())
 		}
 	}

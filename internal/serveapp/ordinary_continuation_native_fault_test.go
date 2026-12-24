@@ -1,9 +1,11 @@
 package serveapp
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorread"
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
@@ -35,7 +38,7 @@ func TestOrdinaryContinuationNativeStoreFailureFencesRuntimeBothStores(t *testin
 			if err := file.Set(t.Context(), "partner.webhook_signing_secret", secret); err != nil {
 				t.Fatal(err)
 			}
-			opts, start := clockDeploymentHarness(t, backend, canonicalrouting.CopyConcurrentKeyedRootRawIngress(t))
+			opts, start := clockDeploymentHarness(t, backend, canonicalrouting.CopyNestedConcurrentRawIngress(t, false))
 			enableChannelOnboardingRecoveryOnStartup(t, opts.ConfigPath)
 			opts.TestLLMRuntime = servedNoopLLMRuntime{}
 			opts.Verbose = backend == "postgres"
@@ -62,14 +65,14 @@ func TestOrdinaryContinuationNativeStoreFailureFencesRuntimeBothStores(t *testin
 			defer cancel()
 			base := strings.TrimSuffix(served.Endpoint, "/v1/rpc")
 			requireContinuationProbe(t, ctx, base+"/readyz", http.StatusOK)
-			endpoint := base + "/webhooks/keyed-shop/partner"
+			endpoint := base + "/webhooks/nested-shop/partner"
 			status, body := a9PostSignedRawIngress(t, endpoint, secret, `{"delivery_id":"before-fault"}`)
 			if status != http.StatusAccepted {
 				t.Fatalf("healthy intake status %d: %s", status, body)
 			}
 			receipt := a9AliasReceipt(t, body)
 			run := receipt["run_id"].(string)
-			a9RequireRootIngressSettlement(t, served.Endpoint, run, receipt["event_ids"].([]any)[0].(string))
+			a9RequireNestedIngressSettlement(t, served.Endpoint, receipt["event_ids"].([]any)[0].(string))
 			accepted, lookup, err := manager.AcquireBundleHash(ctx, served.BundleHash)
 			if err != nil || accepted == nil || !lookup.Loaded() {
 				t.Fatalf("hold accepted runtime work: loaded=%t err=%v", lookup.Loaded(), err)
@@ -153,16 +156,51 @@ func TestOrdinaryContinuationNativeStoreFailureFencesRuntimeBothStores(t *testin
 			}
 			opts.ProcessStop = nil
 			process, served = start()
-			a9RequireRootIngressSettlement(t, served.Endpoint, run, retained["event_ids"].([]any)[0].(string))
-			var entity operatorread.OperatorEntityFull
-			requireServedJSONRPCResult(t, served.Endpoint, "entity.get", map[string]any{"run_id": run, "entity_id": run}, &entity)
-			if entity.Fields["processed_count"] != float64(2) {
-				t.Fatalf("retained input did not settle once: %+v", entity)
+			a9RequireNestedIngressSettlement(t, served.Endpoint, retained["event_ids"].([]any)[0].(string))
+			instances, err := servedTestProcessRuntime(t, process).Pipeline.ListWorkflowInstances(t.Context(), run)
+			if err != nil || len(instances) != 4 {
+				t.Fatalf("wrong construction cardinality after restart: %v, %v", instances, err)
+			}
+			for _, instance := range instances {
+				if instance.WorkflowName != "parent" && instance.WorkflowName != "parent/middle/leaf" {
+					continue
+				}
+				var entity operatorread.OperatorEntityFull
+				requireServedJSONRPCResult(t, served.Endpoint, "entity.get", map[string]any{"run_id": run, "entity_id": instance.EntityID}, &entity)
+				if entity.Fields["seen"] != float64(2) {
+					t.Fatalf("retained input did not settle once in %s: %+v", instance.WorkflowName, entity)
+				}
 			}
 			if exit := process.stop(); exit != 0 {
 				t.Fatalf("clean stop after recovery exited %d", exit)
 			}
 		})
+	}
+}
+
+func TestServeContinuationFailureKeepsSharedLeafObservationsAndMarksLimits(t *testing.T) {
+	for _, verbose := range []bool{false, true} {
+		var out bytes.Buffer
+		p := newServeLifecyclePresenter(cliapp.ServeOptions{Verbose: verbose, ErrorOutput: &out})
+		first := &deliverycontinuation.FailureObservation{Phase: "dispatch", Cause: fmt.Errorf("private one: %w", sql.ErrConnDone)}
+		late := &deliverycontinuation.FailureObservation{Phase: "drain", Cause: fmt.Errorf("private two: %w", sql.ErrConnDone), StackIncomplete: true}
+		p.continuationFailure(first)
+		p.continuationFailure(errors.Join(first, late))
+		p.continuationFailure(errors.Join(first, late))
+		tooMany := make([]error, 128)
+		for i := range tooMany {
+			tooMany[i] = errors.New("private overflow")
+		}
+		p.continuationFailure(errors.Join(tooMany...))
+		for _, want := range []string{"dispatch observation stack", "drain observation stack", "observation stack incomplete", "cause chain incomplete"} {
+			if strings.Count(out.String(), want) != 1 {
+				t.Fatalf("wanted one %q in diagnostic (verbose=%t): %s", want, verbose, out.String())
+			}
+		}
+		if strings.Count(out.String(), "connection closed (error text omitted)") != 2 ||
+			strings.Contains(out.String(), "private two:") != verbose {
+			t.Fatalf("lost shared cause or leaked verbose text (verbose=%t): %s", verbose, out.String())
+		}
 	}
 }
 

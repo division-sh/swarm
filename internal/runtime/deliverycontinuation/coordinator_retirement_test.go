@@ -29,6 +29,13 @@ type retirementOccurrence struct {
 	begin func(context.Context) (*worklifetime.Lease, error)
 }
 
+type failedDrainOccurrence struct {
+	worklifetime.Occurrence
+	err error
+}
+
+func (o failedDrainOccurrence) WaitForQuiescence(context.Context) error { return o.err }
+
 func (o retirementOccurrence) BeginStanding(ctx context.Context) (*worklifetime.Lease, error) {
 	return o.begin(ctx)
 }
@@ -320,6 +327,34 @@ func TestCoordinatorRetirementPreservesFatalDispatch(t *testing.T) {
 	awaitRetirementProof(t, entered)
 	retireWithoutWaiting(c)
 	assertRetirementResult(t, c, owner, reported, want, true)
+	t.Run("known_drain_failure_before_worker_join", func(t *testing.T) {
+		cause := errors.New("independent drain failure")
+		early := make(chan error, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		c := &Coordinator{workOwner: failedDrainOccurrence{owner, cause}, done: make(chan struct{}), retired: true,
+			earlyFailure: func(_ context.Context, err error) { early <- err }}
+		c.workers.Add(1)
+		release := sync.OnceFunc(c.workers.Done)
+		defer func() { release(); <-c.done }()
+		var finish func(int)
+		finish = func(depth int) {
+			if depth != 0 {
+				finish(depth - 1)
+				return
+			}
+			c.finish(ctx, cancel, nil, &shutdownFenceRefusal{cause: worklifetime.ErrAdmissionFenced}, true)
+		}
+		go finish(32)
+		select {
+		case err := <-early:
+			var observed *FailureObservation
+			if !errors.Is(err, cause) || !errors.As(err, &observed) || !observed.StackIncomplete || len(observed.PCs) != 24 {
+				t.Fatalf("wrong early drain failure: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("known drain error waited for worker join")
+		}
+	})
 
 	for _, cause := range []string{"scan", "dispatch"} {
 		t.Run("admission_closure/"+cause, func(t *testing.T) {
@@ -352,7 +387,7 @@ func TestCoordinatorRetirementPreservesFatalDispatch(t *testing.T) {
 				return Fatal(workerFailure)
 			})
 			reported := make(chan error, 2)
-			early := make(chan error, 1)
+			early := make(chan error, 4)
 			c, err := New(store, authority, owner, dispatcher, func(_ context.Context, err error) { reported <- err },
 				func(_ context.Context, err error) { early <- err })
 			if err != nil {
