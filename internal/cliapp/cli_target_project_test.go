@@ -61,6 +61,16 @@ func TestCLITargetProjectRefusesDeadAndAmbiguousWithoutFallingThrough(t *testing
 		t.Fatal(err)
 	}
 	opts := rootCommandOptions{invocationRoot: project, swarmDir: swarmDir, apiCommandClass: cliAPICommandClassControl}
+	peer := project.Path() + " "
+	if err := os.Mkdir(peer, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(peer) })
+	writeCLIAPITestContext(t, registry, "different-path", "live", server.URL, peer)
+	writeCLIAPITestContext(t, registry, "one", "live", server.URL, project.Path())
+	if target, err := resolveCLIAPITarget(opts, cliCommandConfig{}); err != nil || target.contextName != "one" {
+		t.Fatalf("distinct project paths must not be grouped: context=%q, %v", target.contextName, err)
+	}
 	writeCLIAPITestContext(t, registry, "one", "old", server.URL, project.Path())
 	if _, err := resolveCLIAPITarget(opts, cliCommandConfig{}); err == nil || !strings.Contains(err.Error(), "identity_mismatch") {
 		t.Fatalf("stale project should not fall through: %v", err)
