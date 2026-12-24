@@ -21924,7 +21924,7 @@ run_model:
       and customer instance, not the prompt or model. Rebind the checkpoint chain to the new session. Copy no source session,
       turn, provider session, audit, lease, retry or outcome. The initial empty-child check stays strict. Final activation
       admits only this fresh memory in addition to independently admitted work. An already entered agent is not seeded again.
-      The original must still be paused when the agent enters, or stopped with the conversation retained. If it resumed,
+      The original must be paused or terminal at agent entry. A stopped run may retain its cancelled session. If it resumed,
       refuse and tell the operator to fork again. A running agent may defer its history check only in the initial live preview;
       the drained plan and mutation must pass the full checks. No copy for an earlier point, including a named rows publication,
       run start, a missing agent or claude_cli.'
