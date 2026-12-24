@@ -880,7 +880,7 @@ func proveOrdinaryHTTPActivityStartupRecovery(t *testing.T, binary string, cutBi
 	writeReleaseFile(t, filepath.Join(source, "healthy/schema.yaml"), "inputs: [inbound.probe.raw]\n")
 	writeReleaseFile(t, filepath.Join(source, "healthy/events.yaml"), "health.observed:\n")
 	writeReleaseFile(t, filepath.Join(source, "healthy/nodes.yaml"), "observer:\n  inbound.probe.raw:\n    emit: {event: health.observed}\n  health.observed: {guard: true}\n")
-	writeReleaseFile(t, filepath.Join(source, "healthy/probe/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [execute code]}\n")
+	writeReleaseFile(t, filepath.Join(source, "healthy/probe/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
 	writeReleaseFile(t, filepath.Join(source, "healthy/probe/trigger.yaml"), `transport: webhook
 payload_object_required: true
 secret: {required: true}
