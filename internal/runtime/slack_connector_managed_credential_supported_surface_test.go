@@ -30,7 +30,7 @@ import (
 	"github.com/division-sh/swarm/tests/support/testutil/connectorapi"
 )
 
-func TestSlackBotTokenConnectorPackRoundTripThroughActivityJournal(t *testing.T) {
+func TestSlackManagedCredentialConnectorPackRoundTripThroughActivityJournal(t *testing.T) {
 	t.Run("postgres", func(t *testing.T) {
 		_, db, cleanup := testutil.StartPostgres(t)
 		t.Cleanup(cleanup)
