@@ -19,6 +19,37 @@ func validBundleHash(hexDigit string) string {
 	return "bundle-v2:sha256:" + strings.Repeat(hexDigit, 64)
 }
 
+func TestForkCommandRefusalRendersOneStateAfterReasons(t *testing.T) {
+	const state = "No run was paused by this command."
+	const point = "This run can't be forked at that point: the timers at that point cannot be restored exactly. Choose another point."
+	const records = "Swarm can't confirm its own records of this run, so it made no fork. Don't delete anything. Please report this with the name below.\nBUNDLE_DATA_INTEGRITY_ERROR\nhttps://github.com/division-sh/swarm/issues"
+	for _, tc := range []struct {
+		message, data, want string
+		code                int
+	}{
+		{"internal error", `{"correlation_id":"fork1","details":{"remediation":` + quotedForkRefusal(t, point+"\ninternal error\n"+state) + `}}`,
+			point + "\nJSON-RPC -32603: internal error (correlation_id=fork1)\n" + state, -32603},
+		{"Application error: RUN_NOT_FOUND", `{"code":"RUN_NOT_FOUND","details":{"run_id":"requested","remediation":` + quotedForkRefusal(t, "Application error: RUN_NOT_FOUND\n"+state) + `}}`,
+			"RUN_NOT_FOUND: Application error: RUN_NOT_FOUND (details: run_id=requested)\n" + state, -32001},
+		{"Application error: BUNDLE_DATA_INTEGRITY_ERROR", `{"code":"BUNDLE_DATA_INTEGRITY_ERROR","details":{"reason":"recreate the store and retry","remediation":` + quotedForkRefusal(t, records+"\n"+state) + `}}`,
+			records + "\n" + state, -32001},
+	} {
+		var got bytes.Buffer
+		if !writeForkRefusal(&got, &jsonRPCError{Code: tc.code, Message: tc.message, Data: json.RawMessage(tc.data)}) || got.String() != tc.want+"\n" {
+			t.Errorf("%s: refusal=%q, want %q", tc.message, got.String(), tc.want+"\n")
+		}
+	}
+}
+
+func quotedForkRefusal(t *testing.T, value string) string {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 func TestForkCommandReportsNoAnswerOnlyAfterSending(t *testing.T) {
 	const want = "The command ended before Swarm answered. It isn't known whether the fork was made, and the run that receives your messages may be paused. `swarm run list` shows your runs and which of them are paused. A fork can still appear for a moment after this, so look again before you try once more.\n"
 	for _, mode := range []string{"interrupted", "timeout", "before_send"} {

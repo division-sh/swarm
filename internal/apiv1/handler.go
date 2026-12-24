@@ -272,6 +272,9 @@ func (h *Handler) prepareRequest(raw []byte, transport, fallbackCorrelationID, a
 			return Request{}, &rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: rpcErr}
 		}
 		if rpcErr := validateParams(method, req.Params, req.CorrelationID); rpcErr != nil {
+			if req.Method == "run.fork" {
+				withForkUnpausedValidation(rpcErr)
+			}
 			return Request{}, &rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: rpcErr}
 		}
 	} else {
@@ -282,6 +285,13 @@ func (h *Handler) prepareRequest(raw []byte, transport, fallbackCorrelationID, a
 		}
 	}
 	return req, nil
+}
+
+func withForkUnpausedValidation(err *rpcError) {
+	data, _ := err.Data.(standardErrorData)
+	if details, ok := data.Details.(map[string]any); ok {
+		details["remediation"] = err.Message + "\n" + noRunPausedByFork
+	}
 }
 
 func (h *Handler) admitMethodTransport(methodName string, method apispec.Method, transport, correlationID string) *rpcError {
@@ -879,7 +889,7 @@ func (h *Handler) applicationError(code, correlationID string, retryable bool, d
 	}
 	return &rpcError{
 		Code:    numeric,
-		Message: "Application error: " + code,
+		Message: applicationErrorMessage(code),
 		Data: applicationErrorData{
 			Code:          code,
 			Details:       details,
@@ -888,6 +898,8 @@ func (h *Handler) applicationError(code, correlationID string, retryable bool, d
 		},
 	}
 }
+
+func applicationErrorMessage(code string) string { return "Application error: " + code }
 
 type authFailure struct {
 	status  int
