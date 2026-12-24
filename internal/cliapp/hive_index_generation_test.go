@@ -23,7 +23,7 @@ func TestGenerateHiveIndexRefusesEveryIncompatibleManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"root", "nested", "both", "mixed"} {
+	for _, mode := range []string{"root", "nested", "both", "mixed", "collision"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			writeManifest := func(folder, constraint string) {
@@ -56,6 +56,10 @@ func TestGenerateHiveIndexRefusesEveryIncompatibleManifest(t *testing.T) {
 					t.Fatal(err)
 				}
 				want = append(want, "Hive entry bad/entry: directory . has a manifest and no body or flow files")
+			}
+			if mode == "collision" {
+				writeManifest("collision/stripe", "*")
+				want = append(want, `Hive entry "stripe" is already a built-in provider`)
 			}
 			if mode != "root" {
 				writeManifest("messaging/notify", "*")

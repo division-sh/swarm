@@ -50,10 +50,12 @@ func GenerateHiveIndex(root string, descriptions io.Reader, out io.Writer) error
 	var refusals []error
 	err = walkHiveEntryDirectories(root, func(dir, label, name string) error {
 		if _, builtIn := base.Lookup(name); builtIn {
-			return fmt.Errorf("Hive entry %q is already a built-in provider", name)
+			refusals = append(refusals, fmt.Errorf("Hive entry %q is already a built-in provider", name))
+			return nil
 		}
 		if _, starter := admittedArchetypes[name]; starter || seen[name] {
-			return fmt.Errorf("Hive entry %q is a built-in starter or already listed", name)
+			refusals = append(refusals, fmt.Errorf("Hive entry %q is a built-in starter or already listed", name))
+			return nil
 		}
 		seen[name] = true
 		entry, err := generateHiveEntry(dir, label, name, publisher.Entries[name].Description, spec, platformFile, base)
