@@ -107,6 +107,9 @@ func releaseE2EImportAllowed(file, name, alias string) bool {
 		(name == "github.com/division-sh/swarm/tests/support/testutil/connectorapi" || name == "github.com/division-sh/swarm/tests/support/testutil/llmapi" || name == "github.com/division-sh/swarm/tests/support/testutil/mcpapi") {
 		return true
 	}
+	if file == "model_call_duration_test.go" && name == "github.com/division-sh/swarm/tests/support/testutil/llmapi" && alias == "" {
+		return true
+	}
 	if file == "provider_stop_handoff_test.go" && alias == "" &&
 		(name == "github.com/division-sh/swarm/tests/support/testutil/llmapi" || name == "github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting" ||
 			name == "github.com/division-sh/swarm/internal/store/storetest") {

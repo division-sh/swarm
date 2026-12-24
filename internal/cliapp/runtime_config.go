@@ -105,7 +105,6 @@ func defaultRuntimeConfig() (*config.Config, error) {
 			},
 			ClaudeCLI: config.ClaudeCLIConfig{
 				Command:      "claude",
-				Timeout:      time.Hour,
 				OutputFormat: "stream-json",
 			},
 			OpenAICompatible: config.OpenAICompatibleConfig{},

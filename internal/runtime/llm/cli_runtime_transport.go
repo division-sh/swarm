@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -19,6 +20,8 @@ import (
 
 const (
 	mcpContextTokenHeader = "X-SWARM-Context-Token"
+	// A call keeps its tools until it ends: its caller then releases the token.
+	mcpContextUntilReleased = time.Duration(math.MaxInt64)
 )
 
 type MCPHTTPBinding struct {
@@ -105,7 +108,7 @@ func BuildMCPHTTPBinding(ctx context.Context, cfg *config.Config, turns MCPTurnC
 		return MCPHTTPBinding{}, false, errors.New("mcp bridge gateway endpoint is invalid")
 	}
 	headers := map[string]string{"Authorization": "Bearer " + gateway.AuthToken()}
-	contextToken := turns.RegisterTurnContextWithCapabilitySurface(ctx, mcpContextTokenTTLForConfig(ctx, cfg), surface)
+	contextToken := turns.RegisterTurnContextWithCapabilitySurface(ctx, mcpContextUntilReleased, surface)
 	if strings.TrimSpace(contextToken) == "" {
 		return MCPHTTPBinding{}, false, errors.New("mcp turn context registration returned an empty token")
 	}

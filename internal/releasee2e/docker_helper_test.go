@@ -792,14 +792,18 @@ func validateReleaseDockerLabels(create releaseDockerCreate, bundleScope, kind, 
 		return fmt.Errorf("create %s has invalid or mismatched source projection identity", create.name)
 	}
 	if kind == "agent" {
+		flow := "worker"
+		if os.Getenv(fakeClaudeHeldCallEnv) != "" { // its flows are copies of worker
+			flow = create.labels["dev.swarm.agent_flow_scope_key"]
+		}
 		wantIdentityLabels := map[string]string{
 			"dev.swarm.agent_id":                 "release-worker",
-			"dev.swarm.agent_name_owner":         "swarm://worker/release-worker",
+			"dev.swarm.agent_name_owner":         "swarm://" + flow + "/release-worker",
 			"dev.swarm.agent_name_source":        "declared",
 			"dev.swarm.agent_route_presence":     "present",
-			"dev.swarm.agent_flow_scope_key":     "worker",
-			"dev.swarm.agent_flow_instance_id":   "worker",
-			"dev.swarm.agent_flow_instance_path": "worker",
+			"dev.swarm.agent_flow_scope_key":     flow,
+			"dev.swarm.agent_flow_instance_id":   flow,
+			"dev.swarm.agent_flow_instance_path": flow,
 		}
 		for key, want := range wantIdentityLabels {
 			allowed[key] = true
@@ -1504,6 +1508,9 @@ func runFakeClaudeTurn(root string, invocation fakeClaudeInvocation) int {
 	if os.Getenv(releaseResourceReadEnv) == "1" {
 		return runResourceReadClaudeTurn(root, invocation)
 	}
+	if hold, err := time.ParseDuration(os.Getenv(fakeClaudeHeldCallEnv)); err == nil {
+		return runHeldClaudeTurn(root, invocation, hold)
+	}
 	client := &http.Client{Timeout: 15 * time.Second}
 	if _, err := fakeMCPCall(client, invocation.hostMCPURL, invocation.headers, "initialize", map[string]any{
 		"protocolVersion": "2025-03-26",
@@ -1852,7 +1859,7 @@ func recordFakeDocker(root string, record fakeDockerRecord) {
 }
 
 func recordUniqueFakeDocker(root string, record fakeDockerRecord) bool {
-	if os.Getenv(releaseResourceReadEnv) == "1" {
+	if os.Getenv(releaseResourceReadEnv) == "1" || os.Getenv(fakeClaudeHeldCallEnv) != "" {
 		recordFakeDocker(root, record)
 		return true
 	}

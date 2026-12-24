@@ -222,15 +222,19 @@ func assertJoinedUpgradeRejectsRemovedHandler(t *testing.T, s *joinedRetainedSce
 }
 
 // Ordinary TLS trust and CONNECT proxy configuration reach the existing double
-// from unmodified child binaries. Only the synthetic Telegram endpoint is routed.
+// from unmodified child binaries. Only the one synthetic host is routed.
 func joinedTelegramTransport(t *testing.T, root string, provider *telegramapi.Double) []string {
+	return syntheticTLSTransport(t, root, "api.telegram.org", provider)
+}
+
+func syntheticTLSTransport(t *testing.T, root, host string, provider http.Handler) []string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	certificate := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "synthetic Telegram"},
-		DNSNames: []string{"api.telegram.org"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+	certificate := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "synthetic " + host},
+		DNSNames: []string{host}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, &key.PublicKey, key)
@@ -241,14 +245,14 @@ func joinedTelegramTransport(t *testing.T, root string, provider *telegramapi.Do
 	upstream.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MinVersion: tls.VersionTLS12}
 	upstream.StartTLS()
 	t.Cleanup(upstream.Close)
-	ca := filepath.Join(root, "synthetic-telegram-ca.pem")
+	ca := filepath.Join(root, "synthetic-ca.pem")
 	writeReleaseFile(t, ca, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
 	var mu sync.Mutex
 	connections := map[net.Conn]bool{}
 	var joined sync.WaitGroup
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect || r.Host != "api.telegram.org:443" {
-			http.Error(w, "fixture proxy refuses non-Telegram traffic", http.StatusForbidden)
+		if r.Method != http.MethodConnect || r.Host != host+":443" {
+			http.Error(w, "fixture proxy refuses other traffic", http.StatusForbidden)
 			return
 		}
 		remote, err := net.Dial("tcp", upstream.Listener.Addr().String())

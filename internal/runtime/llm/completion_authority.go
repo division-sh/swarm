@@ -114,6 +114,26 @@ func completionProviderContext(caller, heartbeat context.Context) (context.Conte
 	}
 }
 
+// nonAgentCompletionTimeout bounds the calls that no agent's turn_timeout can
+// bound: context compaction and an operator's fork chat.
+const nonAgentCompletionTimeout = 2 * time.Minute
+
+func isAgentModelCall(attempt runtimeeffects.Attempt) bool {
+	return attempt.Authority.Kind != runtimeeffects.AuthorityConversationForkChat &&
+		attempt.Authority.CompletionRequest.Purpose != runtimeeffects.ContextCompactionPurpose
+}
+
+// completionHTTPContext adds no bound to an agent's call: only turn_timeout,
+// a stop or the loss of the claim ends it.
+func completionHTTPContext(caller, heartbeat context.Context, attempt runtimeeffects.Attempt) (context.Context, func()) {
+	provider, stop := completionProviderContext(caller, heartbeat)
+	if isAgentModelCall(attempt) {
+		return provider, stop
+	}
+	bounded, cancel := context.WithTimeout(provider, nonAgentCompletionTimeout)
+	return bounded, func() { cancel(); stop() }
+}
+
 const completionContinuationVersion = "provider-response-continuation.v1"
 
 type completionProjection struct {

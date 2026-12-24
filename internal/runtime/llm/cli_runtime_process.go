@@ -45,7 +45,7 @@ func (r *ClaudeCLIRuntime) runWithPreparedInput(ctx context.Context, args []stri
 	}
 	attempt := dispatch.handle
 	dispatch.callerCtx = ctx
-	timeout := r.effectiveCLITimeout(ctx)
+	timeout := claudeCallTimeout(ctx, r.cfg, attempt.Attempt())
 	if _, err := requireClaudeExecutionTarget(target); err != nil {
 		return nil, returnClaudeAttemptFailure(ctx, attempt, runtimeeffects.StateTerminalFailure, err, "resolve_execution_target", map[string]any{"prelaunch": true})
 	}
@@ -73,7 +73,10 @@ func (r *ClaudeCLIRuntime) runWithPreparedInput(ctx context.Context, args []stri
 
 	providerCtx, stopProvider := completionProviderContext(ctx, heartbeatCtx)
 	defer stopProvider()
-	runCtx, cancel := context.WithTimeout(providerCtx, timeout)
+	runCtx, cancel := providerCtx, func() {}
+	if timeout > 0 {
+		runCtx, cancel = context.WithTimeout(providerCtx, timeout)
+	}
 	defer cancel()
 
 	cmd, err := r.buildCommand(runCtx, args, target)
@@ -331,6 +334,15 @@ func readStreamLines(rc io.ReadCloser, monitor MonitorTurnWriter, stderr bool) [
 	return lines
 }
 
+// claudeCallTimeout is zero, meaning no bound, for an agent's call unless
+// llm.claude_cli.timeout is set. The startup probe and fork chat stay bounded.
+func claudeCallTimeout(ctx context.Context, cfg *config.Config, attempt runtimeeffects.Attempt) time.Duration {
+	if isAgentModelCall(attempt) && (cfg == nil || cfg.LLM.ClaudeCLI.Timeout <= 0) {
+		return 0
+	}
+	return effectiveCLITimeoutForConfig(ctx, cfg)
+}
+
 func (r *ClaudeCLIRuntime) effectiveCLITimeout(ctx context.Context) time.Duration {
 	return effectiveCLITimeoutForConfig(ctx, r.cfg)
 }
@@ -341,7 +353,7 @@ func effectiveCLITimeoutForConfig(ctx context.Context, cfg *config.Config) time.
 		timeout = cfg.LLM.ClaudeCLI.Timeout
 	}
 	if timeout <= 0 {
-		timeout = 120 * time.Second
+		timeout = time.Hour
 	}
 	// Global/no-entity agents routinely run deeper research loops; apply a floor
 	// to prevent repeated hard-kill timeouts at the process layer.

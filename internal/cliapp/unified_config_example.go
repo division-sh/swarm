@@ -48,7 +48,7 @@ func unifiedConfigExampleEntries() []unifiedConfigExampleEntry {
 		e("llm.provider_limits.anthropic.max_concurrency_max_wait", "30s", "Maximum wait for provider-wide concurrency limiting."),
 		e("llm.provider_limits.anthropic.models.claude-sonnet-5-6.rate_limit", "10/m", "Model-specific request rate limit."),
 		e("llm.provider_limits.anthropic.models.claude-sonnet-5-6.rate_limit_max_wait", "30s", "Maximum wait for model-specific rate limiting."),
-		e("llm.claude_cli.timeout", "1h", "Claude CLI request timeout."),
+		e("llm.claude_cli.timeout", "1h", "Optional limit for one Claude CLI call; unset, only turn_timeout ends an agent's call."),
 		e("llm.claude_cli.output_format", "stream-json", "Claude CLI output format."),
 		e("budget.global_monthly_cap", "0", "Global monthly budget cap; zero leaves enforcement disabled."),
 		e("budget.per_entity_monthly_cap", "0", "Per-entity monthly budget cap; zero leaves enforcement disabled."),

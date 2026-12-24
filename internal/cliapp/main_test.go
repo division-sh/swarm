@@ -1448,7 +1448,7 @@ func TestDefaultRuntimeConfig_IgnoresRetiredRuntimeLLMConfigEnv(t *testing.T) {
 		t.Fatalf("session defaults = %#v, want built-ins", cfg.LLM.Session)
 	}
 	if cfg.LLM.ClaudeCLI.Command != "claude" ||
-		cfg.LLM.ClaudeCLI.Timeout != time.Hour ||
+		cfg.LLM.ClaudeCLI.Timeout != 0 || // no bound that nobody set
 		cfg.LLM.ClaudeCLI.OutputFormat != "stream-json" {
 		t.Fatalf("claude_cli defaults = %#v, want built-ins", cfg.LLM.ClaudeCLI)
 	}

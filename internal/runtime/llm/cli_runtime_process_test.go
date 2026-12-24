@@ -449,3 +449,38 @@ func TestEffectiveCLITimeoutForConfigIgnoresRetiredEnvAndPreservesActorFloor(t *
 		t.Fatalf("timeout for entity actor = %v, want config timeout", got)
 	}
 }
+
+func TestOnlyAgentModelCallsHaveNoBuiltInBound(t *testing.T) {
+	configured := &config.Config{}
+	configured.LLM.ClaudeCLI.Timeout = 45 * time.Second
+	for name, tc := range map[string]struct {
+		authority runtimeeffects.Authority
+		bounded   bool
+	}{
+		"agent":              {runtimeeffects.Authority{Kind: runtimeeffects.AuthorityNormalAgent}, false},
+		"selected fork":      {runtimeeffects.Authority{Kind: runtimeeffects.AuthoritySelectedContractFork}, false},
+		"fork chat":          {runtimeeffects.Authority{Kind: runtimeeffects.AuthorityConversationForkChat}, true},
+		"context compaction": {runtimeeffects.Authority{Kind: runtimeeffects.AuthorityNormalAgent, CompletionRequest: runtimeeffects.CompletionRequest{Purpose: runtimeeffects.ContextCompactionPurpose}}, true},
+	} {
+		attempt := runtimeeffects.Attempt{Authority: tc.authority}
+		ctx, stop := completionHTTPContext(context.Background(), context.Background(), attempt)
+		_, bounded := ctx.Deadline()
+		stop()
+		if bounded != tc.bounded {
+			t.Errorf("%s HTTP call bounded = %t, want %t", name, bounded, tc.bounded)
+		}
+		if got := claudeCallTimeout(context.Background(), &config.Config{}, attempt); (got > 0) != tc.bounded {
+			t.Errorf("%s Claude call without llm.claude_cli.timeout = %s", name, got)
+		}
+		if got := claudeCallTimeout(context.Background(), configured, attempt); got != 45*time.Second {
+			t.Errorf("%s Claude call = %s, want the configured 45s", name, got)
+		}
+	}
+	runtime := &ClaudeCLIRuntime{cfg: &config.Config{}}
+	if got := runtime.effectiveCLITimeout(context.Background()); got != time.Hour {
+		t.Errorf("startup probe bound = %s, want the unchanged 1h", got)
+	}
+	if long, silent := conversationWatchdogThresholds(runtime.effectiveCLITimeout(context.Background())); long != 2*time.Minute || silent != 4*time.Minute {
+		t.Errorf("watchdog notes after %s and %s, want the unchanged 2m and 4m", long, silent)
+	}
+}
