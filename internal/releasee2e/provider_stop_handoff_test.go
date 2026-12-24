@@ -813,7 +813,7 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	cutBinary := sync.OnceValue(func() string { return buildOwnedMockLifecycleBinary(t, root) })
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result",
-			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "removed_handler", "result_schema_changed", "replaced_activity", "unstarted"} {
+			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "changed_publication_error", "removed_handler", "result_schema_changed", "replaced_activity", "unstarted"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut, false)
 			})
@@ -1248,6 +1248,7 @@ event_name: {literal: raw}
 			restore := replaceActivityUpgradeFixture(t, source)
 			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, started, readAttempt, false, "send.failed", "send.succeeded")
 			restore()
+			proveStrandedActivityOutcomeRefusesUpgrade(t, ctx, options, inspection, run, hash, started, readAttempt, "removed_handler", false)
 			writeReleaseFile(t, readme, "Unrelated change before the first call.\n")
 		}
 		if calls.Load() != 0 {
@@ -1401,7 +1402,11 @@ event_name: {literal: raw}
 			t.Fatal(err)
 		}
 	}
+	var intermediateHash string
 	if cut == "publication_error" {
+		if changedSource {
+			writeReleaseFile(t, filepath.Join(source, "README.md"), "First unrelated source edit before recovery.\n")
+		}
 		removeFault := blockActivityResultPublication(t, ctx, backend, location, run, false)
 		failed := startReleaseServe(t, options)
 		ready, done := context.WithTimeout(ctx, goldenStartupTimeout)
@@ -1415,6 +1420,12 @@ event_name: {literal: raw}
 		case <-failed.exited:
 		default:
 			t.Fatal("publication refusal did not end startup")
+		}
+		if changedSource {
+			intermediateHash = activityRecoveryStoredBundle(t, inspection, run)
+			if intermediateHash == hash {
+				t.Fatal("interrupted startup did not commit the first source change")
+			}
 		}
 		removeFault()
 	}
@@ -1439,15 +1450,15 @@ event_name: {literal: raw}
 		writeReleaseFile(t, filepath.Join(source, "README.md"), "Unrelated source edit after the exact activity cut.\n")
 	}
 	if cut == "removed_handler" || cut == "result_schema_changed" || cut == "replaced_activity" {
-		proveStrandedActivityOutcomeRefusesUpgrade(t, ctx, options, inspection, run, hash, prior, readAttempt, cut)
+		proveStrandedActivityOutcomeRefusesUpgrade(t, ctx, options, inspection, run, hash, prior, readAttempt, cut, true)
 	}
 	var recovered fullLifecycleEvent
 	for restart := 1; restart <= 2; restart++ {
 		p = start()
 		if changedSource {
 			current := goldenServedBundleHash(t, p.rpc, "live")
-			if current == hash {
-				t.Fatal("restart did not load the changed source")
+			if current == hash || current == intermediateHash {
+				t.Fatal("restart did not load the latest changed source")
 			}
 			waitForFullLifecycleStandingRun(t, p.rpc, current, run)
 		}
@@ -1523,7 +1534,7 @@ func isPausedStepStillWorking(err error, runID string) bool {
 		refusal.retryable && refusal.runID == runID && refusal.currentStatus == "paused"
 }
 
-func proveStrandedActivityOutcomeRefusesUpgrade[T any](t *testing.T, ctx context.Context, options releaseProcessSpec, inspection storetest.ReleaseProcessReadOnlyInspection, run, hash string, prior T, readAttempt func(context.Context) (T, bool, error), cut string) {
+func proveStrandedActivityOutcomeRefusesUpgrade[T any](t *testing.T, ctx context.Context, options releaseProcessSpec, inspection storetest.ReleaseProcessReadOnlyInspection, run, hash string, prior T, readAttempt func(context.Context) (T, bool, error), cut string, wantAttempt bool) {
 	t.Helper()
 	if cut == "replaced_activity" {
 		defer replaceActivityUpgradeFixture(t, options.Source)()
@@ -1550,6 +1561,10 @@ func proveStrandedActivityOutcomeRefusesUpgrade[T any](t *testing.T, ctx context
 		}
 		writeReleaseFile(t, eventPath, withoutMarker)
 		defer writeReleaseFile(t, eventPath, string(events))
+	}
+	if !wantAttempt {
+		proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, false, result, "outcome handler removed")
+		return
 	}
 	proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, result)
 }
@@ -1600,6 +1615,13 @@ func proveActivityUpgradeRefusal[T any](t *testing.T, ctx context.Context, optio
 	if actual, found, err := readAttempt(ctx); err != nil || found != wantAttempt || !reflect.DeepEqual(prior, actual) {
 		t.Fatalf("upgrade refusal changed the original attempt: found=%t, err=%v", found, err)
 	}
+	if stored := activityRecoveryStoredBundle(t, inspection, run); stored != hash {
+		t.Fatalf("refusal moved run %s: %s", run, stored)
+	}
+}
+
+func activityRecoveryStoredBundle(t *testing.T, inspection storetest.ReleaseProcessReadOnlyInspection, run string) string {
+	t.Helper()
 	rows, err := storetest.DecodeSelectedForkSnapshotRows(providerCrashFullRows(t, inspection)["runs"])
 	if err != nil {
 		t.Fatal(err)
@@ -1608,13 +1630,14 @@ func proveActivityUpgradeRefusal[T any](t *testing.T, ctx context.Context, optio
 		id, _ := row["run_id"].Text()
 		if id == run {
 			stored, err := row["bundle_hash"].Text()
-			if err != nil || stored != hash {
-				t.Fatalf("refusal moved run %s: %s (%v)", run, stored, err)
+			if err != nil || stored == "" {
+				t.Fatalf("run %s has no stored bundle: %s (%v)", run, stored, err)
 			}
-			return
+			return stored
 		}
 	}
-	t.Fatalf("refusal removed run %s", run)
+	t.Fatalf("no stored run %s", run)
+	return ""
 }
 
 func bindActivityRecoverySnapshot[T any](inspection storetest.ReleaseProcessReadOnlyInspection, id string, read func(context.Context, storetest.ReleaseProcessReadOnlyInspection, string) (T, bool, error)) func(context.Context) (T, bool, error) {
