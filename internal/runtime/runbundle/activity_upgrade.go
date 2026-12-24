@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/division-sh/swarm/internal/runtime/contracts"
+	"github.com/division-sh/swarm/internal/runtime/core/identity"
 	"github.com/division-sh/swarm/internal/runtime/core/pinrouting"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
@@ -60,20 +61,7 @@ func (c *upgradeCheck) activity(work UpgradeActivity, bundleHash string, moved, 
 	} else if !work.Started || observeOpen {
 		outcomes = append(outcomes, intent.SuccessEvent)
 	}
-	pinned := intent.BundleHash != "" || intent.WorkflowVersion != "" || work.ApprovalCard != ""
-	channel := intent.NativeSessionTarget != "" || intent.PlanGeneration.Valid() || intent.ChannelActivationGeneration.Valid()
-	canMoveHandler := !channel && (work.Started || !pinned)
-	if !slices.ContainsFunc(contracts.ActivitySitesForNode(node, c.candidate.ExecutableNodeEventHandlers(node)), func(site contracts.ActivitySite) bool {
-		return site.Spec.ID == intent.ActivityID && (canMoveHandler || site.HandlerEventKey == intent.HandlerEventKey) &&
-			(work.Started || site.Spec.Tool == intent.Tool)
-	}) {
-		reason := "restore the activity in the old files, start, and remove it once its outcome is handled"
-		if bundle, ok := semanticview.Bundle(c.candidate); ok && slices.ContainsFunc(bundle.ActivitySites(), func(site contracts.ActivitySite) bool {
-			return site.Node.FlowPath() == node.FlowPath() && site.Spec.ID == intent.ActivityID &&
-				(!site.Node.Equal(node) || site.HandlerEventKey != intent.HandlerEventKey)
-		}) {
-			reason = "activity no longer stands under " + intent.HandlerEventKey + " on node " + node.NodeID() + "; put it back, start, and move it once its outcome is handled"
-		}
+	if reason := activityPlacementBlocker(c.candidate, node, work); reason != "" {
 		for _, event := range outcomes {
 			add(event+": "+reason+" (continue the run if paused)", "nodes", "")
 		}
@@ -85,6 +73,26 @@ func (c *upgradeCheck) activity(work UpgradeActivity, bundleHash string, moved, 
 		}
 	}
 	return nil
+}
+
+func activityPlacementBlocker(candidate semanticview.Source, node identity.ExecutableNode, work UpgradeActivity) string {
+	intent := work.Intent
+	pinned := intent.BundleHash != "" || intent.WorkflowVersion != "" || work.ApprovalCard != ""
+	channel := intent.NativeSessionTarget != "" || intent.PlanGeneration.Valid() || intent.ChannelActivationGeneration.Valid()
+	canMoveHandler := !channel && (work.Started || !pinned)
+	if slices.ContainsFunc(contracts.ActivitySitesForNode(node, candidate.ExecutableNodeEventHandlers(node)), func(site contracts.ActivitySite) bool {
+		return site.Spec.ID == intent.ActivityID && (canMoveHandler || site.HandlerEventKey == intent.HandlerEventKey) &&
+			(work.Started || site.Spec.Tool == intent.Tool)
+	}) {
+		return ""
+	}
+	if bundle, ok := semanticview.Bundle(candidate); ok && slices.ContainsFunc(bundle.ActivitySites(), func(site contracts.ActivitySite) bool {
+		return site.Node.FlowPath() == node.FlowPath() && site.Spec.ID == intent.ActivityID &&
+			(!site.Node.Equal(node) || site.HandlerEventKey != intent.HandlerEventKey)
+	}) {
+		return "activity no longer stands under " + intent.HandlerEventKey + " on node " + node.NodeID() + "; put it back, start, and move it once its outcome is handled"
+	}
+	return "restore the activity in the old files, start, and remove it once its outcome is handled"
 }
 
 func (c *upgradeCheck) activityOutcome(flow, event, tool string, add func(string, string, string), before, after *activityUpgradeDeclarations) error {
