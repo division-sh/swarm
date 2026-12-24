@@ -16,6 +16,7 @@ const (
 	forkWorkExpired          = "the wait for the fork's work ran out"
 	forkWorkInterrupted      = "the fork's work was interrupted"
 	forkWorkFailed           = "Swarm could not finish the required work before activation"
+	forkMemorySourceResumed  = "the original resumed before its memory was copied. Fork it again"
 	ForkIssueExecutor        = "Swarm could not prepare the fork's executor"
 	ForkClaimExecutor        = "Swarm could not claim the fork's executor"
 	ForkPrepareChild         = "Swarm could not prepare the copied run"
@@ -79,6 +80,10 @@ func collectForkFailure(cause error, fallback string, reasons *[]string) {
 
 func specificForkFailure(cause error) string {
 	switch typed := cause.(type) {
+	case *RefusalError:
+		if typed.Name == RefusalSourceResumedDuringCopy {
+			return forkMemorySourceResumed
+		}
 	case *failures.RunForkPublicationConflict:
 		return forkWriterChanged
 	case *failures.Error:
@@ -113,7 +118,7 @@ func (f ForkOperationFailure) PreactivationReason() (reason string, report bool)
 			ForkIssueExecutor, ForkClaimExecutor, ForkPublishInput, ForkDispatchInput, ForkSettleWork, ForkActivateChild,
 			ForkPrepareChild, ForkAttachChild, ForkCheckEarlierWork, ForkReleaseRuntime:
 			report = true
-		case forkWorkExpired, forkWorkInterrupted:
+		case forkWorkExpired, forkWorkInterrupted, forkMemorySourceResumed:
 		default:
 			return "", false
 		}

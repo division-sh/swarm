@@ -401,7 +401,7 @@ func (p *PreparedSelectedFork) cleanupExecutionFailure(ctx context.Context, stor
 		return cause
 	}
 	if operation != nil {
-		failure := runfork.ForkOperationFailure{Code: "selected_execution_failed", Reason: cause.Error()}
+		failure := runfork.NewPreactivationFailure(cause)
 		if err := p.settleConstructionFailure(context.WithoutCancel(ctx), store, forkRunID, failure, false); err != nil {
 			return errors.Join(cause, fmt.Errorf("retain failed selected-contract fork %s: %w", forkRunID, err))
 		}
