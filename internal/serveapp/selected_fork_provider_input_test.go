@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
+	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
 func TestSelectedForkTelegramInputBothStores(t *testing.T) {
@@ -326,6 +329,96 @@ func TestSelectedForkProviderInputBothStores(t *testing.T) {
 			if len(servedClockEvents(t, rt.Endpoint, startCut, "inbound.simple.raw")) != 0 ||
 				len(servedClockEvents(t, rt.Endpoint, startCut, "message.seen")) != 0 {
 				t.Fatal("start cut replayed a later customer input")
+			}
+		})
+	}
+}
+
+func TestSelectedForkWaitingProviderInputBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			root, secret := servedForkWebhook(t)
+			write := func(name, text string) { writeWorkflowValidationFixtureFile(t, filepath.Join(root, name), text) }
+			write("schema.yaml", "stages: []\ninputs: [task.requested, inbound.simple.raw]\noutputs: [inbound.simple.raw]\n")
+			write("events.yaml", "task.requested:\n  note: text\n")
+			write("agents.yaml", "worker:\n  role: worker\n  intent: {inline: Answer the request.}\n  model: regular\n  subscriptions: [task.requested, inbound.simple.raw]\n")
+			if err := os.Remove(filepath.Join(root, "nodes.yaml")); err != nil {
+				t.Fatal(err)
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			const key = "waiting-input-model"
+			model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", key, func(req llmapi.Request) (llmapi.Reply, error) {
+				if req.Number == 2 {
+					close(entered)
+					<-release
+				}
+				return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "fixture", Text: "reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1}, nil
+			})
+			store, err := credentials.NewFileStore(os.Getenv("SWARM_CREDENTIALS_FILE"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Set(t.Context(), "OPENAI_COMPATIBLE_API_KEY", key); err != nil {
+				t.Fatal(err)
+			}
+			opts, start := clockDeploymentHarness(t, backend, root)
+			config, err := os.ReadFile(opts.ConfigPath)
+			if err != nil || !strings.Contains(string(config), "  backend: anthropic\n") {
+				t.Fatalf("read fixture configuration: %v", err)
+			}
+			writeWorkflowValidationFixtureFile(t, opts.ConfigPath, strings.Replace(string(config), "  backend: anthropic\n",
+				fmt.Sprintf("  backend: openai_compatible\n  openai_compatible: {base_url: %q}\n  models:\n    regular: {openai_compatible: fixture}\n", model.URL+"/v1"), 1))
+			process, rt := start()
+			stop := func() {
+				unblock()
+				if code := process.stop(); code != 0 {
+					t.Fatalf("serve exit=%d: %s", code, process.outputString())
+				}
+			}
+			defer stop()
+			publish := func(note string) servedEventPublishRPCResult {
+				return requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{
+					"bundle_hash": rt.BundleHash, "event_name": "task.requested",
+					"payload": map[string]any{"note": note}, "idempotency_key": note,
+				})
+			}
+			initial := publish("original")
+			a9RequireRootIngressSettlement(t, rt.Endpoint, initial.RunID, initial.EventID)
+			if slow := publish("slow"); slow.RunID != initial.RunID {
+				t.Fatal("slow task escaped the original")
+			}
+			select {
+			case <-entered:
+			case <-time.After(servedProofPollDeadline):
+				t.Fatal("agent did not enter the slow turn")
+			}
+			url := strings.TrimSuffix(rt.Endpoint, "/v1/rpc") + "/webhooks/flow/simple"
+			status, raw := a9PostSignedRawIngress(t, url, secret, `{"delivery_id":"waiting"}`)
+			var receipt responsesChannelReceipt
+			if status != http.StatusAccepted || json.Unmarshal(raw, &receipt) != nil || len(receipt.EventIDs) != 1 || receipt.RunID != initial.RunID {
+				t.Fatalf("webhook: %d %s", status, raw)
+			}
+			point := receipt.EventIDs[0]
+			assertForkInputStatus(t, rt.Endpoint, initial.RunID, point, "pending")
+			timer := time.AfterFunc(8*time.Second, unblock)
+			_, stderr, code := runServedCLICommand(t, rt.Endpoint, []string{"run", "fork", initial.RunID, "--at-event", point})
+			timer.Stop()
+			unblock()
+			if code != 3 || !strings.Contains(stderr, "a waiting delivery cannot be restored at that point") ||
+				!strings.Contains(stderr, "Run "+initial.RunID+" was not paused by this command.") {
+				t.Fatalf("waiting input: exit=%d stderr=%s", code, stderr)
+			}
+			for i := range 3 {
+				if i != 0 {
+					stop()
+					process, rt = start()
+				}
+				requireServedRunStatus(t, rt.Endpoint, initial.RunID, "live")
+				a9RequireRootIngressSettlement(t, rt.Endpoint, initial.RunID, point)
+				if len(model.Requests()) != 3 || len(servedClockEvents(t, rt.Endpoint, initial.RunID, "inbound.simple.raw")) != 1 {
+					t.Fatalf("expected one slow turn and one webhook answer, got %d calls", len(model.Requests()))
+				}
 			}
 		})
 	}
