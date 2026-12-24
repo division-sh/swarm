@@ -153,9 +153,21 @@ func runControlRunCommand(ctx context.Context, out, errOut io.Writer, args []str
 			fmt.Fprintf(errOut, "unsupported all-runs control action %q\n", opts.action)
 			return commandExitError{code: controlCommandExitCodeRuntimeError}
 		}
-		if err := callControlOK(ctx, client, opts.allMethod, controlRunParams("", idempotencyKey)); err != nil {
+		var result struct {
+			controlCommandOKResult
+			RestartRequired bool `json:"restart_required"`
+		}
+		err := client.call(ctx, opts.allMethod, controlRunParams("", idempotencyKey), &result)
+		if err == nil && !result.OK {
+			err = fmt.Errorf("malformed %s result: ok must be true", opts.allMethod)
+		}
+		if err != nil {
 			writeCLIAPIError(errOut, err)
 			return commandExitError{code: controlCommandErrorExitCode(err)}
+		}
+		if opts.allMethod == controlCommandRuntimeResumeMethod && result.RestartRequired {
+			fmt.Fprintln(out, "The pause is lifted. Work continues after a restart of Swarm.")
+			return nil
 		}
 		writeControlOK(out, opts.action, "runtime", "")
 		return nil
