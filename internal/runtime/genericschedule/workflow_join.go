@@ -57,6 +57,10 @@ func workflowJoinAdmissionCommand(handle timeridentity.TimerHandle, fireAt time.
 	if err != nil {
 		return AdmissionCommand{}, err
 	}
+	source, err = source.WithLife(entry.Life)
+	if err != nil {
+		return AdmissionCommand{}, err
+	}
 	payload, err := canonicaljson.FromGo(handle.PayloadMetadata())
 	if err != nil {
 		return AdmissionCommand{}, err
