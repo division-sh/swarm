@@ -1,6 +1,7 @@
 package cliapp
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -14,10 +15,29 @@ func bindCLIAPIConnectionFlagsWithClass(cmd *cobra.Command, opts *rootCommandOpt
 	if opts != nil {
 		opts.apiCommandClass = class
 		opts.apiCommandName = strings.TrimSpace(commandName)
+		opts.apiTargetNotice = nil
+		if class == cliAPICommandClassReadOnly {
+			opts.apiTargetNotice = func(target cliAPITargetResolution) {
+				writeCLIForeignContextNotice(cmd, target)
+			}
+		}
 	}
 	cmd.Flags().StringVar(&opts.apiServer, "api-server", "", "Swarm API server base URL")
 	bindCLIAPITokenFileFlag(cmd, opts)
 	cmd.Flags().StringVar(&opts.contextName, "context", "", "Local Swarm context descriptor name")
+}
+
+func writeCLIForeignContextNotice(cmd *cobra.Command, target cliAPITargetResolution) {
+	if target.source != cliAPISelectedContextSource || target.invocationProject == "" ||
+		target.projectRoot == "" || target.projectRoot == target.invocationProject {
+		return
+	}
+	for _, mode := range []string{cliOutputJSONFlag, cliOutputQuietFlag, cliOutputYAMLFlag} {
+		if enabled, _ := cmd.Flags().GetBool(mode); enabled {
+			return
+		}
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "Using another project's server at %s. Pass --context or --api-server to choose a target explicitly.\n", cliTargetDisplayAddress(target.rpcEndpoint))
 }
 
 func bindCLIAPITokenFileFlag(cmd *cobra.Command, opts *rootCommandOptions) {
