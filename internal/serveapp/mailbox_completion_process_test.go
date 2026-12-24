@@ -65,39 +65,40 @@ func TestMailboxCompletionServeProcessHelper(t *testing.T) {
 	opts.WorkspaceBackend, opts.WorkspaceBackendSet = "host", true
 	opts.SelfCheck, opts.Verbose = true, true
 	opts.Output, opts.ErrorOutput = os.Stdout, os.Stderr
-	if request.Barrier {
+	if request.Barrier && (request.SelectionCut == "mailbox.card_decided" || request.SelectionCut == "t/compute.rejected" || request.SelectionCut == "agent_begun") {
 		ready, release := os.NewFile(3, "mailbox-committed"), os.NewFile(4, "mailbox-release")
 		defer ready.Close()
 		defer release.Close()
-		if request.SelectionCut == "mailbox.card_decided" || request.SelectionCut == "t/compute.rejected" || request.SelectionCut == "agent_begun" {
-			opts.TestLifecycleProbe = mailboxPersistedCut{request.SelectionCut, ready, release}
-		} else {
-			opts.TestWorkflowNodeHandlerStartHook = func(_ context.Context, _ string, event events.Event) error {
-				if request.SelectionCut != "" {
-					if string(event.Type()) != request.SelectionCut {
-						return nil
-					}
-				} else {
-					if event.Type() != "work.completed" {
-						return nil
-					}
-					payload, err := canonicaljson.Decode(event.Payload())
-					if err != nil {
-						return err
-					}
-					value, _ := payload.Lookup("result")
-					result, _ := value.String()
-					if result != "approved" {
-						return nil
-					}
+		opts.TestLifecycleProbe = mailboxPersistedCut{request.SelectionCut, ready, release}
+	} else if request.Barrier {
+		ready, release := os.NewFile(3, "mailbox-committed"), os.NewFile(4, "mailbox-release")
+		defer ready.Close()
+		defer release.Close()
+		opts.TestWorkflowNodeHandlerStartHook = func(_ context.Context, _ string, event events.Event) error {
+			if request.SelectionCut != "" {
+				if string(event.Type()) != request.SelectionCut {
+					return nil
 				}
-				if _, err := ready.Write([]byte{1}); err != nil {
+			} else {
+				if event.Type() != "work.completed" {
+					return nil
+				}
+				payload, err := canonicaljson.Decode(event.Payload())
+				if err != nil {
 					return err
 				}
-				var signal [1]byte
-				_, err := io.ReadFull(release, signal[:])
+				value, _ := payload.Lookup("result")
+				result, _ := value.String()
+				if result != "approved" {
+					return nil
+				}
+			}
+			if _, err := ready.Write([]byte{1}); err != nil {
 				return err
 			}
+			var signal [1]byte
+			_, err := io.ReadFull(release, signal[:])
+			return err
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -182,7 +183,7 @@ func mailboxCompletionProcessHarness(t *testing.T, backend, root string) (func(b
 	return mailboxCompletionProcessHarnessWithSelectionCut(t, backend, root, "")
 }
 
-func mailboxCompletionProcessHarnessWithSelectionCut(t *testing.T, backend, root, cut string, configure ...func(string, string)) (func(bool) (*channelOnboardingCrashServeProcess, servedControlProofRuntime), *os.File, *os.File) {
+func mailboxCompletionProcessHarnessWithSelectionCut(t *testing.T, backend, root, cut string) (func(bool) (*channelOnboardingCrashServeProcess, servedControlProofRuntime), *os.File, *os.File) {
 	t.Helper()
 	if _, err := packartifact.ImportEmbeddedPack(root, "telegram", packfixture.EmbeddedBase(t)); err != nil {
 		t.Fatal(err)
@@ -212,9 +213,6 @@ func mailboxCompletionProcessHarnessWithSelectionCut(t *testing.T, backend, root
 		t.Cleanup(func() { _ = db.Close() })
 	}
 	setServeRuntimeRecovery(t, config, false, true)
-	for _, configureProcess := range configure {
-		configureProcess(config, credentialPath)
-	}
 	readyR, readyW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

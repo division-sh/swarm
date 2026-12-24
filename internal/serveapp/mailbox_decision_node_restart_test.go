@@ -1,6 +1,9 @@
 package serveapp
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,10 +14,64 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	llmselection "github.com/division-sh/swarm/internal/runtime/llm/selection"
+	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
+	"github.com/division-sh/swarm/tests/support/testutil"
 )
+
+func decisionNodeProcess(t *testing.T, backend, root, cut string, configure func(string)) (func(bool) (*channelOnboardingCrashServeProcess, string), string, *os.File, *os.File) {
+	t.Helper()
+	unsetStoreSelectorEnv(t)
+	location := filepath.Join(t.TempDir(), "decision.sqlite")
+	var config string
+	if backend == "postgres" {
+		location = testutil.StartEmptyPostgresDSN(t)
+		config = writeChannelOnboardingPostgresRuntimeConfig(t, location)
+	} else {
+		config = writeStoreBackendRuntimeConfigWithWorkspaceFields(t, backend, location, channelOnboardingHostWorkspaceFields())
+	}
+	setServeRuntimeRecovery(t, config, false, true)
+	if configure != nil {
+		configure(config)
+	}
+	readyR, readyW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseR, releaseW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = readyR.Close()
+		_ = readyW.Close()
+		_ = releaseR.Close()
+		_ = releaseW.Close()
+	})
+	return func(hold bool) (*channelOnboardingCrashServeProcess, string) {
+		request, err := json.Marshal(mailboxCompletionChild{Source: root, Config: config, Store: backend, Barrier: hold, SelectionCut: cut})
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := startServedCrashProcess(t, "TestMailboxCompletionServeProcessHelper", []string{"SWARM_TEST_MAILBOX_COMPLETION_CHILD=" + string(request)}, readyW, releaseR)
+		return child, child.endpoint(t) + "/v1/rpc"
+	}, location, readyR, releaseW
+}
+
+func decisionNodeEvent(t *testing.T, endpoint, runID, eventName string) operatorread.OperatorEventFull {
+	t.Helper()
+	var result operatorread.OperatorEventListResult
+	requireServedJSONRPCResult(t, endpoint, "event.list", map[string]any{
+		"filter": map[string]any{"run_id": runID, "event_name": eventName}, "limit": 2,
+	}, &result)
+	if len(result.Events) != 1 {
+		t.Fatalf("%s cardinality = %d, want one", eventName, len(result.Events))
+	}
+	return result.Events[0]
+}
 
 func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 	const comment = "not this proposed change"
@@ -56,11 +113,13 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 				if cut == "after_followup" {
 					barrier = "t/compute.rejected"
 				}
-				var configure []func(string, string)
+				var configure func(string)
 				if strings.HasPrefix(cut, "agent_") {
 					writeWorkflowValidationFixtureFile(t, filepath.Join(root, "t/agents.yaml"), "observer:\n  model: resume-model\n  intent: prompts/decision.md\n  subscriptions: [mailbox.card_decided]\n")
 					writeWorkflowValidationFixtureFile(t, filepath.Join(root, "t/prompts/decision.md"), "Acknowledge this decision.\n")
-					configure = append(configure, func(config, path string) {
+					configure = func(config string) {
+						path := filepath.Join(t.TempDir(), "credentials.json")
+						t.Setenv("SWARM_CREDENTIALS_FILE", path)
 						configureProviderResume(t, config, "openai_compatible", provider.URL)
 						secrets, err := credentials.NewFileStore(path)
 						if err != nil {
@@ -69,30 +128,49 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 						if err := secrets.Set(t.Context(), llmselection.OpenAICompatibleCredentialEnv, "restart-key"); err != nil {
 							t.Fatal(err)
 						}
-					})
+					}
 				}
 				if cut == "agent_begun" {
 					barrier = cut
 				}
-				start, reached, release := mailboxCompletionProcessHarnessWithSelectionCut(t, backend, root, barrier, configure...)
-				first, rt := start(true)
-				seed := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{
-					"event_name": "request.started", "bundle_hash": rt.BundleHash, "idempotency_key": "decision-node",
-					"payload": map[string]any{"account_id": "ordinary-account", "request_id": "ordinary-request"},
-				})
-				waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, seed.RunID)
-				var id, hash string
-				if err := rt.DB.QueryRow(`SELECT card_id,card_content_hash FROM decision_cards WHERE run_id=$1 AND status='pending'`, seed.RunID).Scan(&id, &hash); err != nil {
+				start, location, reached, release := decisionNodeProcess(t, backend, root, barrier, configure)
+				first, endpoint := start(true)
+				reader, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
+				if err != nil {
 					t.Fatal(err)
 				}
+				t.Cleanup(func() { _ = reader.Close() })
+				readDeliveries := servedInspectionDeliveryReader(t, reader)
+				seed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{
+					"event_name": "request.started", "bundle_hash": servedEventPublishFixtureBundleHash(t, root), "idempotency_key": "decision-node",
+					"payload": map[string]any{"account_id": "ordinary-account", "request_id": "ordinary-request"},
+				})
+				waitServedRunDeliveryQuiescence(t, readDeliveries, seed.RunID)
+				var mailbox cursorMailboxPage
+				requireServedJSONRPCResult(t, endpoint, "mailbox.list", map[string]any{}, &mailbox)
+				var id string
+				for _, item := range mailbox.Items {
+					if item.Card.RunID == seed.RunID && item.Card.Status == "pending" {
+						if id != "" {
+							t.Fatal("duplicate pending fixture card")
+						}
+						id = item.Card.CardID
+					}
+				}
+				var detail struct {
+					Card struct {
+						Hash string `json:"card_content_hash"`
+					} `json:"decision_card"`
+				}
+				requireServedJSONRPCResult(t, endpoint, "mailbox.get", map[string]any{"mailbox_id": id}, &detail)
 				response := make(chan gateCompletionHTTPResult, 1)
 				fields := map[string]any{}
 				if verdict == "reject" {
 					fields["reason"] = comment
 				}
 				go func() {
-					response <- gateCompletionHTTP(t.Context(), rt.Endpoint, map[string]any{
-						"card_id": id, "observed_content_hash": hash, "verdict": verdict,
+					response <- gateCompletionHTTP(t.Context(), endpoint, map[string]any{
+						"card_id": id, "observed_content_hash": detail.Card.Hash, "verdict": verdict,
 						"idempotency_key": "decision-node", "fields": fields,
 					})
 				}()
@@ -129,24 +207,29 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 					}
 				}
 				for restart := 0; restart < 2; restart++ {
-					p, rt := start(false)
-					waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, seed.RunID)
-					var outcome, receipt, delivered int
+					p, endpoint := start(false)
+					waitServedRunDeliveryQuiescence(t, readDeliveries, seed.RunID)
+					decision := decisionNodeEvent(t, endpoint, seed.RunID, "mailbox.card_decided")
+					outcome := decisionNodeEvent(t, endpoint, seed.RunID, product)
+					message := outcome.Payload["reason"]
+					if result, ok := outcome.Payload["result"].(map[string]any); ok {
+						message = result["result"]
+					}
+					if outcome.SourceEventID != decision.EventID || message != field || calls.Load() != wantCalls {
+						t.Fatalf("restart %d: outcome=%+v provider calls=%d want %d", restart+1, outcome, calls.Load(), wantCalls)
+					}
 					var agentStatus, agentReason string
-					if err := rt.DB.QueryRowContext(t.Context(), `SELECT
-						(SELECT COUNT(*) FROM events o JOIN events d ON d.event_id=o.source_event_id
-						 WHERE o.run_id=$1 AND o.event_name=$2 AND d.event_name='mailbox.card_decided' AND CAST(o.payload AS TEXT) LIKE $3),
-						(SELECT COUNT(*) FROM event_receipts r JOIN events o ON o.event_id=r.event_id
-						 WHERE o.run_id=$1 AND o.event_name=$2 AND r.subscriber_type='platform' AND r.outcome='success'),
-						(SELECT COUNT(*) FROM event_deliveries d JOIN events e ON e.event_id=d.event_id
-						 JOIN event_delivery_attempts a ON a.delivery_id=d.delivery_id
-						   AND a.closure_kind='settled' AND a.outcome='delivered'
-						 WHERE e.run_id=$1 AND e.event_name=$4 AND d.subscriber_type='node' AND d.status='delivered'),
-						 COALESCE(MAX(a.status),''), COALESCE(MAX(a.reason_code),'')
-						 FROM events e LEFT JOIN event_deliveries a ON a.event_id=e.event_id AND a.subscriber_type='agent'
-						 WHERE e.run_id=$1 AND e.event_name='mailbox.card_decided'`,
-						seed.RunID, product, "%"+field+"%", receiver).Scan(&outcome, &receipt, &delivered, &agentStatus, &agentReason); err != nil || outcome != 1 || receipt != 1 || delivered != 1 || calls.Load() != wantCalls {
-						t.Fatalf("restart %d: outcome=%d receipt=%d delivered=%d provider calls=%d want %d: %v", restart+1, outcome, receipt, delivered, calls.Load(), wantCalls, err)
+					for _, delivery := range decision.Deliveries {
+						if delivery.SubscriberType == "agent" {
+							agentStatus, agentReason = delivery.Status, delivery.ReasonCode
+						}
+					}
+					input := decision
+					if receiver != "mailbox.card_decided" {
+						input = decisionNodeEvent(t, endpoint, seed.RunID, receiver)
+					}
+					if err := readDecisionNodeSettlement(t.Context(), reader, input, outcome); err != nil {
+						t.Fatalf("restart %d: %v", restart+1, err)
 					}
 					if cut == "agent_begun" && (agentStatus != "dead_letter" || agentReason != "effect_recovery_prelaunch_abandoned" || modelCalls.Load() != 0) {
 						t.Fatalf("begun turn: %s/%s model calls=%d", agentStatus, agentReason, modelCalls.Load())
@@ -161,4 +244,28 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 			})
 		}
 	}
+}
+
+func readDecisionNodeSettlement(ctx context.Context, reader storetest.ReleaseProcessReadOnlyInspection, input, outcome operatorread.OperatorEventFull) error {
+	return reader.InspectSnapshot(ctx, func(ctx context.Context) error {
+		count, err := storetest.CountPipelineEventReceiptStorage(ctx, reader, outcome.EventID)
+		if err != nil || count != 1 {
+			return fmt.Errorf("outcome receipts = %d, want one: %v", count, err)
+		}
+		receipt, err := storetest.ReadExactPipelineReceiptOutcomeReason(ctx, reader, outcome.EventID)
+		if err != nil || receipt.Outcome != "success" {
+			return fmt.Errorf("outcome receipt = %+v: %v", receipt, err)
+		}
+		for _, delivery := range input.Deliveries {
+			if delivery.SubscriberType != "node" {
+				continue
+			}
+			attempts, err := storetest.ReadDeliveryAttemptDiagnosticRows(ctx, reader, delivery.DeliveryID)
+			if err != nil || delivery.Status != "delivered" || len(attempts) != 1 || attempts[0].Outcome != "delivered" || attempts[0].Closure != "settled" {
+				return fmt.Errorf("node receiver %s with attempts %+v: %v", delivery.Status, attempts, err)
+			}
+			return nil
+		}
+		return fmt.Errorf("no node receiver for %s", input.EventID)
+	})
 }
