@@ -14,6 +14,7 @@ import (
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
+	"github.com/division-sh/swarm/tests/support/testutil"
 	"github.com/google/uuid"
 )
 
@@ -86,12 +87,11 @@ func TestServedScenarioSetupPriceConfigRestartBothStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := cliapp.ServeOptions{SourceRoot: root, APIListenAddr: "127.0.0.1:0", MCPListenAddr: "127.0.0.1:0", SelfCheck: true, TestLLMRuntime: servedNoopLLMRuntime{}}
+			stubServeRuntimeWorkspaceLifecycle(t)
 			if backend == servedparity.BackendExplicitPostgres {
-				installServeRuntimeEmptyPostgresTestStores(t, func() cliapp.ServeWorkspaceLifecycle { return serveRuntimeWorkspaceStub{} })
-				opts.ConfigPath = writeServeRuntimeTestConfig(t)
+				opts.ConfigPath = writeChannelOnboardingPostgresRuntimeConfig(t, testutil.StartEmptyPostgresDSN(t))
 				opts.StoreMode, opts.StoreModeSet = "postgres", true
 			} else {
-				stubServeRuntimeWorkspaceLifecycle(t)
 				opts.ConfigPath = writeStoreBackendRuntimeConfig(t, "sqlite", filepath.Join(t.TempDir(), "setup.sqlite"))
 			}
 			base, err := os.ReadFile(opts.ConfigPath)
