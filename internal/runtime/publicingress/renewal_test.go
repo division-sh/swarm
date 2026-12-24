@@ -28,6 +28,7 @@ type renewalFixture struct {
 	now         time.Time
 	readiness   *ReadinessOwner
 	controller  *ProviderRegistrationController
+	transport   *telegramRegistrationTransport
 	address     Generation
 	pair        RegistrationPair
 }
@@ -46,9 +47,9 @@ func newRenewalFixture(t *testing.T, deployment bool) *renewalFixture {
 		t.Fatal(err)
 	}
 	f.readiness.SetRuntimeReady(true)
-	transport := &telegramRegistrationTransport{t: t, resourceIDs: map[string]int64{"token-of-another-account": 43}}
+	f.transport = &telegramRegistrationTransport{t: t, resourceIDs: map[string]int64{"token-of-another-account": 43}}
 	if f.controller, err = NewProviderRegistrationController(RegistrationControllerOptions{
-		CredentialOwner: f.credentials, EffectsStore: f.effects, HTTP: runtimeregistration.HTTPExecutor{Client: &http.Client{Transport: transport}},
+		CredentialOwner: f.credentials, EffectsStore: f.effects, HTTP: runtimeregistration.HTTPExecutor{Client: &http.Client{Transport: f.transport}},
 		Posture: executionposture.Live, RuntimeInstanceID: uuid.NewString(),
 		StartupAuthority: func() (startupownership.GrantEvidence, error) { return f.startup, nil },
 		SelectionCurrent: func(context.Context, RegistrationPair, bool) (bool, error) { return true, nil },
@@ -94,7 +95,12 @@ func (f *renewalFixture) renew(pairs ...RegistrationPair) {
 func (f *renewalFixture) during(change func()) (current bool) {
 	f.t.Helper()
 	called := false
-	callback := f.readiness.Snapshot(f.now).Registrations[0].CallbackURL
+	callback := ""
+	for _, registration := range f.readiness.Snapshot(f.now).Registrations {
+		if registration.BindingID == f.pair.BindingID {
+			callback = registration.CallbackURL
+		}
+	}
 	f.controller.Handler(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 		called = true
 		post, ok := request.Context().Value(receivingAccountContextKey{}).(receivingAccount)
@@ -178,6 +184,69 @@ func TestDeploymentRegistrationRenewalKeepsOnlyTheSameAccount(t *testing.T) {
 			}
 			if same := sameRegistrationSelection(before, f.pair); same != tc.same || (after[0].IntentID == intent) != tc.same || current != tc.same {
 				t.Errorf("selection same=%t, registration kept=%t, post current=%t, want all %t", same, after[0].IntentID == intent, current, tc.same)
+			}
+		})
+	}
+}
+
+func TestPostUnderWayBesideAnotherAccountsUncertainOutcome(t *testing.T) {
+	publish := func(change func(*registrationState)) func(*renewalFixture, RegistrationPair, registrationState) {
+		return func(f *renewalFixture, _ RegistrationPair, state registrationState) {
+			state = cloneRegistrationState(state)
+			change(&state)
+			f.controller.snapshot.publishState(registrationSelectionKey(state.Pair, state.SelectionSlotID), state)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*renewalFixture, RegistrationPair, registrationState)
+		want   bool
+	}{
+		{"kept_unchanged", func(f *renewalFixture, _ RegistrationPair, _ registrationState) {
+			f.now = f.now.Add(RenewalInterval)
+			f.renew(f.pair)
+		}, true},
+		{"selected_again", func(f *renewalFixture, other RegistrationPair, _ registrationState) { f.renew(other, f.pair) }, false},
+		{"another_outcome", publish(func(state *registrationState) { state.Terminal.EffectAttemptID = uuid.NewString() }), false},
+		{"outcome_settled", publish(func(state *registrationState) {
+			state.LastVerified, state.Terminal, state.Phase, state.Failure = state.Terminal, nil, registrationPhaseVerified, ""
+		}), false},
+		{"outcome_again_uncertain", func(f *renewalFixture, other RegistrationPair, state registrationState) {
+			publish(func(state *registrationState) { state.Terminal = nil })(f, other, state)
+			publish(func(*registrationState) {})(f, other, state)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRenewalFixture(t, false)
+			f.renew(f.pair)
+			f.set("other-bot", "token-of-another-account")
+			other := testRegistrationPair(t, loadTelegramRegistrationPlan(t), "other", "ingress:sales:telegram", nil)
+			other.CredentialKeys = map[string]string{"telegram.telegram_bot_token": "other-bot"}
+			other = admitTestRegistrationPairCredentials(t, f.credentials, other)
+			// The provider answers with a foreign address, then the account is withdrawn.
+			f.transport.readbackURL = "https://foreign.example.test"
+			if err := f.controller.Reconcile(t.Context(), f.address, []RegistrationPair{other, f.pair}); err == nil {
+				t.Fatal("foreign readback was accepted")
+			}
+			f.transport.readbackURL = ""
+			f.renew(f.pair)
+			kept := func() (state registrationState) {
+				for _, candidate := range f.controller.snapshot.capture().registrations {
+					if candidate.Pair.BindingID == other.BindingID {
+						state = candidate
+					}
+				}
+				return state
+			}
+			before := kept()
+			if before.Phase != registrationPhaseOutcomeUncertain || before.Terminal == nil || before.SelectedBase != "" {
+				t.Fatalf("withdrawn account kept no uncertain outcome: %+v", before)
+			}
+			if got := f.during(func() { tc.change(f, other, before) }); got != tc.want {
+				t.Errorf("post under way current=%t, want %t", got, tc.want)
+			}
+			if tc.want && (kept().Phase != registrationPhaseOutcomeUncertain || f.controller.snapshot.routeSelected(other.Target.Alias, other.Target.Provider)) {
+				t.Errorf("withdrawn account was admitted: %+v", kept())
 			}
 		})
 	}

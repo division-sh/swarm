@@ -156,7 +156,7 @@ func (o *RegistrationSnapshotOwner) mutate(change func(*registrationProcessSnaps
 func sameIngressFacts(left, right registrationProcessSnapshot) bool {
 	return left.exposureRevision == right.exposureRevision && left.failure == right.failure && left.routeReason == right.routeReason &&
 		left.selectionFor == right.selectionFor && left.exposureGeneration == right.exposureGeneration &&
-		maps.Equal(left.routes, right.routes) && maps.EqualFunc(left.registrations, right.registrations, sameVerifiedRegistration)
+		maps.Equal(left.routes, right.routes) && maps.EqualFunc(left.registrations, right.registrations, sameSettledRegistration)
 }
 
 func sameExposure(left *ExposureEvidence, right ExposureEvidence) bool {
@@ -168,16 +168,25 @@ func sameExposure(left *ExposureEvidence, right ExposureEvidence) bool {
 	return prior == right
 }
 
-func sameVerifiedRegistration(left, right registrationState) bool {
-	if left.LastVerified == nil || right.LastVerified == nil || left.Attempt != nil || right.Attempt != nil || left.Terminal != nil || right.Terminal != nil {
+// An outcome kept after its registration was withdrawn stays the same evidence.
+func sameSettledRegistration(left, right registrationState) bool {
+	if left.Attempt != nil || right.Attempt != nil || left.LastVerified == nil && left.Terminal == nil {
 		return false
 	}
-	prior, next := *left.LastVerified, *right.LastVerified
-	prior.ObservedAt, prior.ExpiresAt, prior.Authority.LeaseExpiresAt = next.ObservedAt, next.ExpiresAt, next.Authority.LeaseExpiresAt
 	return left.Phase == right.Phase && left.Failure == right.Failure && left.SelectedBase == right.SelectedBase &&
 		left.SelectionSlotID == right.SelectionSlotID && left.Pair.Parent == right.Pair.Parent &&
 		left.Pair.DeploymentAdmission.Diagnostic() == right.Pair.DeploymentAdmission.Diagnostic() &&
-		sameRegistrationSelection(left.Pair, right.Pair) && reflect.DeepEqual(prior, next)
+		sameRegistrationSelection(left.Pair, right.Pair) &&
+		sameRegistrationIntent(left.LastVerified, right.LastVerified) && sameRegistrationIntent(left.Terminal, right.Terminal)
+}
+
+func sameRegistrationIntent(left, right *registrationIntent) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	prior := *left
+	prior.ObservedAt, prior.ExpiresAt, prior.Authority.LeaseExpiresAt = right.ObservedAt, right.ExpiresAt, right.Authority.LeaseExpiresAt
+	return reflect.DeepEqual(prior, *right)
 }
 
 func (o *RegistrationSnapshotOwner) setExposure(evidence ExposureEvidence) {
