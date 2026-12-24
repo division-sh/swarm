@@ -29380,6 +29380,9 @@ cli_specification:
         list and nonzero exit; a broken index never yields partial published entries.
         Search narrows by category first, then matches every word case-insensitively against the entry name, category,
         description, events or tools. Results retain list order and require no additional reads.
+        An exact name opens an entry page with directional events and fields, tools, brought providers, setup and copy
+        commands, and a pinned GitHub link for published entries. Built-in pages stay offline; their provider reverse
+        links cover built-ins only.
     import_pack:
       command: swarm import <name> [--flow <path>] [--json|--quiet]
       group: author_validate
