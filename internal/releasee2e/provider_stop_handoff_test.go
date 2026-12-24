@@ -1269,6 +1269,18 @@ event_name: {literal: raw}
 	}
 	prior := started
 	resultName := "send.failed"
+	if cut == "removed_handler" {
+		func() {
+			_, restore := strandActivityOutcomeFixture(t, source, cut)
+			defer restore()
+			report := verifyActivityUpgrade(t, options)
+			requireActivityUpgradeRefusal(t, run, report.err, report.output, "possible outcomes: send.succeeded and send.failed")
+			stillOpen, found, err := readAttempt(ctx)
+			if err != nil || !found || !reflect.DeepEqual(stillOpen, started) || calls.Load() != 1 {
+				t.Fatalf("Verify did not observe the unchanged open attempt: found=%t err=%v calls=%d", found, err, calls.Load())
+			}
+		}()
+	}
 	switch cut {
 	case "paused_shutdown":
 		control(p, "pause")
@@ -1521,8 +1533,19 @@ event_name: {literal: raw}
 				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
 			})
 		}
+		if cut == "removed_handler" && restart == 1 {
+			await("outcome handled before removing its handler", func() (bool, error) {
+				seen := eventsOf(p, run, "activity.observed")
+				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
+			})
+		}
 		if err := p.stopAndWait(12 * time.Second); err != nil {
 			t.Fatal(err)
+		}
+		if cut == "removed_handler" && restart == 1 {
+			_, restore := strandActivityOutcomeFixture(t, source, cut)
+			t.Cleanup(restore)
+			changedSource = true
 		}
 	}
 }
@@ -1541,32 +1564,42 @@ func proveStrandedActivityOutcomeRefusesUpgrade[T any](t *testing.T, ctx context
 		proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, "send.failed")
 		return
 	}
-	file, from, to, result := "nodes.yaml", "  send.failed:\n    guard: payload.activity_id == 'send'\n    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", "", "send.failed"
-	if cut == "result_schema_changed" {
-		file, from, to, result = "tools.yaml", "properties: {delivered: {type: boolean}}", "properties: {delivered: {type: boolean}, receipt: {type: string}}", "send.succeeded"
-	}
-	path := filepath.Join(options.Source, file)
-	old, err := os.ReadFile(path)
-	if err != nil || strings.Count(string(old), from) != 1 {
-		t.Fatalf("cannot edit exact activity fixture: %v", err)
-	}
-	writeReleaseFile(t, path, strings.Replace(string(old), from, to, 1))
-	defer writeReleaseFile(t, path, string(old))
-	if cut == "removed_handler" {
-		eventPath := filepath.Join(options.Source, "events.yaml")
-		events, err := os.ReadFile(eventPath)
-		withoutMarker, found := strings.CutSuffix(string(events), "activity.observed:\n")
-		if err != nil || !found {
-			t.Fatalf("cannot remove the exact observer marker declaration: %v", err)
-		}
-		writeReleaseFile(t, eventPath, withoutMarker)
-		defer writeReleaseFile(t, eventPath, string(events))
-	}
+	result, restore := strandActivityOutcomeFixture(t, options.Source, cut)
+	defer restore()
 	if !wantAttempt {
 		proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, false, result, "outcome handler removed")
 		return
 	}
 	proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, result)
+}
+
+func strandActivityOutcomeFixture(t *testing.T, source, cut string) (string, func()) {
+	t.Helper()
+	file, from, to, result := "nodes.yaml", "  send.failed:\n    guard: payload.activity_id == 'send'\n    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", "", "send.failed"
+	if cut == "result_schema_changed" {
+		file, from, to, result = "tools.yaml", "properties: {delivered: {type: boolean}}", "properties: {delivered: {type: boolean}, receipt: {type: string}}", "send.succeeded"
+	}
+	path := filepath.Join(source, file)
+	old, err := os.ReadFile(path)
+	if err != nil || strings.Count(string(old), from) != 1 {
+		t.Fatalf("cannot edit exact activity fixture: %v", err)
+	}
+	writeReleaseFile(t, path, strings.Replace(string(old), from, to, 1))
+	restore := func() { writeReleaseFile(t, path, string(old)) }
+	if cut != "removed_handler" {
+		return result, restore
+	}
+	eventPath := filepath.Join(source, "events.yaml")
+	events, err := os.ReadFile(eventPath)
+	withoutMarker, found := strings.CutSuffix(string(events), "activity.observed:\n")
+	if err != nil || !found {
+		t.Fatalf("cannot remove the exact observer marker declaration: %v", err)
+	}
+	writeReleaseFile(t, eventPath, withoutMarker)
+	return result, func() {
+		restore()
+		writeReleaseFile(t, eventPath, string(events))
+	}
 }
 
 func replaceActivityUpgradeFixture(t *testing.T, source string) func() {
@@ -1591,32 +1624,36 @@ func replaceActivityUpgradeFixture(t *testing.T, source string) func() {
 
 func proveActivityUpgradeRefusal[T any](t *testing.T, ctx context.Context, options releaseProcessSpec, inspection storetest.ReleaseProcessReadOnlyInspection, run, hash string, prior T, readAttempt func(context.Context) (T, bool, error), wantAttempt bool, want ...string) {
 	t.Helper()
-	verify := func(args ...string) releaseCommandResult {
-		cmd := append([]string{"verify", options.Source, "--config", options.ConfigPath}, args...)
-		return runReleaseCommand(t, goldenStartupTimeout, options.WorkingDir, options.Env, "", options.BinaryPath, cmd...)
-	}
-	if portable := verify("--portable"); portable.err != nil {
+	if portable := verifyActivityUpgrade(t, options, "--portable"); portable.err != nil {
 		t.Fatalf("candidate is not independently valid: %v\n%s", portable.err, portable.output)
 	}
-	requireRefusal := func(err error, output string) {
-		if err == nil || !strings.Contains(output, "run "+run) || !strings.Contains(output, "activity send") || !strings.Contains(output, ".yaml:") {
-			t.Fatalf("expected the exact stranded outcome and location: %v\n%s", err, output)
-		}
-		for _, fact := range want {
-			if !strings.Contains(output, fact) {
-				t.Fatalf("upgrade refusal omitted %q: %s", fact, output)
-			}
-		}
-	}
-	report := verify()
-	requireRefusal(report.err, report.output)
+	report := verifyActivityUpgrade(t, options)
+	requireActivityUpgradeRefusal(t, run, report.err, report.output, want...)
 	refused := startReleaseServe(t, options)
-	requireRefusal(refused.waitReady(ctx), refused.output.String())
+	requireActivityUpgradeRefusal(t, run, refused.waitReady(ctx), refused.output.String(), want...)
 	if actual, found, err := readAttempt(ctx); err != nil || found != wantAttempt || !reflect.DeepEqual(prior, actual) {
 		t.Fatalf("upgrade refusal changed the original attempt: found=%t, err=%v", found, err)
 	}
 	if stored := activityRecoveryStoredBundle(t, inspection, run); stored != hash {
 		t.Fatalf("refusal moved run %s: %s", run, stored)
+	}
+}
+
+func verifyActivityUpgrade(t *testing.T, options releaseProcessSpec, args ...string) releaseCommandResult {
+	t.Helper()
+	cmd := append([]string{"verify", options.Source, "--config", options.ConfigPath}, args...)
+	return runReleaseCommand(t, goldenStartupTimeout, options.WorkingDir, options.Env, "", options.BinaryPath, cmd...)
+}
+
+func requireActivityUpgradeRefusal(t *testing.T, run string, err error, output string, want ...string) {
+	t.Helper()
+	if err == nil || !strings.Contains(output, "run "+run) || !strings.Contains(output, "activity send") || !strings.Contains(output, ".yaml:") {
+		t.Fatalf("expected the exact stranded outcome and location: %v\n%s", err, output)
+	}
+	for _, fact := range want {
+		if !strings.Contains(output, fact) {
+			t.Fatalf("upgrade refusal omitted %q: %s", fact, output)
+		}
 	}
 }
 
