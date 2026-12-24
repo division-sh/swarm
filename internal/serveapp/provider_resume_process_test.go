@@ -32,6 +32,8 @@ import (
 const providerResumeProcessEnv = "SWARM_TEST_PROVIDER_RESUME_PROCESS"
 
 const uncalledAgentTurnChildEnv = "SWARM_TEST_UNCALLED_AGENT_TURN_CHILD"
+const startupNodeCutEventEnv = "SWARM_TEST_STARTUP_NODE_CUT_EVENT"
+const startupAdoptionCutEnv = "SWARM_TEST_STARTUP_ADOPTION_CUT"
 
 type uncalledAgentClaim struct {
 	Event, Run, Delivery string
@@ -49,14 +51,33 @@ func TestServedInterruptedUncalledAgentTurnDeadLettersBothStores(t *testing.T) {
 		if err := os.Chdir(root); err != nil {
 			t.Fatal(err)
 		}
+		nodeEvent := os.Getenv(startupNodeCutEventEnv)
+		cut := os.Getenv(startupAdoptionCutEnv)
 		observer := issue2564H2CompletionObserver(func(ctx context.Context, s lifecycleprobe.Signal) {
-			if s.Kind != lifecycleprobe.DeliveryStatusChanged || s.SubscriberType != "agent" ||
-				s.SubscriberID != "load-agent" || s.Status != string(deliverylifecycle.StatusInProgress) {
+			if nodeEvent == "item.agent_hold" && s.Kind == lifecycleprobe.EventPersisted && s.EventType == nodeEvent {
+				if err := json.NewEncoder(signal).Encode(uncalledAgentClaim{Event: s.EventID}); err != nil {
+					t.Error(err)
+				}
+				<-ctx.Done()
+				return
+			}
+			if cut != "" && string(s.Kind) == cut {
+				if err := json.NewEncoder(signal).Encode(uncalledAgentClaim{Run: s.SubscriberID}); err != nil {
+					t.Error(err)
+				}
+				<-ctx.Done()
+				return
+			}
+			selected := s.SubscriberType == "agent" && s.SubscriberID == "load-agent"
+			if nodeEvent != "" {
+				selected = s.SubscriberType == "node" && s.EventType == nodeEvent
+			}
+			if !selected || s.Kind != lifecycleprobe.DeliveryStatusChanged || s.Status != string(deliverylifecycle.StatusInProgress) {
 				return
 			}
 			claim, ok := deliverylifecycle.ClaimFromContext(ctx)
 			if !ok || claim.Validate() != nil || claim.SubscriberID() != s.SubscriberID {
-				t.Error("agent in-progress observation has no exact claim")
+				t.Error("in-progress observation has no exact claim")
 			} else if err := json.NewEncoder(signal).Encode(uncalledAgentClaim{s.EventID, claim.RunID(), claim.DeliveryID(), claim.Version()}); err != nil {
 				t.Error(err)
 			}
@@ -66,11 +87,25 @@ func TestServedInterruptedUncalledAgentTurnDeadLettersBothStores(t *testing.T) {
 		runOwnedMockLifecycleProcessEntry(t, observer)
 		return
 	}
-	for _, backend := range []string{"sqlite", "postgres"} {
-		t.Run(backend, func(t *testing.T) {
+	for _, cell := range []struct {
+		name, backend string
+		change, pause bool
+	}{
+		{"sqlite", "sqlite", false, false}, {"postgres", "postgres", false, false},
+		{"sqlite_changed", "sqlite", true, false}, {"postgres_changed", "postgres", true, false},
+		{"sqlite_paused", "sqlite", true, true}, {"postgres_paused", "postgres", true, true},
+		{"sqlite_waiting", "sqlite", true, false}, {"postgres_waiting", "postgres", true, false},
+		{"sqlite_waiting_paused", "sqlite", true, true}, {"postgres_waiting_paused", "postgres", true, true},
+	} {
+		t.Run(cell.name, func(t *testing.T) {
+			backend := cell.backend
+			waiting := strings.Contains(cell.name, "_waiting")
 			isolateCLIAPIConfigEnv(t)
 			unsetStoreSelectorEnv(t)
 			provider := llmapi.New(t, llmapi.Protocol("openai_compatible"), "/v1/chat/completions", "restart-key", func(llmapi.Request) (llmapi.Reply, error) {
+				if waiting {
+					return llmapi.Reply{ID: "one", Model: "resume-model", Text: "answered once", InputTokens: 8, OutputTokens: 2, TotalTokens: 10}, nil
+				}
 				return llmapi.Reply{}, fmt.Errorf("uncalled agent turn reached its provider")
 			})
 			tool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -107,6 +142,10 @@ func TestServedInterruptedUncalledAgentTurnDeadLettersBothStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := []string{uncalledAgentTurnChildEnv + "=" + root, "SWARM_TEST_INTERNAL_MOCK_LIFECYCLE_REQUEST=" + string(request)}
+			if waiting {
+				proveWaitingAgentAdoption(t, env, source, backend, location, cell.pause, provider)
+				return
+			}
 			first, firstClaims := startUncalledAgentTurnChild(t, env)
 			endpoint := first.endpoint(t) + "/v1/rpc"
 			seed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{"event_name": "item.received",
@@ -133,11 +172,20 @@ func TestServedInterruptedUncalledAgentTurnDeadLettersBothStores(t *testing.T) {
 				t.Fatalf("wrong predecessor claim: %+v", claim)
 			}
 			requireUncalledAgentClaimStorage(t, reader, claim, deliverylifecycle.StatusInProgress)
+			if cell.pause {
+				requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": claim.Run, "idempotency_key": "pause-uncalled-agent"})
+			}
 			if len(provider.Requests()) != 0 {
 				t.Fatal("predecessor made a provider call before crash")
 			}
 			if err := first.kill(); err != nil {
 				t.Fatal(err)
+			}
+			if cell.change {
+				prompt := filepath.Join(source, "hold", "prompts", "load-agent.md")
+				if err := os.WriteFile(prompt, []byte("Summarize the incoming item in one sentence.\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 
 			second, secondClaims := startUncalledAgentTurnChild(t, env)
@@ -146,6 +194,16 @@ func TestServedInterruptedUncalledAgentTurnDeadLettersBothStores(t *testing.T) {
 			const reason = "effect_recovery_prelaunch_abandoned"
 			if letter.ClaimVersion != claim.Version || letter.Failure.Detail.Code != reason {
 				t.Fatalf("wrong recovered dead letter: %+v", letter)
+			}
+			if cell.change {
+				var reply struct{ Run operatorread.RunHeader }
+				requireServedJSONRPCResult(t, endpoint, "run.get", map[string]any{"run_id": claim.Run}, &reply)
+				if got := reply.Run.BundleHash; got != servedEventPublishFixtureBundleHash(t, source) {
+					t.Fatalf("run did not bind to changed files: %q", got)
+				}
+				if cell.pause && reply.Run.Status != "paused" {
+					t.Fatalf("startup resumed a paused run: %+v", reply.Run)
+				}
 			}
 			if err := second.stop(); err != nil {
 				t.Fatal(err)
@@ -161,7 +219,92 @@ func TestServedInterruptedUncalledAgentTurnDeadLettersBothStores(t *testing.T) {
 			if output := second.output.String(); strings.Count(output, notice+"\n") != 1 || strings.Contains(output, "attempts abandoned before launch") {
 				t.Fatalf("startup did not report exactly one uncalled turn without modifying attempt counts:\n%s", output)
 			}
+			if cell.change {
+				third, claims := startUncalledAgentTurnChild(t, env)
+				third.endpoint(t)
+				if err := third.stop(); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := <-claims; ok || len(provider.Requests()) != 0 || strings.Contains(third.output.String(), notice) {
+					t.Fatal("a second start repeated the uncalled turn or its recovery")
+				}
+				requireUncalledAgentClaimStorage(t, reader, claim, deliverylifecycle.StatusDeadLetter)
+			}
 		})
+	}
+}
+
+func proveWaitingAgentAdoption(t *testing.T, env []string, source, backend, location string, pause bool, provider *llmapi.Server) {
+	t.Helper()
+	first, persisted := startUncalledAgentTurnChild(t, append(env, startupNodeCutEventEnv+"=item.agent_hold"))
+	endpoint := first.endpoint(t) + "/v1/rpc"
+	seed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{"event_name": "item.received",
+		"bundle_hash": servedEventPublishFixtureBundleHash(t, source), "payload": map[string]any{"item_id": "waiting"}, "idempotency_key": "waiting-seed"})
+	waitProviderResumeSeedDelivery(t, endpoint, seed.EventID)
+	if pause {
+		requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": seed.RunID, "idempotency_key": "waiting-pause"})
+	}
+	params := map[string]any{"event_name": "item.agent_hold", "run_id": seed.RunID, "source_event_id": seed.EventID,
+		"payload": map[string]any{"note": "one waiting message"}, "idempotency_key": "waiting-agent"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = publicationCompletionHTTPMethod(t.Context(), endpoint, "event.publish", params)
+	}()
+	var event string
+	select {
+	case cut := <-persisted:
+		event = cut.Event
+	case <-time.After(servedEventPublishLifecycleProbeWaitTimeout):
+		t.Fatal("event was not persisted")
+	}
+	if err := first.kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	reader, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	check := func(status string, version int, hash string) {
+		requireAdoptionStamps(t, reader, seed.RunID, event, hash, hash, status, version, 2)
+	}
+	check("pending", 0, servedEventPublishFixtureBundleHash(t, source))
+	writeWorkflowValidationFixtureFile(t, filepath.Join(source, "hold", "prompts", "load-agent.md"), "Use this new instruction for the waiting message.\n")
+	hash := servedEventPublishFixtureBundleHash(t, source)
+	next := startServedCrashProcessBeforeReadiness(t, "TestOwnedMockLifecycleProcessEntry", env)
+	endpoint = next.endpoint(t) + "/v1/rpc"
+	if pause {
+		check("pending", 0, hash)
+		if len(provider.Requests()) != 0 {
+			t.Fatal("the paused agent ran before Continue")
+		}
+		requireServedOKJSONRPC(t, endpoint, "run.continue", map[string]any{"run_id": seed.RunID, "idempotency_key": "waiting-continue"})
+	}
+	deadline := time.Now().Add(servedEventPublishLifecycleProbeWaitTimeout)
+	for {
+		var readback operatorread.OperatorEventFull
+		requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": event}, &readback)
+		if len(readback.Deliveries) == 2 && readback.Deliveries[0].Terminal && readback.Deliveries[1].Terminal {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("waiting event did not settle: %+v", readback.Deliveries)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := next.stop(); err != nil {
+		t.Fatal(err)
+	}
+	last := startServedCrashProcessBeforeReadiness(t, "TestOwnedMockLifecycleProcessEntry", env)
+	last.endpoint(t)
+	if err := last.stop(); err != nil {
+		t.Fatal(err)
+	}
+	check("delivered", 1, hash)
+	if calls := provider.Requests(); len(calls) != 1 || !bytes.Contains(calls[0].Body, []byte("Use this new instruction")) {
+		t.Fatalf("expected one provider call under the changed prompt, got %d", len(calls))
 	}
 }
 
@@ -174,15 +317,20 @@ func startUncalledAgentTurnChild(t *testing.T, env []string) (*channelOnboarding
 	t.Cleanup(func() { _ = read.Close(); _ = write.Close() })
 	child := startServedCrashProcessBeforeReadiness(t, "TestServedInterruptedUncalledAgentTurnDeadLettersBothStores", env, write)
 	_ = write.Close()
-	claims := make(chan uncalledAgentClaim, 1)
+	claims := make(chan uncalledAgentClaim, 2)
 	go func() {
 		defer close(claims)
+		decoder := json.NewDecoder(read)
 		var claim uncalledAgentClaim
-		if err := json.NewDecoder(read).Decode(&claim); err == nil {
+		for decoder.Decode(&claim) == nil {
 			claims <- claim
 		}
 	}()
-	t.Cleanup(func() { _ = child.kill(); <-claims })
+	t.Cleanup(func() {
+		_ = child.kill()
+		for range claims {
+		}
+	})
 	return child, claims
 }
 

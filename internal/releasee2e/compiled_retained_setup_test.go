@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -165,6 +166,60 @@ event_name: {literal: raw}
 }
 
 const joinedMemoryPrompt = "Remember the synthetic marker supplied in the first event. Recall it on later turns. Call emit_memory_replied once per input.\n"
+const joinedUpgradedMemoryPrompt = joinedMemoryPrompt + "After the upgrade, use the same reply and tool call.\n"
+
+func writeJoinedRetainedUpgrade(t *testing.T, source string) {
+	t.Helper()
+	for _, edit := range []struct {
+		path, old, replacement string
+	}{
+		{"control/schema.yaml", "  done: {final: true}\n", "  done: {final: true}\n  archive: {final: true}\n"},
+		{"control/nodes.yaml", "  control.finish: {advances_to: done}\n", "  control.finish: {advances_to: archive}\n"},
+		{"control/nodes.yaml", "writes: [{source_field: text, target_field: reply}]", "writes: [{target_field: reply, value: payload.text}]"},
+		{"control/prompts/worker.md", joinedMemoryPrompt, joinedUpgradedMemoryPrompt},
+		{"policy.yaml", "handler_retry_base_seconds: 3600\n", "handler_retry_base_seconds: 3700\n"},
+	} {
+		path := filepath.Join(source, edit.path)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(raw), edit.old) != 1 {
+			t.Fatalf("expected one old fixture value in %s", edit.path)
+		}
+		writeReleaseFile(t, path, strings.Replace(string(raw), edit.old, edit.replacement, 1))
+	}
+}
+
+func assertJoinedUpgradeRejectsRemovedHandler(t *testing.T, s *joinedRetainedScenario) {
+	t.Helper()
+	path := filepath.Join(s.spec.Source, "control/nodes.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := "  memory.replied:\n    data_accumulation:\n      writes: [{source_field: text, target_field: reply}]\n"
+	if strings.Count(string(raw), handler) != 1 {
+		t.Fatal("expected one memory.replied handler to remove from owner")
+	}
+	// Keep a valid consumer, but not the exact node owned by the waiting delivery.
+	writeReleaseFile(t, path, strings.Replace(string(raw), handler, "replacement:\n"+handler, 1))
+	verified := runReleaseCommand(t, goldenStartupTimeout, s.spec.WorkingDir, s.spec.Env, "", s.binary,
+		"verify", s.spec.Source, "--config", s.spec.ConfigPath, "--json")
+	var verifyExit *exec.ExitError
+	if !errors.As(verified.err, &verifyExit) || verifyExit.ExitCode() != 6 ||
+		!strings.Contains(verified.output, "delivery_target_removed") || !strings.Contains(verified.output, "/memory.replied") {
+		t.Fatalf("configured verify must refuse the missing retained handler: %v\n%s", verified.err, verified.output)
+	}
+	process := startReleaseServe(t, s.spec)
+	err = process.waitReady(s.ctx)
+	var serveExit *exec.ExitError
+	if err == nil || !errors.As(process.waitError(), &serveExit) || serveExit.ExitCode() != 3 ||
+		!strings.Contains(process.output.String(), "delivery_target_removed") || !strings.Contains(process.output.String(), "/memory.replied") {
+		t.Fatalf("serve must refuse the missing retained handler: %v\n%s", err, process.output.String())
+	}
+	writeReleaseFile(t, path, string(raw))
+}
 
 // Ordinary TLS trust and CONNECT proxy configuration reach the existing double
 // from unmodified child binaries. Only the synthetic Telegram endpoint is routed.

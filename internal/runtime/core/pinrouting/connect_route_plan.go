@@ -746,6 +746,28 @@ func (p ConnectRoutePlan) ReceiverPinIdentity() ConnectReceiverPinIdentity {
 	return p.receiver.receiverPinIdentity()
 }
 
+// StoredConnectReceiverPresent checks the admitted receiver, not whether the
+// original sender would establish a new connection to it today.
+func StoredConnectReceiverPresent(source semanticview.Source, route events.DeliveryRoute) bool {
+	want, connected := route.ConnectClaim.ReceiverIdentity()
+	if !connected {
+		return true
+	}
+	flow := route.Target.Route().FlowID
+	event, _ := route.ConnectClaim.ReceiverEvent()
+	ref := compositionConnectPinRef{Root: flow == ".", FlowID: flow}
+	for _, pin := range source.FlowInputEventPins(flow) {
+		ref.Pin = pin.EventType()
+		if endpoint, _, ok := connectRoutePlanReceiverEndpointRole(source, ref); ok && endpoint.receiverPinIdentity().EvidenceIdentity() == want {
+			return true
+		}
+	}
+	ref.Local = true
+	ref.Pin = semanticview.ResolveFlowEventProof(source, flow, string(event)).Local
+	endpoint, _, ok := connectRoutePlanReceiverEndpointRole(source, ref)
+	return ok && endpoint.receiverPinIdentity().EvidenceIdentity() == want
+}
+
 // AcceptsReceiverTarget narrows an explicitly targeted root publication to
 // the compiled receiver scope before any receiver lifecycle is planned.
 func (p ConnectRoutePlan) AcceptsReceiverTarget(target events.RouteIdentity, runID string) bool {
