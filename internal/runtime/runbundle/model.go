@@ -34,6 +34,7 @@ type Availability struct {
 	Status                string
 	LandingFlowPath       string `json:"-"`
 	BundleHash            string
+	LandingFlowPath       string                                `json:"-"`
 	RootReference         sourceartifact.RootAdmissionReference `json:"-"`
 	RootAdmissionPresent  bool                                  `json:"-"`
 	SourceArtifactPresent bool

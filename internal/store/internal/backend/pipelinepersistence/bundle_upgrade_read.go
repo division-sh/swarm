@@ -14,7 +14,6 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
-	"github.com/division-sh/swarm/internal/runtime/entityruntime"
 	"github.com/division-sh/swarm/internal/runtime/fanoutbarrier"
 	"github.com/division-sh/swarm/internal/runtime/gateruntime"
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
@@ -107,9 +106,9 @@ func readBundleUpgradeStateTx(ctx context.Context, tx *sql.Tx, owner bundleUpgra
 			return runbundle.UpgradeState{}, err
 		}
 		state.Instances = append(state.Instances, runbundle.UpgradeInstance{
-			Route:    persisted.Route(),
-			EntityID: instance.EntityID, FlowID: entityruntime.ResolveFlowIDForRuntimeInstance(source, runID, instance.StorageRef),
-			Status: instance.Status, Stage: instance.CurrentState, Fields: instance.Fields, StateBuckets: instance.StateBuckets,
+			Route: persisted.Route(), EntityID: instance.EntityID, FlowID: persisted.TemplateID,
+			Status: instance.Status, Terminated: !instance.TerminatedAt.IsZero(),
+			Stage: instance.CurrentState, Fields: instance.Fields, StateBuckets: instance.StateBuckets,
 		})
 		if err := collectUpgradeCommittedGateCards(instance.StateBuckets, committedGates); err != nil {
 			return runbundle.UpgradeState{}, err

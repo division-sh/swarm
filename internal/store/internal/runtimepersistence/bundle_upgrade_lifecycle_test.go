@@ -184,7 +184,7 @@ func TestBundleUpgradeAdmissionPreservesLiveWorkBothStores(t *testing.T) {
 					}
 					found := false
 					for _, blocker := range blocked.Blockers {
-						found = found || (blocker.RunID == runID && blocker.FlowInstance == activation.Instance.StorageRef && blocker.Kind == "stage_removed" && strings.Contains(blocker.Location, ":"))
+						found = found || (blocker.RunID == runID && blocker.FlowInstance == activation.Instance.StorageRef && blocker.Kind == "flow_removed" && strings.Contains(blocker.Location, "schema.yaml"))
 					}
 					if !found || before != captureSelectedReadSideEffects(t, f.db, backend == "postgres", runID) || !reflect.DeepEqual(beforeTimer, readTimer()) || !reflect.DeepEqual(beforeClocks, readClocks()) {
 						t.Fatal("late instance was omitted or native refusal changed retained work")
