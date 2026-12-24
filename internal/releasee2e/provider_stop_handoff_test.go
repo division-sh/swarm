@@ -24,8 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/division-sh/swarm/internal/apispec"
-	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
@@ -1441,8 +1439,8 @@ event_name: {literal: raw}
 
 func isPausedStepStillWorking(err error, runID string) bool {
 	var refusal *releaseRPCRejection
-	return errors.As(err, &refusal) && refusal.code <= apispec.OpenRPCApplicationErrorCodeStart &&
-		refusal.code >= apispec.OpenRPCApplicationErrorCodeMinimum && refusal.appCode == apiv1.RunStepStillWorkingCode &&
+	return errors.As(err, &refusal) && refusal.code >= -32099 && refusal.code <= -32000 &&
+		refusal.appCode == "RUN_STEP_STILL_WORKING" &&
 		refusal.retryable && refusal.runID == runID && refusal.currentStatus == "paused"
 }
 
