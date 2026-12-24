@@ -191,7 +191,7 @@ func TestOperatorChannelCLIUsesAuthenticatedAPIAndExactSelectors(t *testing.T) {
 			check func(*testing.T, string)
 		}{
 			{name: "human", args: []string{"channel", "list"}, check: func(t *testing.T, output string) {
-				for _, want := range []string{"provider.telegram.hitl_channel", "current", "@m***o", operatorChannelCLISelector, "Account reference: 7000123456", "Chat ID: -1009876543210"} {
+				for _, want := range []string{"provider.telegram.hitl_channel", "current", "@marco", operatorChannelCLISelector, "Account reference: 7000123456", "Chat ID: -1009876543210"} {
 					if !strings.Contains(output, want) {
 						t.Fatalf("human output missing %q:\n%s", want, output)
 					}
@@ -374,7 +374,7 @@ func TestOperatorChannelCLIUsesAuthenticatedAPIAndExactSelectors(t *testing.T) {
 		if code != 0 || strings.TrimSpace(stderr) != "" {
 			t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
-		for _, want := range []string{operatorChannelCLIChallenge, "Waiting for an authenticated claimant", "Claimed by @m***o in a shared conversation", "This conversation will receive future notices, decision cards, and their updates. Members of the conversation can see them.", "Connected telegram channel READY"} {
+		for _, want := range []string{operatorChannelCLIChallenge, "Waiting for an authenticated claimant", "Claimed by @marco in a shared conversation", "This conversation will receive future notices, decision cards, and their updates. Members of the conversation can see them.", "Connected telegram channel READY"} {
 			if !strings.Contains(stdout, want) {
 				t.Fatalf("connect output missing %q:\n%s", want, stdout)
 			}
@@ -756,7 +756,7 @@ func operatorChannelCLIListResult(status string, pending map[string]any) map[str
 			"channel_pack_version": "1.0.0", "channel_manifest_hash": "sha256:" + strings.Repeat("a", 64),
 			"semantic_generation": "operator-channel-cli-generation", "selector": operatorChannelCLISelector,
 		},
-		"status": status, "binding_revision": 1, "account_presentation": "@m***o", "conversation_scope": "shared",
+		"status": status, "binding_revision": 1, "account_presentation": "@marco", "conversation_scope": "shared",
 	}
 	if status == "unbound" {
 		identity["binding_revision"] = 0
@@ -808,6 +808,6 @@ func operatorChannelCLIOperationResult(state string, revision, bindingRevision i
 			"semantic_generation": "operator-channel-cli-generation", "selector": operatorChannelCLISelector,
 		},
 		"challenge": operatorChannelCLIChallenge, "state": state, "revision": revision, "binding_revision": bindingRevision,
-		"account_presentation": "@m***o", "conversation_scope": "shared", "expires_at": time.Now().Add(operatorchannel.DefaultChallengeTTL),
+		"account_presentation": "@marco", "conversation_scope": "shared", "expires_at": time.Now().Add(operatorchannel.DefaultChallengeTTL),
 	}
 }

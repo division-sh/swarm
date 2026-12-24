@@ -381,7 +381,7 @@ func runDeploymentChannelRegistration(t *testing.T, backend, cut string) {
 		}
 		return
 	}
-	if code != 0 || polls != 2 || confirmations != 2 || strings.Contains(out.String()+errOut.String(), "Make them the operator?") || !strings.Contains(out.String(), "Code received from 12*45 (direct conversation).") ||
+	if code != 0 || polls != 2 || confirmations != 2 || strings.Contains(out.String()+errOut.String(), "Make them the operator?") || !strings.Contains(out.String(), "Code received from 12345 (direct conversation).") ||
 		!strings.Contains(out.String(), "Telegram ready. Run `swarm serve` to answer customers. Decisions: answer them in the terminal with `swarm mailbox decide`.") {
 		t.Fatalf("pre-serve HITL exit=%d polls=%d out=%s err=%s", code, polls, out.String(), errOut.String())
 	}
