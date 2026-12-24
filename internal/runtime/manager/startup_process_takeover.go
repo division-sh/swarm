@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/division-sh/swarm/internal/runtime/agenttopology"
 	runtimeagentidentity "github.com/division-sh/swarm/internal/runtime/core/agentidentity"
+	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	runtimesessions "github.com/division-sh/swarm/internal/runtime/sessions"
 	"github.com/google/uuid"
 )
@@ -78,11 +80,45 @@ func (am *AgentManager) RebindLifecycleExecutionForStartup(ctx context.Context) 
 		if current.Equal(target) {
 			continue
 		}
+		deferToReadiness, err := am.startupPlanNamesOtherSource(ctx, state, target)
+		if err != nil {
+			return fmt.Errorf("inspect stored readiness for %s: %w", identity.Description(), err)
+		}
+		if deferToReadiness {
+			continue
+		}
 		if err := am.lifecycle.commitProcessTakeover(ctx, store, identity, state, target); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// A previous start can publish its plan before it replaces the actors. The
+// source reconciler, not a takeover of the old topology, owns that transition.
+func (am *AgentManager) startupPlanNamesOtherSource(ctx context.Context, state AgentLifecycleState, target ProcessExecutionBinding) (bool, error) {
+	if state.Topology.Authority.Kind != agenttopology.AuthorityFlowReadinessPlan || am.workflowInstances == nil {
+		return false, nil
+	}
+	if err := state.Topology.Validate(); err != nil {
+		return false, err
+	}
+	owner := state.Topology.Authority.Readiness
+	item, found, err := am.workflowInstances.LoadDynamicFlowRuntimeReadiness(ctx, owner.RunID, flowidentity.RouteForInstancePath(owner.InstancePath))
+	if err != nil {
+		return false, err
+	}
+	if !found || !item.Eligible() || item.OwningRunSource.BundleHash() != target.BundleHash {
+		return false, nil
+	}
+	flow, err := item.Plan.FlowIdentity()
+	if err != nil {
+		return false, err
+	}
+	if flow.Route.InstancePath != owner.InstancePath || !flow.MatchesAgentRoute(state.Identity) {
+		return false, errors.New("stored readiness does not own the lifecycle identity")
+	}
+	return item.Plan.BundleHash != target.BundleHash, nil
 }
 
 func (c *agentLifecycleCoordinator) commitProcessTakeover(
