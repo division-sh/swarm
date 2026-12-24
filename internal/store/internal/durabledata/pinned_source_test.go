@@ -210,6 +210,14 @@ func TestExpandedCanonicalPayloadIsReadableAndIntegrityCheckedBothStores(t *test
 			if _, _, err := owner.ResolveVersionPayload(ctx, ref, runtimedata.VersionSelector{Kind: "version", VersionID: compiled.VersionID}); !errors.As(err, &integrity) || integrity.Code != runtimedata.CodeIntegrity {
 				t.Fatalf("corrupt resolved payload = %v, want integrity refusal", err)
 			}
+			integrity = nil
+			err = owner.runReadTransaction(ctx, func(txctx context.Context, tx *sql.Tx) error {
+				_, _, _, err := owner.forkPinVersion(txctx, tx, ref, compiled.VersionID, false)
+				return err
+			})
+			if !errors.As(err, &integrity) || integrity.Code != runtimedata.CodeIntegrity || !strings.Contains(err.Error(), "payload is contradictory") {
+				t.Fatalf("unlocked fork pin payload = %v, want retained payload integrity refusal", err)
+			}
 			noncanonical := bytes.Replace(compiled.CanonicalJSONL, []byte(`\u003c`), []byte(`<`), 1)
 			if bytes.Equal(noncanonical, compiled.CanonicalJSONL) {
 				t.Fatal("noncanonical payload probe did not change stored bytes")
