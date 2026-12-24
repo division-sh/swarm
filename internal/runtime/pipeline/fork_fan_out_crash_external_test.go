@@ -31,8 +31,6 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store"
-	storebackend "github.com/division-sh/swarm/internal/store/backendselection"
-	storeselected "github.com/division-sh/swarm/internal/store/selected"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil"
@@ -83,21 +81,11 @@ func TestIssue642MixedFanOutCrashRestartBothStores(t *testing.T) {
 		for _, retained := range []fanoutobligation.InheritedTerminalDisposition{fanoutobligation.InheritedSucceeded, fanoutobligation.InheritedDeadLettered} {
 			t.Run(backend+"/"+string(retained), func(t *testing.T) {
 				address := filepath.Join(t.TempDir(), "crashed-runtime.db")
-				selection := storebackend.Selection{Backend: storebackend.BackendSQLite, SQLitePath: address}
 				if backend == "postgres" {
 					address = testutil.StartPostgresDSN(t)
-					selection = storebackend.Selection{Backend: storebackend.BackendPostgres}
 				}
 				checkpoint := killMixedFanOutAtClaim(t, backend, address, retained)
-				storeRequest := storeselected.RuntimeRequest{Selection: selection}
-				if backend == "postgres" {
-					storeRequest.PostgresDSN = address
-				}
-				selected, err := storeselected.OpenRuntime(t.Context(), storeRequest)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = selected.CloseUnactivated() })
+				selected := reopenForkEngineStore(t, backend, address)
 				repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
 				if err != nil {
 					t.Fatal(err)

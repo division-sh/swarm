@@ -28,8 +28,6 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store"
-	storebackend "github.com/division-sh/swarm/internal/store/backendselection"
-	storeselected "github.com/division-sh/swarm/internal/store/selected"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil"
@@ -70,7 +68,7 @@ func TestIssue642UnpublishedBarrierCrashProcessHelper(t *testing.T) {
 	TestIssue642UnpublishedTransferredBarrierReforkBothStores(t)
 }
 
-func publishBarrierCrashCheckpoint(t *testing.T, ctx context.Context, selected *storeselected.Owner, proof storetest.SelectedForkReceiverExecutionProofRequest, observed forkEngineObservation, sourceRevision int) {
+func publishBarrierCrashCheckpoint(t *testing.T, ctx context.Context, selected forkProofStore, proof storetest.SelectedForkReceiverExecutionProofRequest, observed forkEngineObservation, sourceRevision int) {
 	t.Helper()
 	claim, valid := deliverylifecycle.ClaimFromContext(observed.ctx)
 	authority, granted := effects.AuthorityFromContext(observed.ctx)
@@ -110,11 +108,8 @@ func verifyBarrierCrashRestartBothStores(t *testing.T, pendingSource bool) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			address := filepath.Join(t.TempDir(), "published-barrier-crash.db")
-			request := storeselected.RuntimeRequest{Selection: storebackend.Selection{Backend: storebackend.BackendSQLite, SQLitePath: address}}
 			if backend == "postgres" {
 				address = testutil.StartPostgresDSN(t)
-				request.Selection = storebackend.Selection{Backend: storebackend.BackendPostgres}
-				request.PostgresDSN = address
 			}
 			helper, prefix := "TestIssue642PublishedBarrierCrashProcessHelper", "TEST_PUBLISHED_BARRIER_CRASH_"
 			actor, key, transport := "published-barrier-crash", "pending-cut", "published-barrier-crash-transport"
@@ -123,11 +118,7 @@ func verifyBarrierCrashRestartBothStores(t *testing.T, pendingSource bool) {
 				actor, key, transport = "pending-barrier-refork", "parent-start", "pending-barrier-refork-transport"
 			}
 			checkpoint := killSelectedReceiverAtClaim(t, helper, []string{prefix + "BACKEND=" + backend, prefix + "ADDRESS=" + address})
-			selected, err := storeselected.OpenRuntime(t.Context(), request)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = selected.CloseUnactivated() })
+			selected := reopenForkEngineStore(t, backend, address)
 			repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
 			if err != nil {
 				t.Fatal(err)

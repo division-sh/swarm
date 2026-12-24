@@ -303,7 +303,8 @@ func runMixedFanOutPendingMatrixWithCrash(t *testing.T, refork bool, crash *mixe
 						TargetRootReference: rooted.Admission().Reference(),
 						ContractSelection:   executionRequest.ContractSelection,
 					}
-					proveMixedFanOutChildRefork(t, ctx, selected, executionRequest, afterChild, retained)
+					executionRequest = forkEngineLiveRequest(t, executionRequest.LiveRuntime, selected, executionRequest)
+					proveMixedFanOutChildRefork(t, ctx, selected, family, executionRequest, afterChild, retained)
 				}
 				cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(forkCtx), 10*time.Second)
 				defer cleanupCancel()

@@ -55,6 +55,21 @@ type forkEngineObservation struct {
 	id  string
 }
 
+func reopenForkEngineStore(t *testing.T, backend, address string) *storeselected.Owner {
+	t.Helper()
+	request := storeselected.RuntimeRequest{Selection: storebackend.Selection{Backend: storebackend.BackendSQLite, SQLitePath: address}}
+	if backend == "postgres" {
+		request.Selection = storebackend.Selection{Backend: storebackend.BackendPostgres}
+		request.PostgresDSN = address
+	}
+	selected, err := storeselected.OpenRuntime(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = selected.CloseUnactivated() })
+	return selected
+}
+
 func startForkEngineOrdinarySuccessor(t *testing.T, ctx context.Context, selected *storeselected.Owner, process *worklifetime.Process, capability startupownership.ProcessCapability, repo, sourceRunID string) *swarmruntime.Runtime {
 	t.Helper()
 	fact, pinned := runtimecorrelation.SourceArtifactFactFromContext(ctx)
@@ -563,7 +578,7 @@ func forkEngineExecutionProofRequest(t *testing.T, result runforkexecution.Selec
 	}
 }
 
-func forkEngineClaimProofRequest(t *testing.T, ctx context.Context, selected *storeselected.Owner, sourceRun, sourceEvent string, observed forkEngineObservation) storetest.SelectedForkReceiverExecutionProofRequest {
+func forkEngineClaimProofRequest(t *testing.T, ctx context.Context, selected forkProofStore, sourceRun, sourceEvent string, observed forkEngineObservation) storetest.SelectedForkReceiverExecutionProofRequest {
 	t.Helper()
 	claim, claimed := runtimedelivery.ClaimFromContext(observed.ctx)
 	admission, admitted := managedexecution.FromContext(observed.ctx)
@@ -627,7 +642,7 @@ func forkEngineConstructedRowCounts(t *testing.T, observation storetest.Selected
 	return counts
 }
 
-func waitForkEnginePipelineSettlement(t *testing.T, ctx context.Context, selected *storeselected.Owner, request storetest.SelectedForkReceiverExecutionProofRequest, settlement runtimedelivery.Snapshot) storetest.SelectedForkReceiverExecutionProof {
+func waitForkEnginePipelineSettlement(t *testing.T, ctx context.Context, selected forkProofStore, request storetest.SelectedForkReceiverExecutionProofRequest, settlement runtimedelivery.Snapshot) storetest.SelectedForkReceiverExecutionProof {
 	t.Helper()
 	var observation storetest.SelectedForkReceiverExecutionProof
 	for {
