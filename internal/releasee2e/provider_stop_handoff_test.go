@@ -814,7 +814,7 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result",
 			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "changed_publication_error", "removed_handler", "result_schema_changed", "replaced_activity", "unstarted",
-			"moved_open_call", "moved_stored_outcome"} {
+			"moved_open_call", "moved_stored_outcome", "moved_unstarted", "moved_removed_outcome", "moved_other_node"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut, false)
 			})
@@ -838,6 +838,7 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 	t.Helper()
 	cut, changedSource := strings.CutPrefix(cut, "changed_")
 	moved := strings.HasPrefix(cut, "moved_")
+	unstarted := cut == "unstarted" || cut == "moved_unstarted"
 	paused := cut == "paused_shutdown" || cut == "paused_kill"
 	joined := cut == "joined_shutdown" || cut == "joined_kill"
 	var nativeCutBinary string
@@ -988,6 +989,24 @@ event_name: {literal: raw}
 		Verbose: cut == "unpublished_result",
 	}
 	var moveVerification releaseCommandResult
+	moveActivity := func() {
+		movedActivity := strings.Replace(originalActivity, "activity.requested:", "activity.alternate:", 1)
+		if cut == "moved_other_node" {
+			movedActivity = alternateHandler + "alternate_producer:\n" + movedActivity
+		}
+		candidate := strings.Replace(nodeSource, originalActivity+alternateHandler, "  activity.requested: {guard: true}\n"+movedActivity, 1)
+		if cut == "moved_removed_outcome" {
+			candidate = strings.Replace(candidate, failureHandler+"    emit: {event: activity.observed}\n", "", 1)
+		}
+		writeReleaseFile(t, nodes, candidate)
+		changedSource = true
+	}
+	verifyMove := func() {
+		if portable := verifyActivityUpgrade(t, options, "--portable"); portable.err != nil {
+			t.Fatalf("moved activity was not independently valid: %v\n%s", portable.err, portable.output)
+		}
+		moveVerification = verifyActivityUpgrade(t, options)
+	}
 	start := func() *releaseServeProcess {
 		t.Helper()
 		p := startReleaseServe(t, options)
@@ -1048,6 +1067,21 @@ event_name: {literal: raw}
 			t.Fatalf("%s: %v\n%s", label, err, p.output.String())
 		}
 	}
+	var handledID string
+	assertMovedOutcome := func(p *releaseServeProcess, result fullLifecycleEvent, parent string) {
+		await("moved activity's original outcome was handled once", func() (bool, error) {
+			seen := eventsOf(p, run, "activity.observed")
+			if len(seen) == 0 {
+				return false, nil
+			}
+			if len(seen) != 1 || result.SourceEventID != parent || seen[0].SourceEventID != result.EventID ||
+				(handledID != "" && seen[0].EventID != handledID) || calls.Load() != 1 {
+				return false, fmt.Errorf("moved activity lost exact once-only handling: result=%+v markers=%+v calls=%d", result, seen, calls.Load())
+			}
+			handledID = seen[0].EventID
+			return true, nil
+		})
+	}
 	control := func(p *releaseServeProcess, action string) {
 		t.Helper()
 		if err := p.rpc.call(ctx, "run."+action, map[string]any{"run_id": run, "idempotency_key": action + "-3189"}, new(map[string]any)); err != nil {
@@ -1055,7 +1089,7 @@ event_name: {literal: raw}
 		}
 	}
 	var approvedCardID string
-	if cut == "unstarted" {
+	if unstarted {
 		if err := storetest.SetServedActivityStartFault(ctx, backend, location, run, true); err != nil {
 			t.Fatal(err)
 		}
@@ -1076,7 +1110,7 @@ event_name: {literal: raw}
 			}()
 			t.Cleanup(func() { <-done })
 		}
-		if cut == "unstarted" {
+		if unstarted {
 			await("durable request before its first attempt", func() (bool, error) {
 				return len(eventsOf(p, run, "platform.activity_requested")) == 1, nil
 			})
@@ -1260,7 +1294,7 @@ event_name: {literal: raw}
 	}
 	readAttempt := bindActivityRecoverySnapshot(inspection, request.EventID, storetest.ReadServedActivityAttempt)
 	started, found, err := readAttempt(ctx)
-	if cut == "unstarted" {
+	if unstarted {
 		if err != nil || found || calls.Load() != 0 {
 			t.Fatalf("unstarted request acquired an attempt or called the provider: found=%t err=%v calls=%d", found, err, calls.Load())
 		}
@@ -1271,7 +1305,10 @@ event_name: {literal: raw}
 			t.Fatal(err)
 		}
 		readme := filepath.Join(source, "README.md")
-		if approved {
+		if moved {
+			moveActivity()
+			verifyMove()
+		} else if approved {
 			writeReleaseFile(t, readme, "Unrelated change after approval.\n")
 			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, started, readAttempt, false, approvedCardID, "restore the old files")
 			if err := os.Remove(readme); err != nil {
@@ -1292,6 +1329,20 @@ event_name: {literal: raw}
 		await("one newly admitted result", func() (bool, error) {
 			return calls.Load() == 1 && len(eventsOf(p, run, "send.succeeded")) == 1, nil
 		})
+		if moved {
+			current := goldenServedBundleHash(t, p.rpc, "live")
+			if current == hash {
+				t.Fatal("moved unstarted activity did not run under the changed source")
+			}
+			waitForFullLifecycleStandingRun(t, p.rpc, current, run)
+			result := eventsOf(p, run, "send.succeeded")[0]
+			journal, found, err := readAttempt(ctx)
+			if err != nil || !found || journal.Status != "succeeded" || journal.ResultEventID != result.EventID ||
+				journal.CompletedAt == nil || !journal.CompletedAt.Equal(result.CreatedAt) || !reflect.DeepEqual(journal.ResultPayload, result.Payload) {
+				t.Fatalf("moved request did not publish its exact first attempt: found=%t err=%v", found, err)
+			}
+			assertMovedOutcome(p, result, parent)
+		}
 		if err := p.stopAndWait(12 * time.Second); err != nil {
 			t.Fatal(err)
 		}
@@ -1517,20 +1568,21 @@ event_name: {literal: raw}
 		writeReleaseFile(t, filepath.Join(source, "README.md"), "Unrelated source edit after the exact activity cut.\n")
 	}
 	if moved {
-		movedActivity := strings.Replace(originalActivity, "activity.requested:", "activity.alternate:", 1)
-		writeReleaseFile(t, nodes, strings.Replace(nodeSource, originalActivity+alternateHandler,
-			"  activity.requested: {guard: true}\n"+movedActivity, 1))
-		if portable := verifyActivityUpgrade(t, options, "--portable"); portable.err != nil {
-			t.Fatalf("moved activity was not independently valid: %v\n%s", portable.err, portable.output)
+		moveActivity()
+		if cut == "moved_removed_outcome" {
+			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, "send.failed: outcome handler removed")
+			return
 		}
-		moveVerification = verifyActivityUpgrade(t, options)
-		changedSource = true
+		if cut == "moved_other_node" {
+			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, "activity no longer stands under activity.requested on node ")
+			return
+		}
+		verifyMove()
 	}
 	if cut == "removed_handler" || cut == "result_schema_changed" || cut == "replaced_activity" {
 		proveStrandedActivityOutcomeRefusesUpgrade(t, ctx, options, inspection, run, hash, prior, readAttempt, cut, true)
 	}
 	var recovered fullLifecycleEvent
-	var handledID string
 	restarts := 2
 	if joined {
 		restarts = 1
@@ -1615,18 +1667,7 @@ event_name: {literal: raw}
 			})
 		}
 		if moved {
-			await("moved activity's original outcome was handled once", func() (bool, error) {
-				seen := eventsOf(p, run, "activity.observed")
-				if len(seen) == 0 {
-					return false, nil
-				}
-				if len(seen) != 1 || recovered.SourceEventID != parent || seen[0].SourceEventID != recovered.EventID ||
-					(handledID != "" && seen[0].EventID != handledID) || calls.Load() != 1 {
-					return false, fmt.Errorf("moved activity lost exact once-only handling: result=%+v markers=%+v calls=%d", recovered, seen, calls.Load())
-				}
-				handledID = seen[0].EventID
-				return true, nil
-			})
+			assertMovedOutcome(p, recovered, parent)
 		}
 		if err := p.stopAndWait(12 * time.Second); err != nil {
 			t.Fatal(err)
