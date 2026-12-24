@@ -496,7 +496,8 @@ func (c selectedContractForkLocalRuntimeContainer) activateLive(p *PreparedSelec
 	if err := runtime.bus.RecoverSelectedRunPipelineToExhaustion(c.attachment.ctx, c.req.ForkRunID); err != nil {
 		return out, err
 	}
-	return c.activateLiveHandoff(p, req, out)
+	out, err = c.activateLiveHandoff(p, req, out)
+	return out, runfork.MarkForkFailureSeat(err, runfork.ForkActivateChild)
 }
 
 func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *PreparedSelectedFork, req SelectedContractExecutionRequest, result SelectedContractExecutionResult) (out SelectedContractExecutionResult, finalErr error) {
@@ -566,7 +567,7 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 	})
 	out.Activation = activation
 	if !out.Activation.Activated {
-		return out, runfork.MarkForkFailureSeat(errors.Join(err, fmt.Errorf("live handoff was not acknowledged; selected work remains recoverable")), runfork.ForkActivateChild)
+		return out, errors.Join(err, fmt.Errorf("live handoff was not acknowledged; selected work remains recoverable"))
 	}
 	if p.forkOperation != nil {
 		record, found, _, projectionErr := p.owner.observeSelectedForkOperation(ctx, *p.forkOperation, p.operation)
