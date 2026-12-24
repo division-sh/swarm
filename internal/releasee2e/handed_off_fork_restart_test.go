@@ -34,6 +34,7 @@ type handedOffRestartCut struct {
 	name, source               string
 	paused, queued, kill, peer bool
 	pending                    bool
+	releaseReplay              func(context.Context)
 }
 
 func TestHandedOffForkStandingRestartBothStores(t *testing.T) {
@@ -69,10 +70,28 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 	if cut.pending {
 		holdCall = 2
 	}
+	var holdReplay func()
+	if cut.pending && cut.kill {
+		replayed, resume := make(chan struct{}), make(chan struct{})
+		releaseReplay := sync.OnceFunc(func() { close(resume) })
+		defer releaseReplay()
+		holdReplay = func() {
+			close(replayed)
+			<-resume
+		}
+		cut.releaseReplay = func(ctx context.Context) {
+			select {
+			case <-replayed:
+				releaseReplay()
+			case <-ctx.Done():
+				t.Fatal("the interrupted call was not resumed")
+			}
+		}
+	}
 	modelURL, modelRequests := startHandedOffRestartModel(t, holdCall, func() {
 		close(entered)
 		<-release
-	})
+	}, holdReplay)
 	store := goldenSQLiteStore(root)
 	if backend == "postgres" {
 		store = goldenPostgresStore(t, os.Getenv(goldenPostgresEnv))
@@ -80,14 +99,14 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 	spec := handedOffRestartSpec(t, binary, root, backend, store, modelURL, secret, cut)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	start := func() *releaseServeProcess {
+	start := func(ctx context.Context) *releaseServeProcess {
 		p := startReleaseServe(t, spec)
 		if err := p.waitReady(ctx); err != nil {
 			t.Fatalf("serve did not reach readiness: %v", err)
 		}
 		return p
 	}
-	p := start()
+	p := start(ctx)
 	bundle := goldenServedBundleHash(t, p.rpc, "live")
 	source := waitForFullLifecycleStandingRun(t, p.rpc, bundle, "")
 	inspect := openStandingRestartInspection(t, backend, store)
@@ -96,7 +115,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 	}
 	if cut.pending {
 		checkRetry := func(id string) { requireStandingRestartRetryBudget(t, inspect, id) }
-		provePendingStandingForkRestart(t, ctx, p, start, bundle, source.RunID, secret, cut.kill, entered, finish, modelRequests, readState, checkRetry)
+		provePendingStandingForkRestart(t, ctx, p, start, bundle, source.RunID, secret, cut, entered, finish, modelRequests, readState, checkRetry)
 		return
 	}
 	fork := func(key string) string {
@@ -156,7 +175,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		t.Fatalf("normal stop of first process: %v", err)
 	}
 	for boot := 1; boot <= 2; boot++ {
-		p = start()
+		p = start(ctx)
 		waitForFullLifecycleRunStatus(t, p.rpc, child, wantStatus)
 		if peer != "" {
 			waitForFullLifecycleRunStatus(t, p.rpc, peer, "live")
@@ -200,7 +219,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 		t.Fatal(err)
 	}
 	if cut.paused {
-		p = start()
+		p = start(ctx)
 		waitForFullLifecycleRunStatus(t, p.rpc, child, "live")
 		if waiting != "" {
 			requireHandedOffRestartAnswer(t, ctx, p, child, waiting, deliveryID)
@@ -211,7 +230,7 @@ func proveHandedOffForkRestart(t *testing.T, binary, root, backend string, cut h
 	}
 }
 
-func provePendingStandingForkRestart(t *testing.T, ctx context.Context, first *releaseServeProcess, start func() *releaseServeProcess, bundle, source, secret string, kill bool, entered <-chan struct{}, release func(), modelRequests func(string) int, readState func(string) standingRestartForkState, checkRetry func(string)) {
+func provePendingStandingForkRestart(t *testing.T, ctx context.Context, first *releaseServeProcess, start func(context.Context) *releaseServeProcess, bundle, source, secret string, cut handedOffRestartCut, entered <-chan struct{}, release func(), modelRequests func(string) int, readState func(string) standingRestartForkState, checkRetry func(string)) {
 	t.Helper()
 	const marker = "selected-held-call"
 	sourceEvent := publishRestartFixtureEvent(t, ctx, first, bundle, source, "task.requested", marker)
@@ -249,7 +268,7 @@ func provePendingStandingForkRestart(t *testing.T, ctx context.Context, first *r
 		t.Fatalf("did not reach the ACK before handoff: %+v", before)
 	}
 	wantAttempts := 1
-	if kill {
+	if cut.kill {
 		if err := first.killAndWait(10 * time.Second); err != nil || first.waitError() == nil {
 			t.Fatalf("kill exact serve: stop=%v process=%v", err, first.waitError())
 		}
@@ -285,17 +304,37 @@ func provePendingStandingForkRestart(t *testing.T, ctx context.Context, first *r
 	if stopped := readState(fork.RunID); stopped != before {
 		t.Fatalf("stop did not retain the exact pre-handoff predecessor: before=%+v stopped=%+v", before, stopped)
 	}
+	var fresh string
 	requireRecovered := func(p *releaseServeProcess) {
 		waitForFullLifecycleRunStatus(t, p.rpc, fork.RunID, "live")
 		requireRestartAgentAnswer(t, ctx, p, func(marker string) int { return modelRequests(marker) - 1 }, fork.RunID, held, owed.Deliveries[0].DeliveryID, marker, wantAttempts)
 		requireHandedOffRestartAnswer(t, ctx, p, fork.RunID, waiting, delivery)
 		waitForStandingRestartHandoff(t, ctx, readState, fork.RunID, 2)
+		if cut.kill {
+			const note = "new-after-recovery"
+			if fresh == "" {
+				fresh = publishRestartFixtureEvent(t, ctx, p, bundle, fork.RunID, "task.requested", note)
+			}
+			requireRestartAgentAnswer(t, ctx, p, modelRequests, fork.RunID, fresh, "", note, 1)
+		}
 		if err := p.stopAndWait(goldenShutdownGrace); err != nil {
 			t.Fatal(err)
 		}
 	}
-	requireRecovered(start())
-	requireRecovered(start())
+	readyCtx := ctx
+	if cut.kill {
+		var cancel context.CancelFunc
+		readyCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
+	started := time.Now()
+	restarted := start(readyCtx)
+	if cut.kill {
+		t.Logf("serve ready after %s before the resumed call was released", time.Since(started))
+		cut.releaseReplay(ctx)
+	}
+	requireRecovered(restarted)
+	requireRecovered(start(ctx))
 }
 
 func handedOffRestartSpec(t *testing.T, binary, root, backend string, store goldenStoreSelection, modelURL, secret string, cut handedOffRestartCut) releaseProcessSpec {

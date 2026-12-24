@@ -51,15 +51,20 @@ func writePausedModelReply(w http.ResponseWriter, n int32) {
 	_ = llmapi.WriteReply(w, llmapi.OpenAICompatible, llmapi.Reply{ID: fmt.Sprint(n), Model: "fixture", Text: "reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1})
 }
 
-func startHandedOffRestartModel(t *testing.T, holdCall int32, holdActorRequest func()) (string, func(string) int) {
+func startHandedOffRestartModel(t *testing.T, holdCall int32, holdActorRequest, holdReplay func()) (string, func(string) int) {
 	t.Helper()
 	var calls atomic.Int32
 	model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "restart-model-key", func(req llmapi.Request) (llmapi.Reply, error) {
 		if reply, boot := llmapi.StartupAnswer(req); boot {
 			return reply, nil
 		}
-		if calls.Add(1) == holdCall {
+		switch calls.Add(1) {
+		case holdCall:
 			holdActorRequest()
+		case holdCall + 1:
+			if holdReplay != nil {
+				holdReplay()
+			}
 		}
 		return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "fixture", Text: "restart fixture reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1}, nil
 	})

@@ -2,6 +2,7 @@ package runforkexecution
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,7 +13,6 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
-	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/testutil"
@@ -35,23 +35,12 @@ func TestSelectedSweepFollowOnCrashRestartBothStores(t *testing.T) {
 
 func proveSelectedSweepRestart(t *testing.T, backend, cut string) {
 	t.Helper()
-	var native startupownership.Store
-	var reopen func() startupownership.Store
-	var construct func() SelectedContractExecutionOwner
-	var dsn string
-	if backend == "sqlite" {
-		s, again := storetest.StartSQLiteRuntimeStoreWithReopen(t, context.Background())
-		native, dsn = s, s.Path()
-		reopen = func() startupownership.Store { s = again(); return s }
-		construct = func() SelectedContractExecutionOwner { return newSelectedContractSQLiteExecutionOwnerForTest(t, s) }
-	} else {
+	dsn := filepath.Join(t.TempDir(), "sweep.sqlite")
+	if backend == "postgres" {
 		dsn = testutil.StartPostgresDSN(t)
-		s, again := storetest.StartPostgresRuntimeStoreWithReopen(t, dsn)
-		native = s
-		reopen = func() startupownership.Store { s = again(); return s }
-		construct = func() SelectedContractExecutionOwner { return newSelectedContractExecutionOwnerForTest(t, s) }
 	}
 	checkpoint := killSelectedForkAtCheckpoint(t, backend, dsn, cut)
+	native, _ := openDecisionControlSuccessor(t, backend, dsn)
 	ctx := runForkTestContext(t)
 	park := checkpoint.Parked
 	if park == nil || len(park.DeliveryIDs) != 1 {
@@ -72,9 +61,8 @@ func proveSelectedSweepRestart(t *testing.T, backend, cut string) {
 	if receipt := storetest.ObservePipelineReceipt(t, ctx, native, park.EventID); receipt.Count != 0 {
 		t.Fatalf("park created a receipt for work it did not do: %+v", receipt)
 	}
-	native = reopen()
+	native, owner := openDecisionControlSuccessor(t, backend, dsn)
 	ctx = originalSelectedFixtureContext(t, ctx, native)
-	owner := construct()
 	capability := selectedContractTestProcessCapability(t, ctx, native)
 	process, _ := worklifetime.ProcessFromContext(ctx)
 	if err := owner.BindSelectedProcess(ctx, process, capability); err != nil {
