@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/store/internal/backend/activityjournal"
 	"github.com/division-sh/swarm/internal/store/internal/backend/generationauthority"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
+	"github.com/division-sh/swarm/internal/store/internal/backend/replycontext"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/sourceadmission"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runstate"
 )
@@ -123,6 +124,14 @@ func reconcileDisplacedHTTPActivity(ctx context.Context, tx *sql.Tx, attempt *mu
 	}
 	recovered := runtimepipeline.RecoveredHTTPActivity{
 		ActivityAttemptRecord: record, Request: request, OriginBundleHash: originBundleHash, BundleHash: bundle,
+	}
+	// The journal read has already proved the exact live-parent association.
+	if record.ReplyContextID != "" {
+		reply, err := replycontextstore.ReadReplyContextInTx(rowCtx, tx, record.ReplyContextID, dialect != activityjournal.DialectSQLite)
+		if err != nil {
+			return absent, fmt.Errorf("load original activity recovery reply context: %w", err)
+		}
+		recovered.Reply = &reply
 	}
 	if parent := request.ParentEventID(); parent != record.SourceEventID && (record.SourceEventID != "" || parent != record.ParentEventID) {
 		recovered.Approval, err = activityjournal.ReadActivityRecoveryApprovalTx(rowCtx, tx, dialect, request.ParentEventID())

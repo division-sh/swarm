@@ -65,7 +65,11 @@ func gateCompletionRequestDomain(t *testing.T, db *sql.DB, params map[string]any
 
 // This returns transport failures separately from a received application error.
 func gateCompletionHTTP(ctx context.Context, endpoint string, params map[string]any) gateCompletionHTTPResult {
-	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "gate-completion-diagnostic", "method": "mailbox.decide", "params": params})
+	return interruptedPublicationHTTP(ctx, endpoint, "mailbox.decide", params)
+}
+
+func interruptedPublicationHTTP(ctx context.Context, endpoint, method string, params map[string]any) gateCompletionHTTPResult {
+	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": "gate-completion-diagnostic", "method": method, "params": params})
 	if err != nil {
 		return gateCompletionHTTPResult{Err: err}
 	}

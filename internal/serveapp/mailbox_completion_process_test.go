@@ -9,14 +9,18 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/packartifact"
+	"github.com/division-sh/swarm/internal/runtime"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
+	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil"
@@ -49,6 +53,37 @@ func (c mailboxPersistedCut) NotifyLifecycle(_ context.Context, signal lifecycle
 	}
 }
 
+type activityRecoveryJournalCut struct {
+	pipeline.ActivityAttemptJournal
+	ready, release *os.File
+	observeStart   bool
+}
+
+func (c activityRecoveryJournalCut) ClaimActivityAttemptForLoopGeneration(ctx context.Context, want pipeline.ActivityAttemptRecord) (pipeline.ActivityAttemptRecord, bool, error) {
+	record, committed, err := c.ActivityAttemptJournal.ClaimActivityAttemptForLoopGeneration(ctx, want)
+	if c.observeStart && committed && err == nil {
+		_, err = fmt.Fprintln(c.ready, record.RequestEventID)
+	}
+	return record, committed, err
+}
+
+func (c activityRecoveryJournalCut) CompleteActivityAttempt(ctx context.Context, want pipeline.ActivityAttemptRecord) (pipeline.ActivityAttemptRecord, bool, error) {
+	return c.afterTerminal(c.ActivityAttemptJournal.CompleteActivityAttempt(ctx, want))
+}
+
+func (c activityRecoveryJournalCut) MarkActivityAttemptUncertain(ctx context.Context, want pipeline.ActivityAttemptRecord) (pipeline.ActivityAttemptRecord, bool, error) {
+	return c.afterTerminal(c.ActivityAttemptJournal.MarkActivityAttemptUncertain(ctx, want))
+}
+
+func (c activityRecoveryJournalCut) afterTerminal(record pipeline.ActivityAttemptRecord, committed bool, err error) (pipeline.ActivityAttemptRecord, bool, error) {
+	if !c.observeStart && committed && err == nil {
+		if _, err = fmt.Fprintln(c.ready, record.RequestEventID); err == nil {
+			_, err = io.ReadFull(c.release, make([]byte, 1))
+		}
+	}
+	return record, committed, err
+}
+
 func TestMailboxCompletionServeProcessHelper(t *testing.T) {
 	raw := os.Getenv("SWARM_TEST_MAILBOX_COMPLETION_CHILD")
 	if raw == "" {
@@ -65,6 +100,29 @@ func TestMailboxCompletionServeProcessHelper(t *testing.T) {
 	opts.WorkspaceBackend, opts.WorkspaceBackendSet = "host", true
 	opts.SelfCheck, opts.Verbose = true, true
 	opts.Output, opts.ErrorOutput = os.Stdout, os.Stderr
+	observeStart := strings.HasPrefix(request.SelectionCut, "activity_start:")
+	if request.Barrier && (observeStart || request.SelectionCut == "activity_journal_terminal") {
+		ready, release := os.NewFile(3, "activity-journaled"), os.NewFile(4, "activity-release")
+		defer ready.Close()
+		defer release.Close()
+		opts.TestRuntimeReadyHook = func(rt *runtime.Runtime) {
+			grant, err := rt.CurrentStartupGrant()
+			if err != nil {
+				t.Fatal(err)
+			}
+			evidence, err := grant.Evidence()
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal, err := startupownership.CaptureActivityJournal(t.Context(), grant, evidence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rt.Pipeline.InstallActivityJournal(activityRecoveryJournalCut{journal, ready, release, observeStart}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if request.Barrier && (request.SelectionCut == "retry_decision" || request.SelectionCut == "retry_activity") {
 		installDecisionNodeMissingPin(t, &opts, request.SelectionCut)
 	} else if request.Barrier && (request.SelectionCut == "mailbox.card_decided" || request.SelectionCut == "t/compute.rejected" || request.SelectionCut == "agent_begun") {
@@ -72,13 +130,13 @@ func TestMailboxCompletionServeProcessHelper(t *testing.T) {
 		defer ready.Close()
 		defer release.Close()
 		opts.TestLifecycleProbe = mailboxPersistedCut{request.SelectionCut, ready, release}
-	} else if request.Barrier {
+	} else if request.Barrier && request.SelectionCut != "activity_journal_terminal" && request.SelectionCut != "activity_start:" {
 		ready, release := os.NewFile(3, "mailbox-committed"), os.NewFile(4, "mailbox-release")
 		defer ready.Close()
 		defer release.Close()
 		opts.TestWorkflowNodeHandlerStartHook = func(_ context.Context, _ string, event events.Event) error {
 			if request.SelectionCut != "" {
-				if string(event.Type()) != request.SelectionCut {
+				if string(event.Type()) != strings.TrimPrefix(request.SelectionCut, "activity_start:") {
 					return nil
 				}
 			} else {
