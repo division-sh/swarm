@@ -552,9 +552,6 @@ func writeOAuthJourneySource(t *testing.T, root, endpoint string) {
 	writeReleaseFile(t, filepath.Join(root, "nodes.yaml"), "sender:\n  oauth.requested:\n    activity:\n      id: send_fixture\n      tool: fixture_oauth.send\n      input:\n        channel: \"C123\"\n        text: payload.text\n")
 	writeReleaseFile(t, filepath.Join(root, "fixture_oauth", "manifest.yaml"), `version: 1.0.0
 platform_version: '*'
-capabilities:
-  can: {call_provider_actions: [send], lower_through_activity: true, journal_activity_attempts: true}
-  cannot: [bypass activity_attempts, retry non_idempotent_write automatically, expose credential values]
 `)
 	writeReleaseFile(t, filepath.Join(root, "fixture_oauth", "connector.yaml"), fmt.Sprintf(`tools:
   send:
