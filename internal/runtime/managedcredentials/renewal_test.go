@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
+	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	managedcredentialmodel "github.com/division-sh/swarm/internal/runtime/managedcredentials/model"
 	"github.com/division-sh/swarm/tests/support/runtime/effects/effecttest"
 )
@@ -105,8 +107,16 @@ func TestInterruptedRenewalIsTriedAgain(t *testing.T) {
 				source := TokenSource{Store: store, HTTPClient: client}
 				request := renewalRequest(login)
 
-				if token, _, err := source.AccessToken(ctx, request); token != "" || !errors.Is(err, ErrRenewalInterrupted) {
-					t.Fatalf("first call = %q, %v", token, err)
+				firstToken, _, err := source.AccessToken(ctx, request)
+				if firstToken != "" || !errors.Is(err, ErrRenewalInterrupted) {
+					t.Fatalf("first call = %q, %v", firstToken, err)
+				}
+				wantClass := runtimefailures.ClassDependencyUnavailable
+				if reason == "400 other error" {
+					wantClass = runtimefailures.ClassConnectorFailure
+				}
+				if failure, ok := runtimefailures.As(InterruptedRenewalFailure(err, "test", "test", "tool")); !ok || failure.Failure.Class != wantClass {
+					t.Fatalf("failure of the first call = %v, want %s", failure, wantClass)
 				}
 				if stored, _, err := store.Get(t.Context(), "login"); err != nil || stored.Status != StatusConnected || stored.Failure == "" {
 					t.Fatalf("login after the failure: status=%s reason=%q err=%v", stored.Status, stored.Failure, err)
@@ -278,41 +288,76 @@ func TestOperatorCommandDuringARenewalWins(t *testing.T) {
 	}
 }
 
-// A call that waits while the operator connects another login must not go on
-// with the token it saw before.
+// While a call waits, before use or after a 401, the operator connects another
+// login, which has expired. If it fits the call it is renewed, never used as it
+// is; if not, the provider gets no call and the login stays as it is.
 func TestWaitingCallUsesOnlyTheCurrentLogin(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
-	defer server.Close()
-	store, err := NewFileStore(filepath.Join(t.TempDir(), "logins.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	login := renewalLogins(t, server.URL)["notion"]
-	login.ExpiresAt = time.Now().Add(30 * time.Second)
-	if err := store.Put(t.Context(), login); err != nil {
-		t.Fatal(err)
-	}
-	unlock, err := store.LockRenewal(t.Context(), "login")
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := make(chan error, 1)
-	go func() {
-		source := TokenSource{Store: store}
-		token, _, err := source.AccessToken(managedCredentialTestContext(), renewalRequest(login))
-		if token != "" {
-			err = fmt.Errorf("token %s was used", token)
+	for name, replace := range map[string]func(*Record){
+		"fits":               func(*Record) {},
+		"other scopes":       func(record *Record) { record.Scopes = []string{"other"} },
+		"other installation": func(record *Record) { record.InstallationID = "2002" },
+		"other grant":        func(record *Record) { record.GrantType = GrantClientCredentials },
+	} {
+		for _, after401 := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/after401=%t", name, after401), func(t *testing.T) {
+				var calls atomic.Int64
+				server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					calls.Add(1)
+					panic(http.ErrAbortHandler)
+				}))
+				defer server.Close()
+				store, err := NewFileStore(filepath.Join(t.TempDir(), "logins.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				login := renewalLogins(t, server.URL)["github"]
+				login.Scopes, login.TokenURL, login.ExpiresAt = []string{"read"}, server.URL, time.Now().Add(30*time.Second)
+				if err := store.Put(t.Context(), login); err != nil {
+					t.Fatal(err)
+				}
+				unlock, err := store.LockRenewal(t.Context(), "login")
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := renewalRequest(login)
+				request.GrantType, request.Scopes = login.GrantType, login.Scopes
+				result := make(chan error, 1)
+				go func() {
+					source := TokenSource{Store: store}
+					var token string
+					var err error
+					if after401 {
+						token, _, err = source.Refresh(managedCredentialTestContext(), request, "old-token")
+					} else {
+						token, _, err = source.AccessToken(managedCredentialTestContext(), request)
+					}
+					if token != "" {
+						err = fmt.Errorf("token %s was used", token)
+					}
+					result <- err
+				}()
+				time.Sleep(200 * time.Millisecond)
+				replacement := login
+				replacement.AccessToken, replacement.ExpiresAt, replacement.UpdatedAt = "replacement", time.Now().Add(-time.Minute), time.Now()
+				replace(&replacement)
+				if err := store.Put(t.Context(), replacement); err != nil {
+					t.Fatal(err)
+				}
+				before, _, _ := store.Get(t.Context(), "login")
+				unlock()
+				err = <-result
+				if name == "fits" {
+					if !errors.Is(err, ErrRenewalInterrupted) || calls.Load() != 1 {
+						t.Fatalf("waiting call = %v after %d renewals, want one that failed", err, calls.Load())
+					}
+					return
+				}
+				after, _, _ := store.Get(t.Context(), "login")
+				if err == nil || errors.Is(err, ErrRenewalInterrupted) || calls.Load() != 0 || !reflect.DeepEqual(before, after) {
+					t.Fatalf("waiting call = %v after %d renewals, login changed=%t", err, calls.Load(), !reflect.DeepEqual(before, after))
+				}
+			})
 		}
-		result <- err
-	}()
-	time.Sleep(200 * time.Millisecond)
-	login.AccessToken, login.ExpiresAt, login.UpdatedAt = "replacement", time.Now().Add(-time.Minute), time.Now()
-	if err := store.Put(t.Context(), login); err != nil {
-		t.Fatal(err)
-	}
-	unlock()
-	if err := <-result; !errors.Is(err, ErrRenewalInterrupted) {
-		t.Fatalf("waiting call = %v, want an interrupted renewal", err)
 	}
 }
 
@@ -359,8 +404,8 @@ func TestStopAfterTheAnswerKeepsIt(t *testing.T) {
 				token, stored, err := source.AccessToken(managedCredentialTestContext(), renewalRequest(login))
 				if refused {
 					stored, _, _ = store.Get(t.Context(), "login")
-					if err == nil || stored.Status != StatusRefreshFailed || calls != 1 {
-						t.Fatalf("after the refusal: status=%s renewals=%d err=%v", stored.Status, calls, err)
+					if err == nil || stored.Status != StatusRefreshFailed || !strings.Contains(stored.Failure, "invalid_client") || calls != 1 {
+						t.Fatalf("after the refusal: status=%s reason=%q renewals=%d err=%v", stored.Status, stored.Failure, calls, err)
 					}
 					return
 				}
