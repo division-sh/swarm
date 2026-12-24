@@ -4,13 +4,44 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/channelonboarding"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/attemptgeneration"
 	"github.com/division-sh/swarm/internal/runtime/core/handlerselection"
 	"github.com/division-sh/swarm/internal/runtime/core/identity"
 	"github.com/division-sh/swarm/internal/runtime/loopruntime"
+	"github.com/division-sh/swarm/internal/runtime/plangeneration"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
+
+func TestActivityIntentHasNativeChannelEvidence(t *testing.T) {
+	plan, err := plangeneration.FromCanonicalValue("test-plan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication, err := channelonboarding.NewChannelActivationPublication(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activation := publication.Generation()
+	for _, tc := range []struct {
+		name   string
+		intent ActivityIntent
+		want   bool
+	}{
+		{"empty", ActivityIntent{}, false},
+		{"target_only", ActivityIntent{NativeSessionTarget: "test-target"}, true},
+		{"plan_only", ActivityIntent{PlanGeneration: plan}, true},
+		{"activation_only", ActivityIntent{ChannelActivationGeneration: activation}, true},
+		{"combined", ActivityIntent{NativeSessionTarget: "test-target", PlanGeneration: plan, ChannelActivationGeneration: activation}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.intent.HasNativeChannelEvidence(); got != tc.want {
+				t.Fatalf("native channel evidence = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestActivityLoopLineageRetainsHistoryWithoutReadmission(t *testing.T) {
 	now := time.Now().UTC()
