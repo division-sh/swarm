@@ -227,7 +227,7 @@ func (pc *PipelineCoordinator) claimAndServeFanOutTurn(ctx context.Context, owne
 		if err != nil {
 			return settleRead("validate_carry", err)
 		}
-		evaluation, preparationErr = executor.PrepareFanOutEvaluationWithCarry(workCtx, intent, input.Trigger, carry)
+		evaluation, preparationErr = executor.PrepareFanOutEvaluation(workCtx, intent, input.Trigger, carry)
 	}
 	outcomes := make([]FanOutChunkOutcome, end-intent.Cursor)
 	prepared := make([]runtimeengine.DurablePublicationPlan, 0, end-intent.Cursor)
