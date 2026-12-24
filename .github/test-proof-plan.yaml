@@ -1042,7 +1042,7 @@ units:
       - github.com/division-sh/swarm/internal/serveapp
     run: '^TestServed(PublicationText.*|ChangedFilesRecoversClaimedNodeBothStores)$'
     required_children:
-      TestServedChangedFilesRecoversClaimedNodeBothStores: [sqlite, postgres, sqlite/root_pending, postgres/root_pending]
+      TestServedChangedFilesRecoversClaimedNodeBothStores: [sqlite/root_pending, sqlite/unchanged, sqlite/prompt, sqlite/paused, sqlite/removed, sqlite/before_pass, sqlite/third_version, sqlite/after_commit, sqlite/write_error, sqlite/disabled_same, sqlite/disabled_change, sqlite/disabled_interrupted, postgres/root_pending, postgres/unchanged, postgres/prompt, postgres/paused, postgres/removed, postgres/before_pass, postgres/third_version, postgres/after_commit, postgres/write_error, postgres/disabled_same, postgres/disabled_change, postgres/disabled_interrupted]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
