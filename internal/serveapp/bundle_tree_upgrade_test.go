@@ -125,7 +125,7 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 	process, endpoint := start()
 	runID := send(endpoint, "first")
 	if name == "fork_root_add" {
-		proveForkRootAdditionRefusal(t, root, store, location, runID, process, endpoint, writer, start, send)
+		proveForkRootAdditionRefusal(t, root, store, location, runID, process, endpoint, &writer, start, send)
 		return
 	}
 	paused := name == "paused_root_add" || name == "paused_unrelated_edit"
@@ -273,7 +273,7 @@ func importTreeUpgradePack(t *testing.T, root string) {
 	}
 }
 
-func proveForkRootAdditionRefusal(t *testing.T, root, store, location, runID string, process *serveRuntimeTestProcess, endpoint string, writer sourceArtifactDataWriter, start func() (*serveRuntimeTestProcess, string), send func(string, string) string) {
+func proveForkRootAdditionRefusal(t *testing.T, root, store, location, runID string, process *serveRuntimeTestProcess, endpoint string, writer *sourceArtifactDataWriter, start func() (*serveRuntimeTestProcess, string), send func(string, string) string) {
 	t.Helper()
 	candidate := filepath.Join(t.TempDir(), "candidate")
 	copyReleaseFixtureTree(t, root, candidate)
@@ -291,7 +291,7 @@ func proveForkRootAdditionRefusal(t *testing.T, root, store, location, runID str
 	admit := func() string {
 		t.Helper()
 		ctx := servedRuntimeProofAuthorActivityContext(t, servedTestProcessRuntime(t, process), servedEventPublishFixtureBundleHash(t, root))
-		fact, err := prepareServeSourceArtifact(ctx, writer, loadWorkflowValidationBundleAt(t, candidate))
+		fact, err := prepareServeSourceArtifact(ctx, *writer, loadWorkflowValidationBundleAt(t, candidate))
 		if err != nil {
 			t.Fatal(err)
 		}
