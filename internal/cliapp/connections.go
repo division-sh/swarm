@@ -472,6 +472,7 @@ func writeConnectionsTable(out io.Writer, records []connectionRecord) {
 			dash(managedcredentialmodel.TokenRequestProfileSummary(record.TokenRequest)),
 			dash(record.Status),
 			dash(record.ExpiresAt),
+			dash(strings.Join(strings.Fields(record.Failure), " ")),
 		})
 	}
 	writeCLITable(out, cliTable{
@@ -484,6 +485,7 @@ func writeConnectionsTable(out io.Writer, records []connectionRecord) {
 			{Header: "TOKEN_REQUEST"},
 			{Header: "STATUS"},
 			{Header: "EXPIRES_AT"},
+			{Header: "REASON"},
 		},
 		Rows:         rows,
 		EmptyMessage: "No managed connections match the current filters. Add one: swarm connections connect <key>",

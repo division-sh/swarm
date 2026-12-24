@@ -195,6 +195,14 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 				}
 			})
 			t.Run("microsoft_graph", func(t *testing.T) {
+				graph.DropToken.Store(true)
+				dropped := publish(t, "microsoft_graph", "needs 401 refresh, connection dropped", "failed", 1)
+				if raw := joinedJSON(dropped); !strings.Contains(raw, "platform.dependency_unavailable") {
+					t.Fatalf("dropped token renewal = %s", raw)
+				}
+				if status := command("", "connections", "status", "microsoft_graph.microsoft_graph_app"); !strings.Contains(status, "connected") || !strings.Contains(status, "EOF") {
+					t.Fatalf("connection status does not show the reason:\n%s", status)
+				}
 				for i, text := range []string{"send first mail", "needs 401 refresh"} {
 					publish(t, "microsoft_graph", text, "succeeded", i+1)
 					auth := "Bearer graph-fresh-token"
@@ -203,8 +211,8 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 					}
 					requireConnectorCall(t, graph.SideEffects, "POST", "/v1.0/users/user@example.com/sendMail", auth, map[string]any{"message": map[string]any{"subject": text, "body": map[string]any{"contentType": "Text", "content": text}, "toRecipients": []any{map[string]any{"emailAddress": map[string]any{"address": "recipient@example.com"}}}}})
 				}
-				publish(t, "microsoft_graph", "provider 429 fixture", "failed", 1)
-				if graph.Calls.Load() != 4 || graph.TokenCalls.Load() != 2 || len(graph.RefreshTokens) != 0 || len(graph.SideEffects) != 0 {
+				publish(t, "microsoft_graph", "provider 429 fixture", "failed", 2)
+				if graph.Calls.Load() != 5 || graph.TokenCalls.Load() != 2 || len(graph.RefreshTokens) != 0 || len(graph.SideEffects) != 0 {
 					t.Fatal("Graph lost exact client-credentials/401/provider-error accounting")
 				}
 			})

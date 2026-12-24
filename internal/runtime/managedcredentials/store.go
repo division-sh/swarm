@@ -42,6 +42,13 @@ const (
 
 const defaultRefreshWindow = 60 * time.Second
 
+// lockWait bounds how long a call waits for another renewal of its login.
+var lockWait = 30 * time.Second
+
+// ErrRenewalInterrupted reports a renewal that failed without a refusal by the
+// provider. The login stays connected and the next call may renew it.
+var ErrRenewalInterrupted = errors.New("managed credential renewal was interrupted")
+
 var ErrStoreLocked = errors.New("managed credential store is locked")
 
 var ErrStoreLockUnsupported = errors.New("managed credential store locking is unsupported on this platform")
@@ -51,6 +58,9 @@ type Store interface {
 	Put(ctx context.Context, record Record) error
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context) ([]Descriptor, error)
+	// LockRenewal admits one writer of a login's tokens at a time, also between
+	// processes that share the store.
+	LockRenewal(ctx context.Context, key string) (func(), error)
 }
 
 type Record struct {
@@ -282,6 +292,11 @@ func (s *TokenSource) beginAuthCode(ctx context.Context, req BeginAuthCodeReques
 		OAuthState:    state,
 		UpdatedAt:     s.now(),
 	}
+	unlock, err := s.Store.LockRenewal(ctx, key)
+	if err != nil {
+		return BeginAuthCodeResult{}, err
+	}
+	defer unlock()
 	if err := s.Store.Put(ctx, record); err != nil {
 		return BeginAuthCodeResult{}, err
 	}
@@ -294,6 +309,14 @@ func (s *TokenSource) beginAuthCode(ctx context.Context, req BeginAuthCodeReques
 }
 
 func (s *TokenSource) CompleteAuthCode(ctx context.Context, req CompleteAuthCodeRequest) (Record, error) {
+	if s == nil || s.Store == nil {
+		return Record{}, fmt.Errorf("managed credential store is not configured")
+	}
+	unlock, err := s.Store.LockRenewal(ctx, req.Key)
+	if err != nil {
+		return Record{}, err
+	}
+	defer unlock()
 	record, ok, err := s.record(ctx, req.Key)
 	if err != nil {
 		return Record{}, err
@@ -363,6 +386,11 @@ func (s *TokenSource) ConnectClientCredentials(ctx context.Context, req ClientCr
 	if err := validateTokenRequestClientAuthConfig(record.Key, record.ClientID, record.ClientSecret, record.TokenRequest); err != nil {
 		return Record{}, err
 	}
+	unlock, err := s.Store.LockRenewal(ctx, record.Key)
+	if err != nil {
+		return Record{}, err
+	}
+	defer unlock()
 	values := url.Values{}
 	values.Set("grant_type", "client_credentials")
 	if len(record.Scopes) > 0 {
@@ -403,6 +431,11 @@ func (s *TokenSource) ConnectGitHubAppInstallation(ctx context.Context, req GitH
 	if _, err := parseRSAPrivateKey(record.PrivateKey); err != nil {
 		return Record{}, fmt.Errorf("managed credential %q private_key is invalid: %w", record.Key, err)
 	}
+	unlock, err := s.Store.LockRenewal(ctx, record.Key)
+	if err != nil {
+		return Record{}, err
+	}
+	defer unlock()
 	updated, err := s.exchangeGitHubAppInstallation(ctx, record, record.InstallationID)
 	if err != nil && !committedCredentialExchange(updated, err) {
 		return s.markFailure(ctx, record, err)
@@ -443,7 +476,11 @@ func (s *TokenSource) AccessToken(ctx context.Context, req AccessTokenRequest) (
 		return "", Record{}, fmt.Errorf("managed credential %q is %s", record.Key, statusOrUnconnected(record.Status))
 	}
 	if strings.TrimSpace(record.AccessToken) == "" || s.shouldRefresh(record) {
-		record, err = s.refresh(ctx, record)
+		renewed, err := s.renew(ctx, record, s.shouldRefresh)
+		if errors.Is(err, ErrRenewalInterrupted) && strings.TrimSpace(record.AccessToken) != "" && record.ExpiresAt.After(s.now()) {
+			return record.AccessToken, record, nil
+		}
+		record = renewed
 		refreshErr := err
 		if err != nil && !committedCredentialExchange(record, err) {
 			return "", record, err
@@ -468,7 +505,9 @@ func (s *TokenSource) AccessToken(ctx context.Context, req AccessTokenRequest) (
 	return record.AccessToken, record, nil
 }
 
-func (s *TokenSource) Refresh(ctx context.Context, key string) (string, Record, error) {
+// Refresh renews a login whose token the provider refused. A login that already
+// has another token is returned as it is.
+func (s *TokenSource) Refresh(ctx context.Context, key, refusedToken string) (string, Record, error) {
 	record, ok, err := s.record(ctx, key)
 	if err != nil {
 		return "", Record{}, err
@@ -476,15 +515,43 @@ func (s *TokenSource) Refresh(ctx context.Context, key string) (string, Record, 
 	if !ok {
 		return "", Record{}, fmt.Errorf("missing managed credential %q", strings.TrimSpace(key))
 	}
-	record, err = s.refresh(ctx, record)
+	record, err = s.renew(ctx, record, func(current Record) bool { return current.AccessToken == strings.TrimSpace(refusedToken) })
 	if err != nil && !committedCredentialExchange(record, err) {
 		return "", record, err
 	}
 	return record.AccessToken, record, err
 }
 
+// renew makes one renewal at a time. A call that waited for another one uses
+// the result of that one.
+func (s *TokenSource) renew(ctx context.Context, seen Record, due func(Record) bool) (Record, error) {
+	unlock, err := s.Store.LockRenewal(ctx, seen.Key)
+	if err != nil {
+		return seen, fmt.Errorf("%w: %w", ErrRenewalInterrupted, err)
+	}
+	defer unlock()
+	record, ok, err := s.record(ctx, seen.Key)
+	if err != nil {
+		return seen, err
+	}
+	if !ok {
+		return seen, fmt.Errorf("missing managed credential %q", seen.Key)
+	}
+	if record.Status != StatusConnected {
+		return record, fmt.Errorf("managed credential %q is %s", record.Key, record.Status)
+	}
+	if !due(record) {
+		return record, nil
+	}
+	if record.Failure != "" && !record.UpdatedAt.Equal(seen.UpdatedAt) {
+		return record, fmt.Errorf("%w: %s", ErrRenewalInterrupted, record.Failure)
+	}
+	return s.refresh(ctx, record)
+}
+
 func (s *TokenSource) refresh(ctx context.Context, record Record) (Record, error) {
 	values := url.Values{}
+	exchange := func() (Record, error) { return s.exchange(ctx, record, values) }
 	switch record.GrantType {
 	case GrantAuthorizationCodePKCE, GrantAuthorizationCode:
 		if strings.TrimSpace(record.RefreshToken) == "" {
@@ -499,32 +566,62 @@ func (s *TokenSource) refresh(ctx context.Context, record Record) (Record, error
 			values.Set("scope", strings.Join(record.Scopes, " "))
 		}
 	case GrantGitHubAppInstallation:
-		updated, err := s.exchangeGitHubAppInstallation(ctx, record, record.InstallationID)
-		if err != nil && !committedCredentialExchange(updated, err) {
-			return s.markFailure(ctx, record, err)
+		exchange = func() (Record, error) {
+			return s.exchangeGitHubAppInstallation(ctx, record, record.InstallationID)
 		}
-		updated.Status = StatusConnected
-		updated.Failure = ""
-		updated.UpdatedAt = s.now()
-		if err := s.Store.Put(ctx, updated); err != nil {
-			return Record{}, err
-		}
-		return updated, err
 	default:
 		err := fmt.Errorf("managed credential %q has unsupported grant_type %q", record.Key, record.GrantType)
 		return s.markFailure(ctx, record, err)
 	}
-	updated, err := s.exchange(ctx, record, values)
+	updated, err := exchange()
 	if err != nil && !committedCredentialExchange(updated, err) {
-		return s.markFailure(ctx, record, err)
+		var refused *renewalRefusedError
+		if errors.As(err, &refused) {
+			return s.markFailure(ctx, record, err)
+		}
+		record, err = s.recordFailure(context.WithoutCancel(ctx), record, err)
+		return record, fmt.Errorf("%w: %w", ErrRenewalInterrupted, err)
 	}
 	updated.Status = StatusConnected
 	updated.Failure = ""
 	updated.UpdatedAt = s.now()
-	if err := s.Store.Put(ctx, updated); err != nil {
-		return Record{}, err
+	// The provider may have replaced the refresh token: keep it although the
+	// call was canceled or another login is being written.
+	saveCtx := context.WithoutCancel(ctx)
+	if err := retryWhileLocked(saveCtx, func() error { return s.Store.Put(saveCtx, updated) }); err != nil {
+		return Record{}, fmt.Errorf("%w: %w", ErrRenewalInterrupted, err)
 	}
 	return updated, err
+}
+
+// InterruptedRenewalFailure is the failure of a call that was not sent, or was
+// refused with 401, while its login could not be renewed. It is nil for any
+// other error.
+func InterruptedRenewalFailure(err error, component, operation, tool string, secrets ...string) error {
+	if !errors.Is(err, ErrRenewalInterrupted) {
+		return nil
+	}
+	return runtimefailures.Wrap(runtimefailures.ClassDependencyUnavailable, "dependency_unavailable", component, operation,
+		map[string]any{"dependency": "managed_credential_renewal", "tool": strings.TrimSpace(tool)}, errors.New(RedactString(err.Error(), secrets...)))
+}
+
+type renewalRefusedError struct{ cause error }
+
+func (e *renewalRefusedError) Error() string { return e.cause.Error() }
+func (e *renewalRefusedError) Unwrap() error { return e.cause }
+
+// exchangeAnswerFailure tells a refusal of the login from an answer that says
+// nothing about it.
+func exchangeAnswerFailure(resp *http.Response, code string, err error) error {
+	switch {
+	case code == "temporarily_unavailable", code == "server_error",
+		resp.StatusCode == http.StatusRequestTimeout, resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500,
+		// GitHub reports a rate limit with 403 as well.
+		resp.StatusCode == http.StatusForbidden && (resp.Header.Get("Retry-After") != "" || resp.Header.Get("X-RateLimit-Remaining") == "0"),
+		resp.StatusCode < 400 && code == "":
+		return err
+	}
+	return &renewalRefusedError{cause: err}
 }
 
 type committedCredentialExchangeError struct{ cause error }
@@ -634,12 +731,15 @@ func (s *TokenSource) exchange(ctx context.Context, record Record, values url.Va
 		} else if desc := strings.TrimSpace(body.Message); desc != "" {
 			msg += ": " + desc
 		}
-		return Record{}, errors.Join(launchErr, attempt.Fail(ctx, runtimeeffects.StateOutcomeUncertain, runtimefailures.ClassOutcomeUncertain, "managed_credential_status_outcome_unconfirmed", "managed-credentials", "exchange", map[string]any{"credential_key": record.Key, "status": resp.StatusCode}, fmt.Errorf("%s", msg)))
+		return Record{}, exchangeAnswerFailure(resp, body.Error, errors.Join(launchErr, attempt.Fail(ctx, runtimeeffects.StateOutcomeUncertain, runtimefailures.ClassOutcomeUncertain, "managed_credential_status_outcome_unconfirmed", "managed-credentials", "exchange", map[string]any{"credential_key": record.Key, "status": resp.StatusCode}, fmt.Errorf("%s", msg))))
 	}
 	access := strings.TrimSpace(body.AccessToken)
 	if access == "" {
 		err := fmt.Errorf("token endpoint did not return access_token")
-		return Record{}, errors.Join(launchErr, attempt.Fail(ctx, runtimeeffects.StateOutcomeUncertain, runtimefailures.ClassOutcomeUncertain, "managed_credential_result_outcome_unconfirmed", "managed-credentials", "exchange", map[string]any{"credential_key": record.Key}, err))
+		if code := strings.TrimSpace(body.Error); code != "" {
+			err = fmt.Errorf("%w: %s", err, code)
+		}
+		return Record{}, exchangeAnswerFailure(resp, body.Error, errors.Join(launchErr, attempt.Fail(ctx, runtimeeffects.StateOutcomeUncertain, runtimefailures.ClassOutcomeUncertain, "managed_credential_result_outcome_unconfirmed", "managed-credentials", "exchange", map[string]any{"credential_key": record.Key}, err)))
 	}
 	updated := record
 	updated.AccessToken = access
@@ -737,7 +837,7 @@ func (s *TokenSource) exchangeGitHubAppInstallation(ctx context.Context, record 
 		if msg == "" {
 			msg = fmt.Sprintf("github installation token endpoint returned status %d", resp.StatusCode)
 		}
-		return Record{}, errors.Join(launchErr, attempt.Fail(ctx, runtimeeffects.StateOutcomeUncertain, runtimefailures.ClassOutcomeUncertain, "managed_credential_status_outcome_unconfirmed", "managed-credentials", "exchange_github_app", map[string]any{"credential_key": record.Key, "status": resp.StatusCode}, fmt.Errorf("%s", RedactString(msg, jwt))))
+		return Record{}, exchangeAnswerFailure(resp, body.Error, errors.Join(launchErr, attempt.Fail(ctx, runtimeeffects.StateOutcomeUncertain, runtimefailures.ClassOutcomeUncertain, "managed_credential_status_outcome_unconfirmed", "managed-credentials", "exchange_github_app", map[string]any{"credential_key": record.Key, "status": resp.StatusCode}, fmt.Errorf("%s", RedactString(msg, jwt)))))
 	}
 	token := strings.TrimSpace(body.Token)
 	if token == "" {
@@ -897,8 +997,12 @@ func encodeTokenRequestBody(values url.Values, profile managedcredentialmodel.To
 }
 
 func (s *TokenSource) markFailure(ctx context.Context, record Record, cause error, extraSecrets ...string) (Record, error) {
-	secrets := append(record.SecretValues(), normalizeStrings(extraSecrets)...)
 	record.Status = StatusRefreshFailed
+	return s.recordFailure(ctx, record, cause, extraSecrets...)
+}
+
+func (s *TokenSource) recordFailure(ctx context.Context, record Record, cause error, extraSecrets ...string) (Record, error) {
+	secrets := append(record.SecretValues(), normalizeStrings(extraSecrets)...)
 	if cause != nil {
 		record.Failure = RedactString(cause.Error(), secrets...)
 	}
@@ -909,9 +1013,10 @@ func (s *TokenSource) markFailure(ctx context.Context, record Record, cause erro
 				cause = fmt.Errorf("managed credential %q refresh failed", record.Key)
 			}
 			return record, redactedCredentialFailure(cause, fmt.Sprintf(
-				"managed credential %q refresh failed: %s; persist refresh_failed state: %s",
+				"managed credential %q refresh failed: %s; persist %s state: %s",
 				record.Key,
 				RedactString(cause.Error(), secrets...),
+				record.Status,
 				RedactString(err.Error(), secrets...),
 			))
 		}
@@ -1000,7 +1105,13 @@ func (r Record) SecretValues() []string {
 
 type MemoryStore struct {
 	mu      sync.RWMutex
+	renewal sync.Mutex
 	records map[string]Record
+}
+
+func (s *MemoryStore) LockRenewal(context.Context, string) (func(), error) {
+	s.renewal.Lock()
+	return s.renewal.Unlock, nil
 }
 
 func NewMemoryStore(records ...Record) *MemoryStore {
@@ -1075,6 +1186,36 @@ func NewFileStore(path string) (*FileStore, error) {
 	return &FileStore{path: filepath.Clean(path)}, nil
 }
 
+// LockRenewal holds an operating system lock on a file per login. A process
+// that ends releases it.
+func (s *FileStore) LockRenewal(ctx context.Context, key string) (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return nil, fmt.Errorf("create managed credential dir: %w", err)
+	}
+	var unlock func()
+	err := retryWhileLocked(ctx, func() (err error) {
+		unlock, err = lockManagedCredentialFile(s.path + "." + url.PathEscape(strings.TrimSpace(key)) + ".lock")
+		return err
+	})
+	return unlock, err
+}
+
+func retryWhileLocked(ctx context.Context, try func() error) error {
+	ctx, cancel := context.WithTimeout(ctx, lockWait)
+	defer cancel()
+	for {
+		err := try()
+		if !errors.Is(err, ErrStoreLocked) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 func (s *FileStore) Get(ctx context.Context, key string) (Record, bool, error) {
 	records, err := s.read(ctx)
 	if err != nil {
@@ -1102,6 +1243,11 @@ func (s *FileStore) Put(ctx context.Context, record Record) error {
 }
 
 func (s *FileStore) Delete(ctx context.Context, key string) error {
+	unlock, err := s.LockRenewal(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.withWriteLockLocked(ctx, func() error {
