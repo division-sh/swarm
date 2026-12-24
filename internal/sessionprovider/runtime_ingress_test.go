@@ -225,6 +225,14 @@ func TestWhatsAppRuntimeIncomingPublishesBeforeAcknowledgementBothStores(t *test
 				}
 				changed.Store(false)
 			}
+			// A new input does not drain the original staged capture under
+			// the new input's binding.
+			next := uuid.NewString()
+			sendRuntimeIncomingFixture(t, f, c, next, "next registered input")
+			waitRuntimeIncomingReceipt(t, f, c, next)
+			if rows, err := c.captures.pendingPublications(f.ctx); err != nil || len(rows) != 1 || !bytes.Equal(rows[0].requestBytes, frozen) {
+				t.Fatal("new input consumed or changed the old capture", len(rows), err)
+			}
 			before := releases.Load()
 			if err := c.ReconcileIncoming(f.ctx); err != nil || releases.Load() != before+1 {
 				t.Fatal("registered recovery failed to reacquire and release the exact original holder", err)
@@ -236,6 +244,22 @@ func TestWhatsAppRuntimeIncomingPublishesBeforeAcknowledgementBothStores(t *test
 			}
 			if pending, err := c.captures.pending(f.ctx); err != nil || len(pending) != 0 {
 				t.Fatal("registered recovery did not retire completed capture", len(pending), err)
+			}
+			// A lost local retirement after commit is resolved by the original
+			// receipt, even if the current run is different.
+			if err := c.captures.capture(f.ctx, pending[0].event); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.captures.stagePublication(f.ctx, pending[0].event, *pending[0].request); err != nil {
+				t.Fatal(err)
+			}
+			changedRun.Store(true)
+			before = releases.Load()
+			if err := c.ReconcileIncoming(f.ctx); err != nil || releases.Load() != before {
+				t.Fatal("historical receipt required a new landing", err)
+			}
+			if rows, err := c.captures.pending(f.ctx); err != nil || len(rows) != 0 {
+				t.Fatal("historical receipt did not retire its exact capture", len(rows), err)
 			}
 		})
 		t.Run(backend, func(t *testing.T) {

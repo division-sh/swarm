@@ -3,6 +3,7 @@
 package sessionprovider
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/division-sh/swarm/internal/packs"
 	contracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	inbound "github.com/division-sh/swarm/internal/runtime/inboundpublication"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/sessionprovider/authority"
@@ -218,6 +220,30 @@ func (c *RuntimeConnection) registeredCustomerIncoming(ctx context.Context, inco
 		return nil, err
 	}
 	if terminal, err := c.captures.isUnclaimed(ctx, unclaimed); err != nil || terminal {
+		return nil, err
+	}
+	// A redelivery can follow a switch. Use the retained binding, not the
+	// new landing, even to look up its receipt.
+	rows, err := c.captures.pending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, prior := range rows {
+		if !prior.Scope.RegisteredBusiness || prior.Scope.Session != unclaimed.Scope.Session ||
+			prior.Conversation != unclaimed.Conversation || prior.EventID != unclaimed.EventID || prior.Kind != unclaimed.Kind {
+			continue
+		}
+		if prior.Scope.OnboardingOperation != op.OperationID || prior.Scope.PrincipalID != op.PrincipalID ||
+			!bytes.Equal(prior.Body, unclaimed.Body) || prior.SenderPhone != unclaimed.SenderPhone {
+			return nil, errCaptureConflict
+		}
+		err := c.reconcileRegisteredBusiness(ctx, prior)
+		if failures.OnlyBranches(err, func(branch error) bool {
+			return branch == errCaptureScopeChanged || branch == ErrAccountUnclaimed
+		}) {
+			// Leave just this capture pending without fencing the account.
+			return nil, errIncomingAdmissionPending
+		}
 		return nil, err
 	}
 	incoming, err = c.registeredBusinessIncoming(ctx, op)
