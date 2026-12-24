@@ -221,6 +221,21 @@ func TestContextCompactionPreservesMemoryAcrossRestartBothStores(t *testing.T) {
 				if strings.HasPrefix(scenario.name, "summary_overflow") && !rejected.Load() {
 					t.Fatal("overflow cell did not exercise a confirmed context rejection")
 				}
+				requireProviderMemoryDelivery(t, endpoint, []string{lastEventID})
+				child := requireSelectedForkExecutionRPCResult(t, endpoint, map[string]any{
+					"source_run_id": seed.RunID, "bundle_hash": servedEventPublishFixtureBundleHash(t, root), "idempotency_key": "memory-fork",
+				})
+				childSeed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{
+					"event_name": "item.received", "run_id": child.ForkRunID, "payload": map[string]any{"item_id": "fork"}, "idempotency_key": "fork-seed",
+				})
+				requireServedEventPublishRPCResult(t, endpoint, map[string]any{
+					"event_name": "item.agent_hold", "run_id": child.ForkRunID,
+					"source_event_id": childSeed.EventID,
+					"payload":         map[string]any{"note": "Recall the fact in the fork."}, "idempotency_key": "fork-compacted-turn",
+				})
+				if current := requireProviderMemoryTurns(t, endpoint, child.ForkRunID, 1); current == sessionID || int(turns.Load()) != len(inputs)+1 || summaries.Load() != wantSummaries {
+					t.Fatalf("fork reused its source session or regenerated work: session=%s turns=%d summaries=%d", current, turns.Load(), summaries.Load())
+				}
 			})
 		}
 	}
