@@ -21,6 +21,7 @@ import (
 	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
@@ -60,7 +61,8 @@ func proveSelectedForkJoinsStartedActivity(t *testing.T, backend string, pauseFi
 		return llmapi.Reply{}, fmt.Errorf("activity proof dispatched model request %d", req.Number)
 	})
 	t.Setenv("OPENAI_COMPATIBLE_API_KEY", modelKey)
-	opts, start := lifecycleRestartHarness(t, backend, writeHeldForkActivitySource(t, tool.URL+"/tool"))
+	opts, start := issue2564ServeHarnessWithPosture(t, backend, writeHeldForkActivitySource(t, tool.URL+"/tool"), false, "", executionposture.Live)
+	opts.SwarmDir, opts.SwarmDirSet = t.TempDir(), true
 	config, err := os.ReadFile(opts.ConfigPath)
 	if err != nil || !strings.Contains(string(config), "  backend: anthropic\n") {
 		t.Fatalf("read base proof model configuration: %v", err)
@@ -68,10 +70,12 @@ func proveSelectedForkJoinsStartedActivity(t *testing.T, backend string, pauseFi
 	configText := strings.Replace(string(config), "recovery_on_startup: false", "recovery_on_startup: true", 1)
 	writeWorkflowValidationFixtureFile(t, opts.ConfigPath, strings.Replace(configText, "  backend: anthropic\n", fmt.Sprintf("  backend: openai_compatible\n  openai_compatible: {base_url: %q}\n  models:\n    regular: {openai_compatible: probe}\n", model.URL+"/v1"), 1))
 	process, rt := start()
+	runtime := servedTestProcessRuntime(t, process)
+	readRunDeliveries := rt.persistence.deps.DeliveryStore.SummarizeRun
 	const timeout = 80 * time.Second
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
-	source := requireServedBootConstructedRun(t, rt.Endpoint, rt.BundleHash, rt.Runtime)
+	source := requireServedBootConstructedRun(t, rt.Endpoint, rt.BundleHash, runtime)
 	publish := func(name, marker string) string {
 		t.Helper()
 		out := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{"run_id": source, "bundle_hash": rt.BundleHash,
@@ -102,7 +106,7 @@ func proveSelectedForkJoinsStartedActivity(t *testing.T, backend string, pauseFi
 		assertForkInputStatus(t, rt.Endpoint, source, waiting["before"], "pending")
 	}
 	probe := func() error {
-		lease, err := rt.Runtime.WorkOccurrence().BeginDispatch(correlation.WithRunID(ctx, source))
+		lease, err := runtime.WorkOccurrence().BeginDispatch(correlation.WithRunID(ctx, source))
 		if err != nil {
 			return err
 		}
@@ -154,7 +158,7 @@ func proveSelectedForkJoinsStartedActivity(t *testing.T, backend string, pauseFi
 		t.Fatalf("fork must succeed after its activity result commits: result=%+v error=%+v decode=%v\n%s", result, response.Error, err, process.outputString())
 	}
 	child := result.ForkRunID
-	waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, child)
+	waitServedRunDeliveryQuiescence(t, readRunDeliveries, child)
 	assertForkActivityAndInputs(t, rt.Endpoint, child, waiting, true)
 	requireServedRunStatus(t, rt.Endpoint, source, "paused")
 	assertForkActivityAndInputs(t, rt.Endpoint, source, waiting, false)
@@ -164,7 +168,7 @@ func proveSelectedForkJoinsStartedActivity(t *testing.T, backend string, pauseFi
 	control("run.pause", child)
 	requireServedRunStatus(t, rt.Endpoint, child, "paused")
 	control("run.continue", source)
-	waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, source)
+	waitServedRunDeliveryQuiescence(t, readRunDeliveries, source)
 	assertForkActivityAndInputs(t, rt.Endpoint, source, waiting, true)
 	for _, id := range waiting {
 		assertForkInputStatus(t, rt.Endpoint, source, id, "delivered")
