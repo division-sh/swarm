@@ -134,7 +134,8 @@ func authorizeFlowReadinessMutation(ctx context.Context, tx *sql.Tx, req runtime
 	present := req.TargetPhase != runtimemanager.AgentLifecycleTerminated
 	preparation := authority.Preparation
 	preparationRebind := preparation && req.OperationKind == "source_set_rebind"
-	takeoverPreparation := !preparation && req.OperationKind == "process_takeover" && req.Agent == nil
+	retiring := readinessRetirementAcrossProcesses(req)
+	takeoverPreparation := !preparation && req.OperationKind == "process_takeover" && req.Agent == nil && !retiring
 	if preparation {
 		switch req.OperationKind {
 		case "spawn", "reconfigure", "process_takeover", "source_set_rebind":
@@ -151,7 +152,7 @@ func authorizeFlowReadinessMutation(ctx context.Context, tx *sql.Tx, req runtime
 		req.TargetGeneration != req.ExpectedGeneration+1) {
 		return topologyConflict(req, "readiness_takeover_must_only_rebind_execution")
 	}
-	if present {
+	if present || retiring {
 		var err error
 		if preparation && !preparationRebind {
 			err = AuthorizeDynamicFlowTopologyPreparationTx(ctx, tx, req.ProcessBinding, req.Identity.RunID, sqlite)
@@ -220,6 +221,19 @@ func authorizeFlowReadinessMutation(ctx context.Context, tx *sql.Tx, req runtime
 			return topologyConflict(req, "readiness_agent_entity_mismatch")
 		}
 	}
+	if retiring {
+		flow, err := plan.FlowIdentity()
+		if err != nil {
+			return err
+		}
+		if plan.BundleHash != req.ProcessBinding.BundleHash || !flow.MatchesAgentRoute(req.Identity) ||
+			flow.Route.InstancePath != authority.InstancePath || instanceStatus != "active" ||
+			desiredRevision != "" || !attemptID.Valid || attemptID.String != authority.AttemptID ||
+			!grantID.Valid || attemptState.String != "accepted" {
+			return topologyConflict(req, "readiness_retirement_not_current")
+		}
+		return VerifyFlowActivationAttemptProcessTx(ctx, tx, grantID.String, req.ProcessBinding)
+	}
 	if present {
 		if plan.BundleHash != req.ProcessBinding.BundleHash {
 			return topologyConflict(req, "readiness_generation_source_mismatch")
@@ -262,6 +276,14 @@ func authorizeFlowReadinessMutation(ctx context.Context, tx *sql.Tx, req runtime
 		return topologyConflict(req, "readiness_agent_still_declared_on_active_instance")
 	}
 	return nil
+}
+
+func readinessRetirementAcrossProcesses(req runtimemanager.AgentLifecycleTransition) bool {
+	return req.Topology.Authority.Kind == runtimeagenttopology.AuthorityFlowReadinessPlan &&
+		req.OperationKind == "process_takeover" && req.Trigger == "teardown" && req.Agent == nil &&
+		req.TargetPhase == runtimemanager.AgentLifecycleTerminated && req.RunMode == runtimemanager.AgentRunModeStopped &&
+		req.Subordinate.Action == runtimesessions.LifecycleMutationTerminateCurrentSet &&
+		req.Subordinate.TerminationReason == runtimesessions.TerminationReasonNormal && req.Subordinate.TerminationDetail == req.Trigger
 }
 
 func desiredAgentForIdentity(plan runtimeagenttopology.SourceSetPlan, identity runtimeagentidentity.Identity) (runtimeagenttopology.DesiredAgent, bool, error) {
