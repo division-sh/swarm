@@ -294,7 +294,13 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 		return nil, err
 	}
 	fresh := previous == nil && req.Recovery == nil
-	if err := inspectSelectedPreparationReplay(ctx, ports.fork, plan, loadedSource.SourceArtifactFact.BundleHash(), req.DataPinOverrides, fresh && inspectPins); err != nil {
+	var pins *runfork.RunForkPinInspection
+	if fresh && inspectPins {
+		pins = &runfork.RunForkPinInspection{TargetBundleHash: loadedSource.SourceArtifactFact.BundleHash(), Overrides: req.DataPinOverrides,
+			LiveAgentPreview: (req.LiveRuntime != nil || req.AcquireLiveRuntime != nil) && planRequest.At == "" &&
+				!planRequest.AtStart && planRequest.PublicationID == "" && planRequest.ResolvedPoint == nil}
+	}
+	if err := inspectSelectedPreparationReplay(ctx, ports.fork, plan, pins); err != nil {
 		return nil, err
 	}
 	routeTopology, err := BuildSelectedContractRouteTopology(SelectedContractRouteTopologyRequest{
@@ -357,11 +363,7 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 	return prepared, nil
 }
 
-func inspectSelectedPreparationReplay(ctx context.Context, store SelectedContractForkLifecycle, plan runfork.RunForkPlan, target string, overrides []durabledata.ExplicitPin, fresh bool) error {
-	var pins *runfork.RunForkPinInspection
-	if fresh {
-		pins = &runfork.RunForkPinInspection{TargetBundleHash: target, Overrides: overrides}
-	}
+func inspectSelectedPreparationReplay(ctx context.Context, store SelectedContractForkLifecycle, plan runfork.RunForkPlan, pins *runfork.RunForkPinInspection) error {
 	blockers, err := store.InspectSelectedMaterializationReplay(ctx, plan, pins)
 	if err != nil {
 		return err

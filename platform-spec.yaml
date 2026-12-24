@@ -21918,13 +21918,23 @@ run_model:
         Only facts strictly after the fixed frontier are advancement. These facts remain selected branch lineage,
         never copied executable post-frontier work; generic activation still refuses source advancement and unknown
         revision families remain a hard corruption/admission failure.'
+    latest_fork_agent_memory: 'A latest-state fork without an explicit point waits for running work before choosing its
+      cut. For Anthropic, OpenAI-compatible and OpenAI Responses, entering a memory-enabled agent copies the conversation,
+      summary and validated compaction checkpoints into its own fresh session in the same transaction. Match the exact agent
+      and customer instance, not the prompt or model. Rebind the checkpoint chain to the new session. Copy no source session,
+      turn, provider session, audit, lease, retry or outcome. The initial empty-child check stays strict. Final activation
+      admits only this fresh memory in addition to independently admitted work. An already entered agent is not seeded again.
+      The original must still be paused when the agent enters, or stopped with the conversation retained. If it resumed,
+      refuse and tell the operator to fork again. A running agent may defer its history check only in the initial live preview;
+      the drained plan and mutation must pass the full checks. No copy for an earlier point, including a named rows publication,
+      run start, a missing agent or claude_cli.'
     selected_contract_source_advanced_conversation_history_policy: 'Mutating selected-contract fixed-event execution
       may consume runtime.run_fork.selected_contract_execution.source_advanced_conversation_history_policy to classify
       source agent_sessions, agent_turns, and agent_conversation_audits committed after the selected revision as source-advanced branch-divergence
       lineage/no-action evidence only. This policy is selected-contract execution only and is not conversation-history
       reconstruction. Source session, provider-session, transcript, audit, turn, receipt, outcome, or task-audit rows
       MUST NOT be copied into the fork, reused as fork-local runtime truth, or used as selected-fork suppressors. Fresh
-      fork-local conversation rows may appear only through normal selected fork runtime execution under the fork run_id.
+      fork-local conversation rows may appear only through normal selected fork runtime execution or latest_fork_agent_memory.
       Pending or in-progress source delivery/session coupling, fork-local pre-existing conversation rows, generic/state-only
       activation, broad source-run resumption, timers, routes, non-agent replay, restart recovery, and operator surfaces
       remain fail-closed or split siblings unless separately approved.'
@@ -21972,8 +21982,8 @@ run_model:
       selected-event emission case admitted by runtime.run_fork.selected_contract_execution.active_source_delivery_conversation_coupling_policy.
       Source session, turn, audit, provider-session,
       transcript, receipt, outcome, or task-audit rows MUST NOT be copied into the fork, reused as fork-local runtime
-      truth, or used as selected-fork suppressors. Fork-local conversation rows before the selected execution owner
-      creates them remain fail-closed. Post-revision source session, turn, and conversation-audit facts are outside this
+      truth, or used as selected-fork suppressors. The separate latest_fork_agent_memory projection carries memory, not
+      those rows. Pre-existing conversation rows remain fail-closed. Post-revision source session, turn, and conversation-audit facts are outside this
       selected-revision lineage owner and may be classified only by the selected-contract source-advanced conversation-history
       policy. Committed replay-scope policy is a split sibling.'
     selected_contract_committed_replay_scope_policy: 'Mutating selected-contract fixed-event execution may
@@ -22420,7 +22430,7 @@ run_model:
         divergence evidence. It is not session, turn, audit, provider-session, transcript, receipt, outcome, or task-audit
         reconstruction. Source conversation rows are never copied into the fork, reused as fork-local runtime truth, or
         used as selected-fork suppressors. Fresh fork-local conversation rows may be written only by normal selected fork
-        runtime execution under the fork run_id. Pending or in-progress source delivery/session coupling, fork-local
+        runtime execution or latest_fork_agent_memory under the fork run_id. Pending or in-progress source delivery/session coupling, fork-local
         pre-existing conversation rows, generic/state-only activation, broad source-run resumption, timers, routes,
         non-agent replay, restart recovery, and operator surfaces remain fail-closed or split siblings unless
         independently approved.'
@@ -22773,7 +22783,8 @@ run_model:
         fail-closed except when the separate selected-contract active source delivery conversation-coupling policy has
         admitted the same-source selected-event emission case. It must not copy or reuse source session IDs, provider session IDs, transcripts, task audits, turns,
         receipts, outcomes, or source audit rows as fork-local runtime truth or suppressors. Fresh fork-local sessions,
-        turns, and audits may appear only through normal selected fork runtime execution under the fork run_id. Post-revision
+        turns, and audits may appear only through normal selected fork runtime execution; only latest_fork_agent_memory
+        also permits a fresh memory session at agent entry. Post-revision
         source conversation facts are outside this selected-revision owner and may be admitted only by
         runtime.run_fork.selected_contract_execution.source_advanced_conversation_history_policy. This owner does not
         close full session reconstruction, committed replay-scope policy, timers, routes, non-agent replay,

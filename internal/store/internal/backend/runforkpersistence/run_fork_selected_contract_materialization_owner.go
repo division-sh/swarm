@@ -196,7 +196,7 @@ func materializeRunForkForSelectedContractExecution(ctx context.Context, req run
 			refusal = &blocked
 			return fmt.Errorf("selected-contract fork execution materialization blocked: %s", runForkBlockerCodes(blockers))
 		}
-		if err := ensureRunForkActivationNoForkReplayState(txctx, tx, port.deliveries, forkRunID); err != nil {
+		if err := ensureRunForkActivationNoForkReplayState(txctx, tx, port.deliveries, forkRunID, false); err != nil {
 			return err
 		}
 		source := runForkSourceOwnerFunc(func(ctx context.Context, runID string) (runtimecorrelation.SourceArtifactFact, error) {
@@ -480,7 +480,7 @@ func (s *RunForkPostgresOwner) InspectSelectedMaterializationReplay(ctx context.
 	if err := s.requireCurrent(); err != nil {
 		return nil, err
 	}
-	blockers, err := inspectSelectedMaterializationReplay(plan)
+	blockers, err := inspectSelectedMaterializationReplay(plan, pins)
 	if err != nil || len(blockers) != 0 {
 		return blockers, err
 	}
@@ -497,7 +497,7 @@ func (s *RunForkSQLiteOwner) InspectSelectedMaterializationReplay(ctx context.Co
 	if err := s.requireCurrent(); err != nil {
 		return nil, err
 	}
-	blockers, err := inspectSelectedMaterializationReplay(plan)
+	blockers, err := inspectSelectedMaterializationReplay(plan, pins)
 	if err != nil || len(blockers) != 0 {
 		return blockers, err
 	}
@@ -517,7 +517,7 @@ func inspectSelectedMaterializationSnapshot(ctx context.Context, tx *sql.Tx, del
 	return storedurabledata.InspectForkPinsTx(data, ctx, tx, plan.SourceRunID, pins.TargetBundleHash, pins.Overrides)
 }
 
-func inspectSelectedMaterializationReplay(plan runfork.RunForkPlan) ([]runfork.RunForkUnsupportedBlocker, error) {
+func inspectSelectedMaterializationReplay(plan runfork.RunForkPlan, pins *runfork.RunForkPinInspection) ([]runfork.RunForkUnsupportedBlocker, error) {
 	plan.ReplayResumeAdmission.Dispositions = slices.Clone(plan.ReplayResumeAdmission.Dispositions)
 	plan.ReplayResumeAdmission.UnsupportedBlockers = slices.Clone(plan.ReplayResumeAdmission.UnsupportedBlockers)
 	admission, err := runfork.RunForkSelectedContractReplayResumeAdmission(plan)
@@ -529,7 +529,36 @@ func inspectSelectedMaterializationReplay(plan runfork.RunForkPlan) ([]runfork.R
 	for destination == plan.SourceRunID {
 		destination = uuid.NewString()
 	}
-	return runForkSelectedMaterializationBlockers(plan, destination, admission)
+	blockers, err := runForkSelectedMaterializationBlockers(plan, destination, admission)
+	if err == nil && pins != nil && pins.LiveAgentPreview && waitingForAgentTurn(plan, blockers) {
+		// Still inspect pins and the source. After draining, the refreshed
+		// plan and the actual transaction both require the full admission.
+		return nil, nil
+	}
+	return blockers, err
+}
+
+func waitingForAgentTurn(plan runfork.RunForkPlan, blockers []runfork.RunForkUnsupportedBlocker) bool {
+	if plan.ForkPoint.Kind != runfork.RunForkPointStateRevision || len(blockers) == 0 {
+		return false
+	}
+	for _, blocker := range blockers {
+		switch blocker.Code {
+		case runfork.RunForkBlockerDeliveryHistoryUnproven, runfork.RunForkBlockerSessionHistoryUnproven,
+			runfork.RunForkBlockerActiveTurnHistoryUnproven, runfork.RunForkBlockerConversationAuditUnproven:
+		default:
+			return false
+		}
+	}
+	waiting := false
+	for _, item := range plan.PendingWork {
+		if item.Classification == runfork.RunForkPendingClassificationInProgress && item.SubscriberType == "agent" && item.SourceExecution.SessionBound {
+			waiting = true
+		} else if runfork.PendingWorkHasActiveDeliverySessionCoupling(item) {
+			return false
+		}
+	}
+	return waiting
 }
 
 func runForkSelectedMaterializationReplayBlockers(plan runfork.RunForkPlan, admission runfork.RunForkReplayResumeAdmission) ([]runfork.RunForkUnsupportedBlocker, error) {

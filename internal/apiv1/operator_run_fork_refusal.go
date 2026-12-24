@@ -33,6 +33,7 @@ var forkRefusalReasons = map[string]forkRefusalReason{
 	runfork.RefusalSourceWorkUnavailable:                             {"server", "it can't tell which work of this run is still running"},
 	runfork.RefusalPauseReadFailed:                                   {"server", "it couldn't check whether the run is still paused"},
 	runfork.RefusalSourceNoLongerPaused:                              {"server", "the run was continued or stopped while the fork was being made"},
+	runfork.RefusalSourceResumedDuringCopy:                           {"server", "the original resumed before its memory was copied. Fork it again"},
 	runfork.RefusalStartProjectionAbsent:                             {"records", ""},
 	runfork.RefusalStartProjectionRead:                               {"server", "it couldn't read how the run started"},
 	runlifecycle.DispatchRunningControlConflict:                      {"records", ""},

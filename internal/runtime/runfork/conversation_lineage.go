@@ -45,7 +45,7 @@ func runForkSelectedContractSessionTurnAuditLineageAdmission(plan RunForkPlan, a
 		disposition.Owner = RunForkSelectedContractSessionTurnAuditLineagePolicyOwner
 		disposition.BlockerCode = ""
 		disposition.Classification = ""
-		disposition.Message = fmt.Sprintf("%s classifies source %s present at the selected run revision as selected-contract lineage/no-action evidence only; fresh fork-local conversation rows must be created by normal runtime execution under the fork run_id", RunForkSelectedContractSessionTurnAuditLineagePolicyOwner, fact)
+		disposition.Message = fmt.Sprintf("%s classifies source %s present at the selected run revision as selected-contract lineage/no-action evidence only; a latest fork may separately seed fresh agent memory, never source history rows", RunForkSelectedContractSessionTurnAuditLineagePolicyOwner, fact)
 		changed = true
 	}
 	if !changed {

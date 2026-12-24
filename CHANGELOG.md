@@ -43,6 +43,10 @@ release approval or a promise of old-store migration.
 
 ### Added
 
+- A fork from the current state carries each memory-enabled agent's conversation
+  for Anthropic, OpenAI-compatible and OpenAI Responses. The original and fork
+  then keep separate histories. Agents using `claude_cli` still start without
+  their conversation, as do all agents in forks from earlier points. (#3242)
 - Declared typed events emitted from nested keyed or keyless flow instances now
   undergo their declared payload-schema validation. Payloads previously admitted
   as schema-less because of the owner lookup defect are refused if they do not
