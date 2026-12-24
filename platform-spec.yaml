@@ -38203,6 +38203,13 @@ api_specification:
           detail:
             type: string
             description: Canonical standing-control guidance when suspension or orphaning owns the paused generation; generic run.continue cannot clear that authority.
+      RUN_STEP_STILL_WORKING:
+        type: object
+        additionalProperties: false
+        required: [run_id, current_status]
+        properties:
+          run_id: {$ref: '#/components/schemas/OpaqueId'}
+          current_status: {$ref: '#/components/schemas/RunStatus'}
       SELECTED_FORK_CONTROL_UNSUPPORTED:
         type: object
         description: Exact selected-run refusal shared by transport admission and canonical card/input mutation owners; channel authority cannot substitute ordinary execution.
@@ -39172,6 +39179,8 @@ api_specification:
         pending in the family lifecycle recovery loops, or failed with a diagnostic. Idempotent replay returns that
         exact response and never repeats the committed stop.
         A live deployment/flow run must be paused first; run.stop refuses RUN_NOT_PAUSED while it is live.
+        If an ordinary run's foreground step still holds its publication claim, run.stop refuses with retryable
+        RUN_STEP_STILL_WORKING without changing the run. A paused run stays paused.
       scope:
         required:
         - write:runs
@@ -39194,6 +39203,7 @@ api_specification:
       - RUN_NOT_FOUND
       - RUN_ALREADY_TERMINAL
       - RUN_NOT_PAUSED
+      - RUN_STEP_STILL_WORKING
       - IDEMPOTENCY_CONFLICT
     run.pause:
       tier: should_have
