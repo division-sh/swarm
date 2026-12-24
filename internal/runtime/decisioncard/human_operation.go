@@ -23,6 +23,10 @@ func NewHumanTaskOperationID(runID, logicalCall string) (HumanTaskOperationID, e
 	return HumanTaskOperationID{value: uuid.NewSHA1(uuid.NameSpaceOID, append([]byte("swarm.human-task.operation.v1\x00"), coordinate...))}, nil
 }
 
+func HumanTaskCardID(runID string, operation HumanTaskOperationID) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("swarm.human-task.card.v1\x00"+runID+"\x00"+operation.String())).String()
+}
+
 func (id HumanTaskOperationID) String() string {
 	if id.value == uuid.Nil {
 		return ""

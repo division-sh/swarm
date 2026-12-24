@@ -74,6 +74,7 @@ type PipelineCoordinator struct {
 	humanTasks             decisioncard.HumanTaskStore
 	decisionDraftExpiry    DecisionCardDraftExpiry
 	humanTaskExpiry        HumanTaskExpiry
+	humanTaskExpiryWake    chan struct{}
 	deliveryStore          runtimedelivery.Store
 	deadLetters            runtimedeadletters.AcknowledgedRecorder
 	deliveryRuntime        WorkflowDeliveryRuntime
@@ -373,6 +374,7 @@ func newPipelineCoordinatorWithOptions(bus Bus, opts PipelineCoordinatorOptions,
 		humanTasks:                       opts.HumanTasks,
 		decisionDraftExpiry:              opts.DecisionCardDraftExpiry,
 		humanTaskExpiry:                  opts.HumanTaskExpiry,
+		humanTaskExpiryWake:              make(chan struct{}, 1),
 		deliveryStore:                    opts.DeliveryStore,
 		deadLetters:                      opts.DeadLetters,
 		deliveryRuntime:                  opts.DeliveryRuntime,
@@ -492,13 +494,22 @@ func (pc *PipelineCoordinator) SetTestLifecycleProbe(probe runtimelifecycleprobe
 	pc.mu.Unlock()
 }
 
+// A fork may have just made an already overdue task live. Wake the existing
+// expiry owner rather than running a second sweep alongside its periodic one.
+func (pc *PipelineCoordinator) WakeHumanTaskExpiry() {
+	select {
+	case pc.humanTaskExpiryWake <- struct{}{}:
+	default:
+	}
+}
+
 func (pc *PipelineCoordinator) RunMaintenance(ctx context.Context) {
 	draftExpiry := pc.decisionDraftExpiry
 	humanTaskExpiry := pc.humanTaskExpiry
 	if draftExpiry == nil && humanTaskExpiry == nil {
 		return
 	}
-	run := func() {
+	run := func(checkDrafts bool) {
 		if pc.workOwner == nil {
 			pc.logRuntimeWarn(ctx, runtimeWorkflowID, "admit_pipeline_maintenance", "", "", runtimeWorkflowID, "", nil, errors.New("pipeline maintenance requires its runtime work owner"))
 			return
@@ -511,7 +522,7 @@ func (pc *PipelineCoordinator) RunMaintenance(ctx context.Context) {
 		defer lease.Done()
 		ctx := lease.Context()
 		now := time.Now().UTC()
-		if draftExpiry != nil {
+		if checkDrafts && draftExpiry != nil {
 			if _, err := draftExpiry.ExpireDecisionCardInputDrafts(ctx, now); err != nil {
 				pc.logRuntimeWarn(ctx, runtimeWorkflowID, "expire_decision_card_input_drafts", "", "", runtimeWorkflowID, "", nil, err)
 			}
@@ -522,7 +533,7 @@ func (pc *PipelineCoordinator) RunMaintenance(ctx context.Context) {
 			}
 		}
 	}
-	run()
+	run(true)
 	interval := time.Minute
 	pc.mu.Lock()
 	if pc.testMaintenanceInterval > 0 {
@@ -536,7 +547,9 @@ func (pc *PipelineCoordinator) RunMaintenance(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			run()
+			run(true)
+		case <-pc.humanTaskExpiryWake:
+			run(false)
 		}
 	}
 }

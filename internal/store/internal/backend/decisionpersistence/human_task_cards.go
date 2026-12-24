@@ -199,6 +199,61 @@ func (s *DecisionSQLiteOwner) LoadHumanTaskContinuation(ctx context.Context, car
 	return loadHumanTaskContinuation(ctx, s.backend, cardID, false, false)
 }
 
+func (s *DecisionPostgresOwner) LoadHumanTaskContinuationTx(ctx context.Context, attempt *mutationprotocol.Attempt, cardID string) (decisioncard.HumanTaskContinuation, error) {
+	return withDecisionSQL(ctx, attempt, func(txctx context.Context, tx *sql.Tx) (decisioncard.HumanTaskContinuation, error) {
+		return loadHumanTaskContinuation(txctx, tx, cardID, true, false)
+	})
+}
+
+func (s *DecisionSQLiteOwner) LoadHumanTaskContinuationTx(ctx context.Context, attempt *mutationprotocol.Attempt, cardID string) (decisioncard.HumanTaskContinuation, error) {
+	return withDecisionSQL(ctx, attempt, func(txctx context.Context, tx *sql.Tx) (decisioncard.HumanTaskContinuation, error) {
+		return loadHumanTaskContinuation(txctx, tx, cardID, false, false)
+	})
+}
+
+// ForkHumanTaskIDsTx fixes the candidate census in one read. Explicit historical
+// cuts need closed candidates too; their current status isn't the cut status.
+func ForkHumanTaskIDsTx(ctx context.Context, attempt *mutationprotocol.Attempt, runID string, historical bool) ([]string, error) {
+	return withDecisionSQL(ctx, attempt, func(txctx context.Context, tx *sql.Tx) ([]string, error) {
+		return forkHumanTaskIDs(txctx, tx, runID, historical)
+	})
+}
+
+func forkHumanTaskIDs(ctx context.Context, tx *sql.Tx, runID string, historical bool) (_ []string, err error) {
+	query := `SELECT c.card_id FROM decision_cards c
+		JOIN human_task_continuations h ON h.card_id=c.card_id AND h.run_id=c.run_id
+		WHERE c.run_id=$1 AND c.anchor_kind='human_task'`
+	if !historical {
+		query += ` AND c.status='pending' AND h.state='pending'`
+	}
+	rows, err := tx.QueryContext(ctx, query+` ORDER BY c.card_id`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *DecisionPostgresOwner) InsertHumanTaskTx(ctx context.Context, attempt *mutationprotocol.Attempt, card decisioncard.Card, continuation decisioncard.HumanTaskContinuation) (bool, error) {
+	return withDecisionSQL(ctx, attempt, func(txctx context.Context, tx *sql.Tx) (bool, error) {
+		return insertHumanTaskCardWithStory(txctx, attempt, tx, card, continuation, true)
+	})
+}
+
+func (s *DecisionSQLiteOwner) InsertHumanTaskTx(ctx context.Context, attempt *mutationprotocol.Attempt, card decisioncard.Card, continuation decisioncard.HumanTaskContinuation) (bool, error) {
+	return withDecisionSQL(ctx, attempt, func(txctx context.Context, tx *sql.Tx) (bool, error) {
+		return insertHumanTaskCardWithStory(txctx, attempt, tx, card, continuation, false)
+	})
+}
+
 func (s *DecisionPostgresOwner) ValidateHumanTaskReturnTx(ctx context.Context, attempt *mutationprotocol.Attempt, binding decisioncard.HumanTaskReturn) error {
 	return validateHumanTaskReturnTx(ctx, attempt, binding, true)
 }

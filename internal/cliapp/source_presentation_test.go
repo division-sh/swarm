@@ -46,7 +46,7 @@ func Test2376HumanSourceIdentityConsumerTable(t *testing.T) {
 			}},
 			{"fork", func(out *bytes.Buffer) {
 				frozen := false
-				writeRunForkHuman(out, runForkResult{BundleHash: hash, SourceLabel: label, SourceFrozen: &frozen})
+				writeRunForkHuman(out, runForkResult{BundleHash: hash, SourceLabel: label, SourceFrozen: &frozen}, forkCommandOptions{})
 			}},
 			{"frame", func(out *bytes.Buffer) {
 				writeAgentFrameResult(out, agentframe.Inspection{SourceLabel: label, Session: agentframe.InspectionSession{BundleHash: hash}})
