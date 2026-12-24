@@ -43,6 +43,7 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 					return caps, err
 				}
 				t.Cleanup(func() { buildSelectedAPICapabilities = previous })
+				journey := observeForkJourney(t, backend == servedparity.BackendExplicitPostgres && operation == "fork")
 				var deliveryReader servedRunDeliveryReader
 				var receiverReader receiverProofStateReader
 				var sourceReader sourceArtifactReader
@@ -65,7 +66,7 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 					if nativeRead == nil {
 						t.Fatal("registered lifecycle lacks the native qualification owner")
 					}
-					runRegisteredSourceLifecycle(t, h, observation, backend, &sourceReader, hash, operation, receiverReader, deliveryReader, cards,
+					runRegisteredSourceLifecycle(t, journey, h, observation, backend, &sourceReader, hash, operation, receiverReader, deliveryReader, cards,
 						func(ctx context.Context, parent channelnative.TransportParent) (channelnative.Qualification, error) {
 							return nativeRead(ctx, parent)
 						})
@@ -340,7 +341,7 @@ func TestChannelSourceLifecyclePublicJourney(t *testing.T) {
 					})
 					params := map[string]any{"source_run_id": seed.RunID, "fork_event_id": frontier.EventID, "idempotency_key": uuid.NewString()}
 					var fork apiv1.RunForkExecutionResult
-					response := requestChannelSourceFork(t, h, params)
+					response := journey.channel(t, h, params)
 					if response.Error != nil {
 						query := `SELECT json_object('state',o.state,'fork_run_id',o.fork_run_id,'failure',o.failure_json,
 							'deliveries',(SELECT json_group_array(json_object('id',d.delivery_id,'event',e.event_name,
@@ -480,7 +481,7 @@ func requestChannelSourceFork(t *testing.T, h *channelOnboardingE2EHarness, para
 	return requestServedJSONRPCWithTimeout(t, h.rpcEndpoint(), "run.fork", params, 8*time.Second)
 }
 
-func runRegisteredSourceLifecycle(t *testing.T, h *channelOnboardingE2EHarness, observation storetest.ChannelObservation, backend servedparity.Backend, sourceReader *sourceArtifactReader, hash, operation string, receiverReader receiverProofStateReader, deliveryReader servedRunDeliveryReader, cards decisioncard.Store, nativeRead func(context.Context, channelnative.TransportParent) (channelnative.Qualification, error)) {
+func runRegisteredSourceLifecycle(t *testing.T, journey *forkJourney, h *channelOnboardingE2EHarness, observation storetest.ChannelObservation, backend servedparity.Backend, sourceReader *sourceArtifactReader, hash, operation string, receiverReader receiverProofStateReader, deliveryReader servedRunDeliveryReader, cards decisioncard.Store, nativeRead func(context.Context, channelnative.TransportParent) (channelnative.Qualification, error)) {
 	t.Helper()
 	command := waitNativeInboxCommand(t, h.provider, "chat", "1001", "")
 	initialNative := waitRegisteredSourceQualification(t, h, observation, nativeRead)
@@ -826,7 +827,7 @@ func runRegisteredSourceLifecycle(t *testing.T, h *channelOnboardingE2EHarness, 
 			"event_name": "work.requested", "run_id": seed.RunID, "source_event_id": seed.EventID, "payload": map[string]any{"seed": true}, "idempotency_key": "cli-source-frontier",
 		})
 		var fork apiv1.RunForkExecutionResult
-		response := requestChannelSourceFork(t, h, map[string]any{"source_run_id": seed.RunID, "fork_event_id": frontier.EventID, "idempotency_key": "cli-source-fork"})
+		response := journey.channel(t, h, map[string]any{"source_run_id": seed.RunID, "fork_event_id": frontier.EventID, "idempotency_key": "cli-source-fork"})
 		if response.Error != nil {
 			t.Fatalf("run.fork error = %#v", response.Error)
 		}
