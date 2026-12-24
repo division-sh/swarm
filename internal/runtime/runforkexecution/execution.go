@@ -68,6 +68,7 @@ type SelectedContractExecutionResult struct {
 	ForkEvents                         []SelectedContractExecutionForkEvent               `json:"fork_events,omitempty"`
 	RefusedBeforePause                 bool                                               `json:"-"`
 	liveReconciliationAttempted        bool
+	handoffUnacknowledged              bool
 	failureContainer                   *selectedContractForkLocalRuntimeContainer
 }
 

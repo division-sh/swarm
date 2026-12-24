@@ -261,7 +261,7 @@ func verifyPublishedFanOutBarrierContinuation(t *testing.T, proof publishedBarri
 				publishBarrierCrashCheckpoint(t, phase, selected, proofRequest, childClaim, forkFixtureEntityRevision(t, before.Entity.Revision))
 			}
 			if failingCompletion {
-				verifyPublishedBarrierCompletionFailure(t, phase, selected, family, proofRequest, acknowledged, plan, original, childClaim, childProbe, runID, before, proof)
+				verifyPublishedBarrierCompletionFailure(t, phase, selected, family, proofRequest, acknowledged, plan, original, childClaim, childProbe, runID, before, proof, request.ForkOperation.OperationID)
 				// 6392246365 / 6465532293: ordinary observation remains live, so a process-wide count is not a selected-work oracle.
 				after, err := storetest.ReadSelectedForkSourceDomain(phase, selected.RuntimeDeps().DeliveryStore, runID)
 				if err != nil || !reflect.DeepEqual(sourceDomain, after) {

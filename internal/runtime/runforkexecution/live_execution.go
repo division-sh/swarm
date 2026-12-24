@@ -567,7 +567,11 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 	})
 	out.Activation = activation
 	if !out.Activation.Activated {
-		return out, errors.Join(err, fmt.Errorf("live handoff was not acknowledged; selected work remains recoverable"))
+		out.handoffUnacknowledged = true
+		if err == nil {
+			err = errors.New("native activation returned no result")
+		}
+		return out, err
 	}
 	if p.forkOperation != nil {
 		record, found, _, projectionErr := p.owner.observeSelectedForkOperation(ctx, *p.forkOperation, p.operation)

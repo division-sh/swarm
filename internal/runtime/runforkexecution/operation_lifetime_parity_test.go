@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,6 +194,14 @@ func TestSelectedContractOperationReplacementBothStores(t *testing.T) {
 					}
 					var sourceState, forkState, executionState string
 					wantFork, wantExecution := "paused", "running"
+					wantKey := runfork.ForkOperationMaterialized
+					ended := point == "activation_failure"
+					if ended {
+						wantFork, wantExecution, wantKey = "cancelled", "closed", runfork.ForkOperationFailed
+					}
+					if ended && strings.Contains(err.Error(), "selected work remains recoverable") {
+						t.Fatalf("wrong recovery diagnosis for %s: %v", point, err)
+					}
 					if err := db.QueryRow(`SELECT s.status, f.status, e.state FROM runs s JOIN runs f ON f.forked_from_run_id=s.run_id JOIN run_fork_selected_contract_runtime_executions e ON e.fork_run_id=f.run_id WHERE s.run_id=$1`, sourceID).Scan(&sourceState, &forkState, &executionState); err != nil || sourceState != "paused" || forkState != wantFork || executionState != wantExecution {
 						t.Fatalf("failure disposition source/fork/execution = %s/%s/%s: %v", sourceState, forkState, executionState, err)
 					}
@@ -207,8 +216,17 @@ func TestSelectedContractOperationReplacementBothStores(t *testing.T) {
 						}
 					}
 					record, found, err := selected.(liveWinnerOperationReader).LoadForkOperation(context.WithoutCancel(ctx), request.ForkOperation.Actor, point, request.ForkOperation.TransportHash)
-					if err != nil || !found || record.Status != runfork.ForkOperationMaterialized || record.Result != nil || record.ForkRunID != result.Materialization.ForkRunID {
-						t.Fatalf("unacknowledged operation lost recoverable materialization: %+v found=%t err=%v", record, found, err)
+					if err != nil || !found || record.Status != wantKey || record.Result != nil || record.ForkRunID != result.Materialization.ForkRunID {
+						t.Fatalf("unacknowledged operation disposition, want %s: %+v found=%t err=%v", wantKey, record, found, err)
+					}
+					if ended {
+						if record.Failure == nil || record.Failure.Reason != runfork.ForkActivateChild {
+							t.Fatalf("failed activation lost its cause: %+v", record.Failure)
+						}
+						execution, err := storetest.ReadSelectedExecutionStorage(context.WithoutCancel(ctx), selected, record.ForkRunID)
+						if err != nil || execution.Occurrences != 1 || !execution.LeaseAbsent {
+							t.Fatalf("failed activation left an executor lease: %+v err=%v", execution, err)
+						}
 					}
 				} else {
 					if err != nil {
