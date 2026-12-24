@@ -9,7 +9,7 @@ import (
 
 func TestIssue642ServedContinuationProofsHaveOneLifecycleOwner(t *testing.T) {
 	policy := loadPersistenceDebtPolicy(t)
-	const owner = "serveapp-selected-rest"
+	const owner = "serveapp-selected"
 	unit := policy.Units[owner]
 	if unit.Skip != "" || unit.CountMode != "count-1" || unit.GoTimeout != "" {
 		t.Fatal("selected continuation proof envelope changed")
