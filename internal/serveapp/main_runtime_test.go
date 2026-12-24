@@ -1122,6 +1122,7 @@ func TestServedParityHarnessRunControlLifecycle(t *testing.T) {
 func TestServedParityHarnessRunForkLifecycle(t *testing.T) {
 	scenario := servedparity.MustScenario(servedparity.ScenarioRunForkLifecycle)
 	servedparity.Run(t, scenario, runServedRunForkBackendProof)
+	t.Run("settled_named_event", proveServedSettledNamedFork)
 }
 
 func TestServedParityHarnessAgentRestartLifecycle(t *testing.T) {
