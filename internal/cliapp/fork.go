@@ -2,9 +2,13 @@ package cliapp
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 
 	"github.com/division-sh/swarm/internal/cli/argcount"
 	"github.com/division-sh/swarm/internal/durabledata"
@@ -135,7 +139,19 @@ func runForkCommand(ctx context.Context, out, errOut io.Writer, opts forkCommand
 		params["data_pin_overrides"] = overrides
 	}
 	var result runForkResult
-	if err := client.call(ctx, runForkMethod, params, &result); err != nil {
+	var sent atomic.Bool
+	requestCtx := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: func() { sent.Store(true) }})
+	if err := client.call(requestCtx, runForkMethod, params, &result); err != nil {
+		var transport *cliAPITransportError
+		if sent.Load() && errors.As(err, &transport) {
+			if errOut != nil {
+				fmt.Fprintln(errOut, forkNoAnswer)
+			}
+			return commandExitError{code: cliAPIErrorExitCode(err, runForkAPIErrorClassifier())}
+		}
+		if writeForkRefusal(errOut, err) {
+			return commandExitError{code: cliAPIErrorExitCode(err, runForkAPIErrorClassifier())}
+		}
 		return returnCLIAPIError(errOut, err, runForkAPIErrorClassifier())
 	}
 	if err := validateRunForkResult(result); err != nil {
@@ -146,6 +162,28 @@ func runForkCommand(ctx context.Context, out, errOut io.Writer, opts forkCommand
 	}, func() ([]string, error) {
 		return []string{result.ForkRunID}, nil
 	})
+}
+
+const forkNoAnswer = "The command ended before Swarm answered. It isn't known whether the fork was made, and the run that receives your messages may be paused. `swarm run list` shows your runs and which of them are paused. A fork can still appear for a moment after this, so look again before you try once more."
+
+func writeForkRefusal(out io.Writer, err error) bool {
+	var rpc *jsonRPCError
+	var data map[string]json.RawMessage
+	var details map[string]json.RawMessage
+	var remediation string
+	if out == nil || !errors.As(err, &rpc) || json.Unmarshal(rpc.Data, &data) != nil ||
+		json.Unmarshal(data["details"], &details) != nil || json.Unmarshal(details["remediation"], &remediation) != nil || remediation == "" {
+		return false
+	}
+	if applicationErrorCode(rpc.Data) != "" || rpc.Code == -32602 {
+		delete(details, "remediation")
+		data["details"], _ = json.Marshal(details)
+		original := *rpc
+		original.Data, _ = json.Marshal(data)
+		writeCLIAPIError(out, &original)
+	}
+	fmt.Fprintln(out, remediation)
+	return true
 }
 
 func (opts forkCommandOptions) params(rawSourceRunID string) (map[string]any, error) {

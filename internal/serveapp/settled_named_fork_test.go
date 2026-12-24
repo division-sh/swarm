@@ -91,8 +91,14 @@ func proveServedSettledNamedFork(t *testing.T) {
 			if _, errOut, code := runServedCLICommand(t, rt.Endpoint, []string{"run", "fork", fork.ForkRunID, "--at-event", point}); code != 5 || !strings.HasPrefix(errOut, apiv1.EventNotFoundCode+":") {
 				t.Fatalf("foreign point was not refused: exit %d: %s", code, errOut)
 			}
-			if landed, _ := post("after"); landed != fork.ForkRunID || count(landed) != float64(2) || count(source) != float64(2) {
+			landed, foreign := post("after")
+			if landed != fork.ForkRunID || count(landed) != float64(2) || count(source) != float64(2) {
 				t.Fatal("foreign point affected the live fork, or post-cut delivery changed the parked source")
+			}
+			out, diagnostics, code = runServedCLICommand(t, rt.Endpoint, []string{"run", "fork", source, "--at-event", foreign})
+			if code != 5 || out != "" || !strings.HasPrefix(diagnostics, apiv1.EventNotFoundCode+":") ||
+				!strings.HasSuffix(diagnostics, "Run "+landed+" was not paused by this command.\n") || strings.Contains(diagnostics, "Run "+source+" was") {
+				t.Fatalf("older-source refusal did not report the message landing: exit=%d, stdout=%q, stderr=%q", code, out, diagnostics)
 			}
 		})
 	}

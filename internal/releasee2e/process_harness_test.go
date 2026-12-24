@@ -467,6 +467,7 @@ type releaseRPCRejection struct {
 	retryable     bool
 	runID         string
 	currentStatus string
+	remediation   string
 }
 
 func (e *releaseRPCRejection) Error() string { return e.evidence }
@@ -533,6 +534,7 @@ func (c *releaseRPCClient) call(ctx context.Context, method string, params map[s
 			Details   struct {
 				RunID         string `json:"run_id"`
 				CurrentStatus string `json:"current_status"`
+				Remediation   string `json:"remediation"`
 			} `json:"details"`
 		}
 		code, _ := envelope.Error.Code.(float64)
@@ -540,6 +542,7 @@ func (c *releaseRPCClient) call(ctx context.Context, method string, params map[s
 		if json.Unmarshal(envelope.Error.Data, &data) == nil {
 			rejection.appCode, rejection.retryable = data.Code, data.Retryable
 			rejection.runID, rejection.currentStatus = data.Details.RunID, data.Details.CurrentStatus
+			rejection.remediation = data.Details.Remediation
 		}
 		return rejection
 	}

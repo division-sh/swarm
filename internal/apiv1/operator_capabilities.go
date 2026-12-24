@@ -169,6 +169,7 @@ type RunControlHandlerOptions struct {
 
 type RunForkHandlerOptions struct {
 	SourceArtifacts sourceartifact.Reader
+	ReadLanding     func(context.Context, string) (runlifecycle.LandingRun, bool, error)
 	Now             func() time.Time
 	Availability    RunForkAvailabilityStore
 	Operations      RunForkOperationReader
