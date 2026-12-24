@@ -61,10 +61,17 @@ func (c *upgradeCheck) activity(work UpgradeActivity, bundleHash string, moved, 
 		outcomes = append(outcomes, intent.SuccessEvent)
 	}
 	if !slices.ContainsFunc(contracts.ActivitySitesForNode(node, c.candidate.ExecutableNodeEventHandlers(node)), func(site contracts.ActivitySite) bool {
-		return site.HandlerEventKey == intent.HandlerEventKey && site.Spec.ID == intent.ActivityID && (work.Started || site.Spec.Tool == intent.Tool)
+		return site.Spec.ID == intent.ActivityID && (work.Started || (site.HandlerEventKey == intent.HandlerEventKey && site.Spec.Tool == intent.Tool))
 	}) {
+		reason := "restore the activity in the old files, start, and remove it once its outcome is handled"
+		if bundle, ok := semanticview.Bundle(c.candidate); ok && slices.ContainsFunc(bundle.ActivitySites(), func(site contracts.ActivitySite) bool {
+			return site.Node.FlowPath() == node.FlowPath() && site.Spec.ID == intent.ActivityID &&
+				(!site.Node.Equal(node) || site.HandlerEventKey != intent.HandlerEventKey)
+		}) {
+			reason = "activity no longer stands under " + intent.HandlerEventKey + " on node " + node.Key() + "; put it back, start, and move it once its outcome is handled"
+		}
 		for _, event := range outcomes {
-			add(event+": restore the activity in the old files, start, and remove it once its outcome is handled (continue the run if paused)", "nodes", "")
+			add(event+": "+reason+" (continue the run if paused)", "nodes", "")
 		}
 		return nil
 	}
