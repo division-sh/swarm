@@ -38,6 +38,7 @@ type admissionInspectionPort interface {
 	ActiveNonStandingRunBundleAvailabilities(context.Context) ([]runbundle.Availability, error)
 	LoadRunBundleAvailability(context.Context, string) (runbundle.Availability, error)
 	ReadBundleUpgradeState(context.Context, string, semanticview.Source) (runbundle.UpgradeState, error)
+	ReadBundleUpgradeActivities(context.Context, string, semanticview.Source, bool) ([]runbundle.UpgradeActivity, error)
 	GetSourceArtifact(context.Context, string) (sourceartifact.Persisted, error)
 	LoadRunRootedSource(context.Context, string) (sourceartifact.RootedSource, error)
 	LoadSelectedForkRootedSource(context.Context, string) (sourceartifact.RootedSource, error)
@@ -165,6 +166,15 @@ func (s *AdmissionSnapshot) ReadBundleUpgradeState(ctx context.Context, runID st
 	}
 	defer done()
 	return s.store.ReadBundleUpgradeState(ctx, runID, source)
+}
+
+func (s *AdmissionSnapshot) ReadBundleUpgradeActivities(ctx context.Context, runID string, source semanticview.Source, moved bool) ([]runbundle.UpgradeActivity, error) {
+	ctx, done, err := s.readContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return s.store.ReadBundleUpgradeActivities(ctx, runID, source, moved)
 }
 
 func (s *AdmissionSnapshot) InspectRunMutationDrift(ctx context.Context, runID string) (mutationlog.DriftReport, error) {
