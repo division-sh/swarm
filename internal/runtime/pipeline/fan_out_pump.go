@@ -150,16 +150,15 @@ func (pc *PipelineCoordinator) claimAndServeFanOutTurn(ctx context.Context, owne
 	if group != nil {
 		defer func() { turnErr = errors.Join(turnErr, group.Close(context.WithoutCancel(evaluationCtx))) }()
 	}
-	var loadErr *FanOutEvaluationLoadError
-	if errors.As(groupErr, &loadErr) {
+	settleRead := func(stage string, groupErr error) (fanOutTurnDisposition, error) {
 		switch fanOutEvaluationDisposition(groupErr) {
 		case FanOutReadYield, FanOutReadUncertain:
 			return fanOutTurnYielded, groupErr
 		case FanOutReadRetry:
-			cause := runtimefailures.Wrap(runtimefailures.ClassDependencyUnavailable, "fan_out_read_retryable", "runtime.fan_out", loadErr.Stage, map[string]any{"stage": loadErr.Stage}, groupErr)
+			cause := runtimefailures.Wrap(runtimefailures.ClassDependencyUnavailable, "fan_out_read_retryable", "runtime.fan_out", stage, map[string]any{"stage": stage}, groupErr)
 			settlement, retryErr := owner.ReleaseFanOutRetryable(context.WithoutCancel(ctx), FanOutRetryableRelease{
 				Claim: claim, Now: time.Now().UTC(), ReadEvaluation: true,
-				Failure: runtimefailures.Normalize(cause, "runtime.fan_out", loadErr.Stage),
+				Failure: runtimefailures.Normalize(cause, "runtime.fan_out", stage),
 			})
 			if settlement.Acknowledged {
 				release = false
@@ -167,10 +166,15 @@ func (pc *PipelineCoordinator) claimAndServeFanOutTurn(ctx context.Context, owne
 			}
 			return fanOutTurnAwaitScan, errors.Join(groupErr, retryErr)
 		case FanOutReadDefect:
-			return blockClaim(loadErr.Stage, -1, groupErr, nil)
+			return blockClaim(stage, -1, groupErr, nil)
 		default:
 			return fanOutTurnYielded, groupErr
 		}
+	}
+
+	var loadErr *FanOutEvaluationLoadError
+	if errors.As(groupErr, &loadErr) {
+		return settleRead(loadErr.Stage, groupErr)
 	}
 	if err := input.Validate(intent); groupErr == nil && err != nil {
 		return blockClaim("validate_evaluation", -1, err, nil)
@@ -221,7 +225,7 @@ func (pc *PipelineCoordinator) claimAndServeFanOutTurn(ctx context.Context, owne
 	if intent.Request.Deployment == nil {
 		carry, err := pc.fanOutConnectedCarry(workCtx, intent, input.Trigger)
 		if err != nil {
-			return blockClaim("validate_carry", -1, err, nil)
+			return settleRead("validate_carry", err)
 		}
 		evaluation, preparationErr = executor.PrepareFanOutEvaluationWithCarry(workCtx, intent, input.Trigger, carry)
 	}
