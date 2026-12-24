@@ -97,13 +97,8 @@ func (m *RuntimeContextManager) RegistrationAccountHolders(ctx context.Context, 
 
 func (m *RuntimeContextManager) accountHolders(ctx context.Context, ref channelonboarding.AccountReference, registration bool) ([]channelonboarding.AccountHolder, error) {
 	holders := []channelonboarding.AccountHolder{}
-	seen := map[string]bool{}
 	for _, loaded := range m.LoadedContexts() {
 		for _, activation := range loaded.StandingActivations {
-			if seen[activation.RunID] {
-				continue
-			}
-			seen[activation.RunID] = true
 			rows, err := m.activationAccountHolders(ctx, activation, ref, registration)
 			if err != nil {
 				return nil, err
@@ -137,17 +132,22 @@ func (m *RuntimeContextManager) activationAccountHolders(ctx context.Context, ac
 	if err != nil {
 		return nil, err
 	}
-	if !found || landing.RunID != activation.RunID || landing.Source.BundleHash() != activation.BundleHash || !landing.State.ReceivesIngress() {
+	// The activation identifies the admitted flow and source. Its startup run
+	// can be superseded; only the current landing owns this flow's messages.
+	if !found || landing.Source.BundleHash() != activation.BundleHash || !landing.State.ReceivesIngress() {
 		return nil, nil
 	}
+	matchesLanding := func(state runbundle.Availability) bool {
+		return state.RunID == landing.RunID && state.BundleHash == activation.BundleHash && runlifecycle.State(state.Status).ReceivesIngress()
+	}
 	var rows []channelonboarding.AccountHolder
-	_, lookup, availability, err := m.acquireRun(ctx, activation.RunID, registration, func(readCtx context.Context, rt *Runtime, _ *BundleContext, state runbundle.Availability) (err error) {
-		if runlifecycle.State(state.Status).ReceivesIngress() {
-			rows, err = rt.AccountHolders(readCtx, activation.RunID, ref)
+	_, lookup, availability, err := m.acquireRun(ctx, landing.RunID, registration, func(readCtx context.Context, rt *Runtime, _ *BundleContext, state runbundle.Availability) (err error) {
+		if matchesLanding(state) {
+			rows, err = rt.AccountHolders(readCtx, landing.RunID, ref)
 		}
 		return err
 	})
-	if registration && err == nil && (!lookup.Loaded() || !runlifecycle.State(availability.Status).ReceivesIngress() || availability.BundleHash != activation.BundleHash) {
+	if registration && err == nil && (!lookup.Loaded() || !matchesLanding(availability)) {
 		m.mu.RLock()
 		retained := m.inboundStopObservation != nil
 		m.mu.RUnlock()

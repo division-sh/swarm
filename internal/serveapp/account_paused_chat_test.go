@@ -152,6 +152,73 @@ func TestAccountPausedChatBothStores(t *testing.T) {
 	}
 }
 
+func TestAccountReturnFromPausedForkBothStores(t *testing.T) {
+	for _, backend := range servedparity.RequiredBackends {
+		t.Run(string(backend), func(t *testing.T) {
+			chat := newPausedWhatsApp(t, backend)
+			chat.start()
+			defer chat.stop()
+			var identity apiv1.RuntimeIdentityResult
+			requireServedJSONRPCResult(t, chat.endpoint, "runtime.identity", map[string]any{}, &identity)
+			source := requireServedNativePairingRun(t, chat.endpoint, identity.SourceArtifacts[0].BundleHash)
+			checkHolder := func(run string) {
+				t.Helper()
+				s := readPausedChatAccount(t, chat.endpoint, chat.op)
+				if len(s.Holders) != 1 || s.Holders[0].RunID != run || s.Unclaimed == nil || *s.Unclaimed != 0 {
+					t.Fatalf("want only holder %s and no unclaimed messages: %+v", run, s)
+				}
+			}
+			checkHolder(source)
+			chat.send(8101)
+			input := chat.inputs(t, source, 1)[0]
+			ids := []string{input.Deliveries[0].DeliveryID}
+			chat.requireAnswers(t, source, ids)
+			child := forkFinishedProviderEvent(t, chat.endpoint, source, input.EventID, "--at-event")
+			requireServedRunStatus(t, chat.endpoint, child, "live")
+			requireServedRunStatus(t, chat.endpoint, source, "paused")
+			checkHolder(child)
+			requireServedOKJSONRPC(t, chat.endpoint, "run.pause", map[string]any{"run_id": child, "idempotency_key": "pause-copy"})
+			requireServedRunStatus(t, chat.endpoint, child, "paused")
+			checkHolder(child)
+			copyEvents := func() []string {
+				t.Helper()
+				var ids []string
+				for _, name := range []string{"inbound.whatsapp.message", "platform.activity_requested", "customer_reply.succeeded"} {
+					for _, event := range servedClockEvents(t, chat.endpoint, child, name) {
+						ids = append(ids, event.EventID)
+					}
+				}
+				return ids
+			}
+			before := copyEvents()
+			requireServedOKJSONRPC(t, chat.endpoint, "run.continue", map[string]any{"run_id": source, "idempotency_key": "continue-original"})
+			requireServedRunStatus(t, chat.endpoint, source, "live")
+			for deadline := time.Now().Add(servedProofPollDeadline); ; time.Sleep(10 * time.Millisecond) {
+				var read struct {
+					Ready *apiv1.RunRuntimeReadiness `json:"runtime_readiness"`
+				}
+				requireServedJSONRPCResult(t, chat.endpoint, "run.get", map[string]any{"run_id": source}, &read)
+				if read.Ready != nil && read.Ready.Ready {
+					break
+				}
+				if read.Ready != nil && read.Ready.Failure != nil || time.Now().After(deadline) {
+					t.Fatalf("original did not become ready: %+v", read.Ready)
+				}
+			}
+			checkHolder(source)
+			chat.send(8102)
+			checkHolder(source)
+			ids = append(ids, chat.inputs(t, source, 2)[1].Deliveries[0].DeliveryID)
+			chat.requireAnswers(t, source, ids)
+			requireServedRunStatus(t, chat.endpoint, child, "paused")
+			checkHolder(source)
+			if !slices.Equal(before, copyEvents()) {
+				t.Fatal("paused copy received a new input or reply")
+			}
+		})
+	}
+}
+
 func (chat *pausedAccountChat) prove(t *testing.T, mode string) {
 	t.Helper()
 	chat.start()
