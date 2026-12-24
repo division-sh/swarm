@@ -1149,7 +1149,21 @@ event_name: {literal: raw}
 		}
 	}
 	var approvedCardID string
-	if unstarted {
+	if cut == "moved_unstarted" {
+		// Hold the exact committed request before dispatch. A rejected INSERT
+		// can already publish send.failed, which is not an unstarted cut (#3298).
+		if err := p.stopAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		held := options
+		held.Source, held.RetainedBundleHash = "", hash
+		held.InternalMockLifecycleBinary, held.RetainedLiveExecution = cutBinary(), true
+		held.Env = append(append([]string(nil), env...), "SWARM_TEST_INTERNAL_HOLD_ACTIVITY_REQUEST=1")
+		p = startReleaseServe(t, held)
+		if err := p.waitReady(ctx); err != nil {
+			t.Fatal(err)
+		}
+	} else if unstarted {
 		if err := storetest.SetServedActivityStartFault(ctx, backend, location, run, true); err != nil {
 			t.Fatal(err)
 		}
@@ -1355,14 +1369,24 @@ event_name: {literal: raw}
 	readAttempt := bindActivityRecoverySnapshot(inspection, request.EventID, storetest.ReadServedActivityAttempt)
 	started, found, err := readAttempt(ctx)
 	if unstarted {
+		if moved {
+			await("exact request held before dispatch", func() (bool, error) {
+				return strings.Contains(p.output.String(), "activity request persisted "+request.EventID+"\n"), nil
+			})
+			if len(eventsOf(p, run, "send.failed")) != 0 || len(eventsOf(p, run, "send.succeeded")) != 0 {
+				t.Fatal("held request already published an outcome")
+			}
+		}
 		if err != nil || found || calls.Load() != 0 {
 			t.Fatalf("unstarted request acquired an attempt or called the provider: found=%t err=%v calls=%d", found, err, calls.Load())
 		}
 		if err := p.killAndWait(12 * time.Second); err != nil {
 			t.Fatal(err)
 		}
-		if err := storetest.SetServedActivityStartFault(ctx, backend, location, run, false); err != nil {
-			t.Fatal(err)
+		if !moved {
+			if err := storetest.SetServedActivityStartFault(ctx, backend, location, run, false); err != nil {
+				t.Fatal(err)
+			}
 		}
 		readme := filepath.Join(source, "README.md")
 		if moved {
@@ -1402,6 +1426,9 @@ event_name: {literal: raw}
 				t.Fatalf("moved request did not publish its exact first attempt: found=%t err=%v", found, err)
 			}
 			assertMovedOutcome(p, result, parent)
+			if len(eventsOf(p, run, "send.failed")) != 0 || len(eventsOf(p, run, "send.succeeded")) != 1 {
+				t.Fatal("moved unstarted request must have exactly one success and no failure")
+			}
 		}
 		if err := p.stopAndWait(12 * time.Second); err != nil {
 			t.Fatal(err)

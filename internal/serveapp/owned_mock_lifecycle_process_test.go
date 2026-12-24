@@ -45,6 +45,15 @@ import (
 // This entry exists only in a go test -c binary. The parent owns retained roots
 // and credentials across children; production swarm cannot parse this input.
 func TestOwnedMockLifecycleProcessEntry(t *testing.T) {
+	if os.Getenv("SWARM_TEST_INTERNAL_HOLD_ACTIVITY_REQUEST") == "1" {
+		runOwnedMockLifecycleProcessEntry(t, issue2564H2CompletionObserver(func(ctx context.Context, signal lifecycleprobe.Signal) {
+			if signal.Kind == lifecycleprobe.EventPersisted && signal.EventType == "platform.activity_requested" {
+				fmt.Println("activity request persisted " + signal.EventID)
+				<-ctx.Done()
+			}
+		}))
+		return
+	}
 	runOwnedMockLifecycleProcessEntry(t, nil)
 }
 
