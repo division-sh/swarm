@@ -477,6 +477,17 @@ func failMaterializedForkOperation(ctx context.Context, forkRunID string, failur
 		if snapshot.State != runtimerunlifecycle.StatePaused {
 			return fmt.Errorf("failed selected fork must still be materialized, got %s", snapshot.State)
 		}
+		binding, err := loadRunForkSelectedContractBinding(txctx, tx, forkRunID)
+		if err != nil {
+			return err
+		}
+		operation, err := selectedForkOperationForRecoveryTx(txctx, tx, binding, snapshot.BundleHash, port.postgres)
+		if err != nil {
+			return err
+		}
+		if operation.Status != runfork.ForkOperationMaterialized {
+			return fmt.Errorf("cannot end a fork with a %s operation", operation.Status)
+		}
 		if err := port.terminalize(txctx, attempt, forkRunID, failure.Code); err != nil {
 			return err
 		}
@@ -486,11 +497,11 @@ func failMaterializedForkOperation(ctx context.Context, forkRunID string, failur
 			return err
 		}
 		query := `UPDATE run_fork_operations SET state='failed', failure_json=$2, updated_at=$3
-			WHERE fork_run_id=$1 AND state='materialized'`
+			WHERE fork_run_id=$1 AND state='materialized' AND operation_id=$4 AND selected_binding_id=$5`
 		if port.postgres {
 			query = strings.Replace(query, "failure_json=$2", "failure_json=$2::jsonb", 1)
 		}
-		result, err := tx.ExecContext(txctx, query, forkRunID, string(failureRaw), time.Now().UTC())
+		result, err := tx.ExecContext(txctx, query, forkRunID, string(failureRaw), time.Now().UTC(), operation.Request.OperationID, binding.BindingID)
 		if err != nil {
 			return err
 		}
