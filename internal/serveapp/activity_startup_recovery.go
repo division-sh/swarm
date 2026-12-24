@@ -31,6 +31,17 @@ func recoverServeDisplacedHTTPActivities(ctx context.Context, capability startup
 			return nil, err
 		}
 	}
+	// This reconciliation writes the journal before the runtime starts its
+	// manager. Consult the shared ingress state before settling any attempt.
+	for _, candidate := range contexts {
+		reason, held, err := candidate.runtime.RuntimeIngress.PauseStatus(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if reason != "" || held {
+			return nil, nil
+		}
+	}
 	summary, err := startupownership.ReconcileDisplacedHTTPActivities(ctx, capability)
 	if err != nil {
 		return nil, err

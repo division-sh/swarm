@@ -17,6 +17,7 @@ import (
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
 	"github.com/division-sh/swarm/internal/runtime/genericschedule"
+	"github.com/division-sh/swarm/internal/runtime/ingress"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/spf13/cobra"
 )
@@ -157,11 +158,13 @@ type diagnosticTraceDurationStats struct {
 }
 
 type diagnosticHealthCheckResult struct {
-	Alive     *bool                    `json:"alive"`
-	Ready     *bool                    `json:"ready"`
-	DBOK      *bool                    `json:"db_ok"`
-	RuntimeOK *bool                    `json:"runtime_ok"`
-	Bundle    diagnosticBundleIdentity `json:"bundle"`
+	IngressPauseReason string                   `json:"ingress_pause_reason,omitempty"`
+	RestartRequired    bool                     `json:"restart_required,omitempty"`
+	Alive              *bool                    `json:"alive"`
+	Ready              *bool                    `json:"ready"`
+	DBOK               *bool                    `json:"db_ok"`
+	RuntimeOK          *bool                    `json:"runtime_ok"`
+	Bundle             diagnosticBundleIdentity `json:"bundle"`
 }
 
 type diagnosticBundleIdentity struct {
@@ -1893,6 +1896,11 @@ func writeDiagnosticHealth(out io.Writer, result diagnosticHealthCheckResult) {
 		return
 	}
 	fmt.Fprintf(out, "alive=%t ready=%t db_ok=%t runtime_ok=%t\n", BoolPointerValue(result.Alive), BoolPointerValue(result.Ready), BoolPointerValue(result.DBOK), BoolPointerValue(result.RuntimeOK))
+	if result.IngressPauseReason != "" {
+		fmt.Fprintln(out, ingress.PauseNotice(result.IngressPauseReason))
+	} else if result.RestartRequired {
+		fmt.Fprintln(out, "Restart Swarm to continue work. New messages are stored, and no work is started.")
+	}
 	fmt.Fprintf(out, "source=%s\n", humanSourceIdentity(result.Bundle.BundleHash, result.Bundle.SourceLabel))
 }
 

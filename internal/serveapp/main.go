@@ -996,7 +996,7 @@ func bindCompositionProcessCapability(ctx context.Context, lifecycle *activatedS
 }
 
 func recoverServeSelectedForkContexts(ctx context.Context, capabilities selectedAPICapabilities, rt *runtime.Runtime, environment runtimerunforkexecution.SelectedForkRecoveryEnvironment) error {
-	if capabilities.SelectedForkProcess == nil || rt == nil {
+	if capabilities.SelectedForkProcess == nil || rt == nil || rt.RuntimeIngress.RestartRequired() {
 		return nil
 	}
 	_, err := capabilities.SelectedForkProcess.RecoverSelectedForkContexts(ctx, runtimeeffects.NewRecoveryRequest(time.Now().UTC(), rt.ExecutionPosture), environment)
@@ -1782,8 +1782,15 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		presenter.fail(5, "channel_registration", err)
 		return 1
 	}
+	ingressStatus := func(ctx context.Context) (string, bool, error) {
+		current := supervisor.CurrentRuntime()
+		if current == nil || current.RuntimeIngress == nil {
+			return "", false, nil
+		}
+		return current.RuntimeIngress.PauseStatus(ctx)
+	}
 	handlers := apiv1.MergeOperatorHandlers(
-		apiv1.OperatorHealthHandlers(apiv1.HealthHandlerOptions{ExecutionPosture: posture, Ready: readyFn, Database: apiStoreCaps.Database, Publication: runtimeContextManager}),
+		apiv1.OperatorHealthHandlers(apiv1.HealthHandlerOptions{ExecutionPosture: posture, Ready: readyFn, Database: apiStoreCaps.Database, Publication: runtimeContextManager, IngressStatus: ingressStatus}),
 		apiv1.OperatorRuntimeIdentityHandlers(apiv1.RuntimeIdentityHandlerOptions{Identity: runtimeIdentity, Publication: runtimeContextManager}),
 		apiv1.OperatorRunReadHandlers(apiv1.RunReadHandlerOptions{Runs: apiStoreCaps.Runs, FanOutRuntime: apiStoreCaps.FanOutRuntime, RuntimeReadiness: supervisor.continuedRunReadiness, MonthlyBudget: supervisor.monthlyBudget}),
 		apiv1.OperatorObservabilityHandlers(apiv1.ObservabilityHandlerOptions{Observability: apiStoreCaps.Observability}),
@@ -1802,6 +1809,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		OperatorPrincipalID: operatorPrincipal.ID,
 		Handlers:            handlers,
 		Subscriptions: apiv1.OperatorSubscriptions(apiv1.SubscriptionOptions{
+			IngressStatus:    ingressStatus,
 			ExecutionPosture: posture,
 			Ready:            readyFn, Database: apiStoreCaps.Database, Observability: apiStoreCaps.Observability,
 			DecisionCards: storeDeps.DecisionCards, ProposedEffects: storeDeps.ProposedEffects, Publication: runtimeContextManager,
@@ -2201,7 +2209,13 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		presenter.fail(22, "ready", fmt.Errorf("count unread informational notices: %w", err))
 		return 1
 	}
+	pauseReason, _, err := ingressStatus(ctx)
+	if err != nil {
+		presenter.fail(22, "ready", err)
+		return 1
+	}
 	if !presenter.commitReady(serveLifecycleReadyFacts{
+		PauseReason:                pauseReason,
 		ProjectName:                serveLifecycleProjectName(localState, loadedBundles),
 		BundleCount:                len(loadedBundles),
 		FlowCount:                  flowCount,

@@ -32125,7 +32125,8 @@ api_specification:
         until resume.'
       resume_release: 'runtime.resume makes queued ingress eligible for normal EventBus routing/delivery exactly once through the
         canonical event/delivery/idempotency owners. It must not duplicate already persisted events or bypass normal delivery
-        ownership.'
+        ownership. If the server started paused or a provider rejected a key or exhausted its credit on this server,
+        resume lifts the stored pause but work waits for the next start.'
       consumers:
         v1_runtime_methods: runtime.pause and runtime.resume consume this owner and API idempotency.
         dashboard_runtime_actions: 'Historical POST /api/runtime/actions {pause,resume} mapped to this owner during migration,
@@ -32531,6 +32532,13 @@ api_specification:
             type: boolean
           runtime_ok:
             type: boolean
+          ingress_pause_reason:
+            type: string
+            description: Present while runtime ingress is paused.
+          restart_required:
+            type: boolean
+            const: true
+            description: Present after resume when dispatch still awaits the next start.
           execution_posture:
             type: string
             enum: [live, mock_only]
@@ -36301,6 +36309,17 @@ api_specification:
         - ok
         properties:
           ok:
+            type: boolean
+            const: true
+      RuntimeResumeResult:
+        type: object
+        additionalProperties: false
+        required: [ok]
+        properties:
+          ok:
+            type: boolean
+            const: true
+          restart_required:
             type: boolean
             const: true
       OperatorChannelInterface:
@@ -41373,7 +41392,8 @@ api_specification:
     runtime.resume:
       tier: should_have
       description: Resume runtime ingress. Queued event-producing ingress becomes eligible for normal EventBus dispatch exactly
-        once through canonical delivery/idempotency owners.
+        once through canonical delivery/idempotency owners. If the server started paused or a provider rejected a key or
+        exhausted its credit on this server, the pause is lifted but work waits for the next start.
       scope:
         required:
         - control:runtime
@@ -41387,7 +41407,7 @@ api_specification:
         name: result
         required: true
         schema:
-          $ref: '#/components/schemas/OkResult'
+          $ref: '#/components/schemas/RuntimeResumeResult'
       errors:
       - RUNTIME_NOT_PAUSED
       - IDEMPOTENCY_CONFLICT

@@ -851,7 +851,7 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	binary := buildReleaseBinary(t, root)
 	cutBinary := sync.OnceValue(func() string { return buildOwnedMockLifecycleBinary(t, root) })
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result",
+		for _, cut := range []string{"kill", "global_pause", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result",
 			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "changed_publication_error", "removed_handler", "result_schema_changed", "replaced_activity", "unstarted",
 			"moved_open_call", "moved_stored_outcome", "moved_unstarted", "moved_removed_outcome", "moved_other_node", "removed_child_and_handler"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
@@ -1443,6 +1443,11 @@ event_name: {literal: raw}
 		}
 	}
 	switch cut {
+	case "global_pause":
+		pausedControl(t, options, p, "control", "pause", "--all")
+		if err := p.killAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
 	case "joined_shutdown":
 		stopHeldActivityProcess(t, p)
 	case "paused_shutdown":
@@ -1653,6 +1658,17 @@ event_name: {literal: raw}
 		proveStrandedActivityOutcomeRefusesUpgrade(t, ctx, options, inspection, run, hash, prior, readAttempt, cut, true)
 	}
 	var recovered fullLifecycleEvent
+	if cut == "global_pause" {
+		p = start()
+		pausedControl(t, options, p, "control", "continue", "--all")
+		if actual, found, err := readAttempt(ctx); err != nil || !found || !reflect.DeepEqual(actual, started) ||
+			len(eventsOf(p, run, resultName)) != 0 || calls.Load() != 1 {
+			t.Fatalf("held startup recovered the activity early: %+v found=%t err=%v calls=%d", actual, found, err, calls.Load())
+		}
+		if err := p.stopAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
 	restarts := 2
 	if joined {
 		restarts = 1
