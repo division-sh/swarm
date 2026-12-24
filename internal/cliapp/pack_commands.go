@@ -46,9 +46,15 @@ type packCommandInventory struct {
 }
 
 type packImportReadback struct {
-	ID      string `json:"id" yaml:"id"`
-	Changed bool   `json:"changed" yaml:"changed"`
-	Source  string `json:"source" yaml:"source"`
+	ID        string   `json:"id" yaml:"id"`
+	Changed   bool     `json:"changed" yaml:"changed"`
+	Source    string   `json:"source" yaml:"source"`
+	Version   string   `json:"version" yaml:"version"`
+	Directory string   `json:"directory" yaml:"directory"`
+	Events    []string `json:"events,omitempty" yaml:"events,omitempty"`
+	Tools     []string `json:"tools,omitempty" yaml:"tools,omitempty"`
+	Secrets   []string `json:"secrets,omitempty" yaml:"secrets,omitempty"`
+	Next      []string `json:"next,omitempty" yaml:"next,omitempty"`
 }
 
 type packShowReadback struct {
@@ -142,54 +148,21 @@ func newPacksShowCommand(_ context.Context, repo string, root rootCommandOptions
 func newImportPackCommand(invocationRoot InvocationRoot, root rootCommandOptions) *cobra.Command {
 	opts := packCommandOptions{repoRoot: invocationRoot.Path(), root: root}
 	cmd := &cobra.Command{
-		Use: "import <provider> [directory]", Short: "Copy an embedded provider directory into the selected flow.", Args: argcount.RangeArgs(1, 2),
+		Use: "import <name>", Short: "Copy a flow or provider into the selected flow.", Args: argcount.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) == 2 {
-				opts.sourceRoot = args[1]
+			if len(args) == 0 {
+				return returnCLIValidationError(cmd.ErrOrStderr(), fmt.Errorf("name a flow or provider to import. Browse the Hive at %s", packartifact.HiveAddress))
 			}
-			if err := opts.output.validate(); err != nil {
-				return returnCLIValidationError(cmd.ErrOrStderr(), err)
-			}
-			cfgResult, err := LoadRuntimeConfigWithOptions(RuntimeConfigLoadOptions{RepoRoot: opts.repoRoot, ExplicitPath: rootConfigPath(opts.root)})
+			result, err := runPackageImport(cmd.Context(), opts, args[0])
 			if err != nil {
 				return returnCLIValidationError(cmd.ErrOrStderr(), err)
 			}
-			paths, err := resolvePackInventoryPaths(opts, cfgResult)
-			if err != nil {
-				return returnCLIValidationError(cmd.ErrOrStderr(), err)
-			}
-			sourceRoot, err := NormalizeSourceRoot(paths.SourceRoot)
-			if err != nil {
-				return returnCLIValidationError(cmd.ErrOrStderr(), err)
-			}
-			specPath, err := EmbeddedPlatformSpecPath()
-			if err != nil {
-				return returnCLIValidationError(cmd.ErrOrStderr(), err)
-			}
-			platformSpec, err := loadChannelPlatformSpecDocument(specPath)
-			if err != nil {
-				return returnCLIValidationError(cmd.ErrOrStderr(), err)
-			}
-			embedded, err := packartifact.LoadEmbeddedPlatformPackInventory(strings.TrimSpace(platformSpec.Platform.Version))
-			if err != nil {
-				return returnCLIValidationError(cmd.ErrOrStderr(), err)
-			}
-			id := args[0]
-			changed, err := packartifact.ImportEmbeddedPack(sourceRoot, id, embedded)
-			if err != nil {
-				return returnCLIValidationError(cmd.ErrOrStderr(), err)
-			}
-			result := packImportReadback{ID: id, Changed: changed, Source: "local"}
 			return renderCLIOutput(cmd.OutOrStdout(), cmd.ErrOrStderr(), opts.output, result, func(out io.Writer) {
-				state := "already imported"
-				if changed {
-					state = "imported"
-				}
-				fmt.Fprintf(out, "provider %s: %s source=local\n", id, state)
-			}, func() ([]string, error) { return []string{id}, nil })
+				writePackageImport(out, result)
+			}, func() ([]string, error) { return []string{result.ID}, nil })
 		},
 	}
-	bindPackSourceFlags(cmd, &opts)
+	cmd.Flags().StringVar(&opts.sourceRoot, "flow", "", "Target flow directory (defaults to the current directory)")
 	bindCLIOutputFlags(cmd, &opts.output)
 	return cmd
 }

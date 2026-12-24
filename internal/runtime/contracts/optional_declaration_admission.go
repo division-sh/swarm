@@ -118,6 +118,13 @@ func loadOptionalPolicyDeclarationsFromSource(artifact *sourceartifact.AdmittedS
 	return document, admission.RequireLive(count)
 }
 
+// FlowToolDeclarations reads only tools owned by this admitted flow, without
+// constructing an executable bundle or resolving any credentials.
+func FlowToolDeclarations(artifact *sourceartifact.AdmittedSourceArtifact, flow *sourceartifact.FlowNode) (map[string]ToolSchemaEntry, error) {
+	label, _ := flow.Declaration("tools.yaml")
+	return loadOptionalToolDeclarationsFromSource(artifact, label)
+}
+
 func loadOptionalToolDeclarationsFromSource(artifact *sourceartifact.AdmittedSourceArtifact, label string) (map[string]ToolSchemaEntry, error) {
 	admission, present, err := admitOptionalDeclarationSource(artifact, label, optionalDeclarationTools)
 	if err != nil || !present {

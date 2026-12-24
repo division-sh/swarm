@@ -14,7 +14,7 @@ import (
 func packConsumptionFragments(provider string, component PackComponentDescription) ([]PackConsumptionFragment, error) {
 	setup := "# Keep the selected provider directory " + component.Directory + "; no import replaces these authored bytes.\n"
 	if component.Source == "embedded" {
-		setup = "# Import into the receiving source directory before using these fragments:\n# swarm import " + provider + " .\n"
+		setup = "# Run in the receiving flow before using these fragments:\n# swarm import " + provider + "\n"
 	}
 	fragments := []PackConsumptionFragment{{Scope: component.Scope, File: "provider setup", Purpose: "selected provider provenance", YAML: setup}}
 	if component.HasChannel {

@@ -64,7 +64,7 @@ func ValidateConfiguredToolFulfillability(source semanticview.Source, discovered
 				findings = append(findings, ConfiguredToolFinding{
 					AgentID:  actor.ID,
 					ToolName: name,
-					Reason:   fmt.Sprintf("not available in the effective candidate surface for agent %s", actor.ID),
+					Reason:   missingConfiguredToolReason(source, actor, name),
 				})
 				continue
 			}
@@ -80,6 +80,15 @@ func ValidateConfiguredToolFulfillability(source semanticview.Source, discovered
 		}
 	}
 	return findings
+}
+
+func missingConfiguredToolReason(source semanticview.Source, actor models.AgentConfig, name string) string {
+	if bundle, ok := semanticview.Bundle(source); ok {
+		if missing := bundle.MissingProviderToolReason(actor.FlowID, name); missing != "" {
+			return missing
+		}
+	}
+	return fmt.Sprintf("not available in the effective candidate surface for agent %s", actor.ID)
 }
 
 func configuredToolActor(source semanticview.Source, declaration semanticview.AgentDeclaration) (models.AgentConfig, error) {

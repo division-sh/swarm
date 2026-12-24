@@ -546,7 +546,7 @@ func writeConnectorPublicSource(t *testing.T, root string, endpoints map[string]
 	for provider, activity := range activities {
 		inputs[provider+".requested"] = map[string]any{"text": "text"}
 		nodes[provider+"-worker"] = map[string]any{provider + ".requested": map[string]any{"activity": map[string]any{"id": "send_" + provider, "tool": provider + "." + activity.tool, "input": activity.input}}}
-		command("", "import", provider, root, "--json")
+		command("", "import", provider, "--flow", root, "--json")
 		path := filepath.Join(root, provider, "connector.yaml")
 		raw, err := os.ReadFile(path)
 		if err != nil {

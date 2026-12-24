@@ -554,7 +554,7 @@ func writeOAuthJourneySource(t *testing.T, root, endpoint string, command func(.
 	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [oauth.requested]\n")
 	writeReleaseFile(t, filepath.Join(root, "events.yaml"), "oauth.requested: {text: string}\n")
 	writeReleaseFile(t, filepath.Join(root, "nodes.yaml"), "sender:\n  oauth.requested:\n    activity:\n      id: send_slack\n      tool: slack.post_message\n      input:\n        channel: \"C123\"\n        text: payload.text\n")
-	command("import", "slack", root, "--json")
+	command("import", "slack", "--flow", root, "--json")
 	path := filepath.Join(root, "slack", "connector.yaml")
 	raw, err := os.ReadFile(path)
 	if err != nil {

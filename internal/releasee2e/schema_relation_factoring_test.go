@@ -14,7 +14,7 @@ func TestSchemaRelationFactoringCompiledReaders(t *testing.T) {
 	config, env := clockReleaseConfig(t, root, "sqlite")
 	source := filepath.Join(root, "contracts")
 	copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "internal/releasee2e/testdata/workspace_mcp"), source)
-	imported := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, "import", "telegram", source, "--config", config, "--json")
+	imported := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, "import", "telegram", "--flow", source, "--config", config, "--json")
 	if imported.err != nil {
 		t.Fatalf("public pack import: %v\n%s", imported.err, imported.output)
 	}
