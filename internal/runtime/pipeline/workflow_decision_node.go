@@ -67,11 +67,7 @@ func commitPlatformNodeRoute[T any](
 	}
 	defer guard.Abort()
 	result, err := write(plan)
-	if acknowledged(result) {
-		settlement.claim = &plan.Claim
-		err = errors.Join(err, guard.MarkCommitted())
-	}
-	return result, err
+	return result, finishPlatformNodeRoute(settlement, plan, guard, acknowledged(result), err)
 }
 
 func preparePlatformNodeRoute(ctx context.Context, settlement *platformNodeSettlement) (*WorkflowEngineDeliverySuccess, *runtimedelivery.ClaimSettlementGuard, error) {
@@ -83,4 +79,13 @@ func preparePlatformNodeRoute(ctx context.Context, settlement *platformNodeSettl
 		err = fmt.Errorf("platform node route lacks its exact claimed delivery")
 	}
 	return plan, guard, err
+}
+
+func finishPlatformNodeRoute(settlement *platformNodeSettlement, plan *WorkflowEngineDeliverySuccess, guard *runtimedelivery.ClaimSettlementGuard, acknowledged bool, err error) error {
+	defer guard.Abort()
+	if guard != nil && acknowledged {
+		settlement.claim = &plan.Claim
+		return errors.Join(err, guard.MarkCommitted())
+	}
+	return err
 }

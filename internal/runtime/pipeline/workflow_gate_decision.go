@@ -621,15 +621,10 @@ func (pc *PipelineCoordinator) routeWorkflowGateDecisionAttempt(ctx context.Cont
 	success, guard, err := preparePlatformNodeRoute(ctx, settlement)
 	var committed CommittedWorkflowEngineMutation
 	if err == nil {
-		if guard != nil {
-			defer guard.Abort()
-		}
+		defer guard.Abort()
 		command.DeliverySuccess = success
 		committed, err = pc.workflowStore.engineMutations.CommitWorkflowEngineMutation(ctx, command)
-		if guard != nil && committed.DeliverySuccess != nil {
-			settlement.claim = &success.Claim
-			err = errors.Join(err, guard.MarkCommitted())
-		}
+		err = finishPlatformNodeRoute(settlement, success, guard, committed.DeliverySuccess != nil, err)
 	}
 	if !committed.Committed {
 		if err == nil {
