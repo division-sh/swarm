@@ -2209,11 +2209,11 @@ func (e *Executor) collectionItems(frame *executionFrame, source runtimecontract
 func collectionFieldValue(item any, field runtimecontracts.WorkflowCollectionFieldResolution) (any, error) {
 	object, ok := asObject(item)
 	if !ok {
-		return nil, &collectionItemFailure{fmt.Errorf("collection item for field %s must be an object", field.Name)}
+		return nil, &nodeDataFailure{fmt.Errorf("collection item for field %s must be an object", field.Name)}
 	}
 	value, present := object[field.Name]
 	if !present || value == nil {
-		return nil, &collectionItemFailure{fmt.Errorf("collection item missing required field %s", field.Name)}
+		return nil, &nodeDataFailure{fmt.Errorf("collection item missing required field %s", field.Name)}
 	}
 	return value, nil
 }
@@ -2221,7 +2221,7 @@ func collectionFieldValue(item any, field runtimecontracts.WorkflowCollectionFie
 func projectCollectionItem(item any, fields []runtimecontracts.WorkflowCollectionFieldResolution) (map[string]any, error) {
 	object, ok := asObject(item)
 	if !ok {
-		return nil, &collectionItemFailure{fmt.Errorf("query select requires object collection items")}
+		return nil, &nodeDataFailure{fmt.Errorf("query select requires object collection items")}
 	}
 	projected := make(map[string]any, len(fields))
 	for _, field := range fields {
@@ -2230,7 +2230,7 @@ func projectCollectionItem(item any, fields []runtimecontracts.WorkflowCollectio
 			if field.IsOptional {
 				continue
 			}
-			return nil, &collectionItemFailure{fmt.Errorf("query select item missing required field %s", field.Name)}
+			return nil, &nodeDataFailure{fmt.Errorf("query select item missing required field %s", field.Name)}
 		}
 		projected[field.Name] = value
 	}
@@ -2843,6 +2843,21 @@ func handlerSelectionContext(source handlerRuleSource) (handlerselection.Context
 	}
 }
 
+func dataAccumulationFailure(err error) error {
+	var invalid *entityruntime.MutationValueError
+	if !errors.As(err, &invalid) {
+		return err
+	}
+	// Keep the value-free envelope without treating a joined store error
+	// as local just because one branch was a bad value.
+	sanitized := failures.New(failures.ClassSchemaInvalid, "schema_validation_failed", "workflow", "data_accumulation",
+		map[string]any{"state_write_field": invalid.Path, "expected_type": invalid.ExpectedType})
+	if singleFailure(err, func(cause error) bool { return cause == invalid }) {
+		return &nodeDataFailure{sanitized}
+	}
+	return sanitized
+}
+
 func (e *Executor) applyDataAccumulation(frame *executionFrame, spec runtimecontracts.WorkflowDataAccumulation) (err error) {
 	if len(spec.Writes) == 0 {
 		return nil
@@ -2851,11 +2866,7 @@ func (e *Executor) applyDataAccumulation(frame *executionFrame, spec runtimecont
 	defer func() {
 		if err != nil {
 			frame.state.State.StateCarrier.Fields = before
-			var invalid *entityruntime.MutationValueError
-			if errors.As(err, &invalid) {
-				err = failures.New(failures.ClassSchemaInvalid, "schema_validation_failed", "workflow", "data_accumulation",
-					map[string]any{"state_write_field": invalid.Path, "expected_type": invalid.ExpectedType})
-			}
+			err = dataAccumulationFailure(err)
 		}
 	}()
 	for _, write := range spec.Writes {

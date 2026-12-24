@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/division-sh/swarm/internal/runtime/entityruntime"
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/workflowexpr"
 	celtypes "github.com/google/cel-go/common/types"
@@ -29,6 +30,21 @@ func TestNodeLocalFailureRequiresOneProvedOrigin(t *testing.T) {
 		if NodeLocalFailure(err) {
 			t.Fatalf("unproved failure accepted: %v", err)
 		}
+	}
+}
+
+func TestDataAccumulationFailureMarksOnlyAnIsolatedValueRejection(t *testing.T) {
+	invalid := &entityruntime.MutationValueError{Path: "seen", ExpectedType: "boolean"}
+	store := errors.New("store read failed")
+	local := dataAccumulationFailure(fmt.Errorf("write: %w", invalid))
+	mixed := dataAccumulationFailure(errors.Join(invalid, store))
+	if !NodeLocalFailure(local) || NodeLocalFailure(mixed) || NodeLocalFailure(dataAccumulationFailure(store)) {
+		t.Fatal("data accumulation confused an authored value with a store failure")
+	}
+	a, ok := failures.EnvelopeFromError(local)
+	b, other := failures.EnvelopeFromError(mixed)
+	if !ok || !other || !reflect.DeepEqual(a, b) || a.Detail.Code != "schema_validation_failed" || a.Detail.Attributes["state_write_field"] != "seen" {
+		t.Fatalf("changed sanitized failure: %+v / %+v", a, b)
 	}
 }
 
