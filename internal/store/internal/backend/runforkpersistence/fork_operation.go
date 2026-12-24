@@ -550,7 +550,7 @@ func (s *RunForkPostgresOwner) FailMaterializedSelectedContractExecutionFork(ctx
 	return failMaterializedForkOperation(ctx, forkRunID, failure, failedForkOperationPort{
 		postgres: true,
 		runMutation: func(ctx context.Context, operation func(context.Context, *sql.Tx, *mutationprotocol.Attempt) error) error {
-			result := mutationprotocol.RunPostgresWithOptions(ctx, s.backend, &sql.TxOptions{Isolation: sql.LevelSerializable}, mutationprotocol.Story, mutationprotocol.Ordinary, nil, s.candidates,
+			result := mutationprotocol.RunPostgresWithOptions(ctx, s.backend, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, mutationprotocol.Story, mutationprotocol.Ordinary, nil, s.candidates,
 				func(txctx context.Context, attempt *mutationprotocol.Attempt) (struct{}, error) {
 					changes = privaterunlifecycle.ChannelCardChanges{}
 					return struct{}{}, attempt.WithSQL(txctx, func(txctx context.Context, tx *sql.Tx) error { return operation(txctx, tx, attempt) })
