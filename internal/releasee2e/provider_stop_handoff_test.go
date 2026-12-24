@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -814,7 +815,7 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result",
 			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "changed_publication_error", "removed_handler", "result_schema_changed", "replaced_activity", "unstarted",
-			"moved_open_call", "moved_stored_outcome", "moved_unstarted", "moved_removed_outcome", "moved_other_node"} {
+			"moved_open_call", "moved_stored_outcome", "moved_unstarted", "moved_removed_outcome", "moved_other_node", "removed_child_and_handler"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut, false)
 			})
@@ -836,7 +837,8 @@ func TestApprovedHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 
 func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary func() string, backend, cut string, approved bool) {
 	t.Helper()
-	joined := cut == "joined_shutdown" || cut == "joined_kill"
+	combined := cut == "removed_child_and_handler"
+	joined := cut == "joined_shutdown" || cut == "joined_kill" || combined
 	var nativeCutBinary string
 	cut, changedSource := strings.CutPrefix(cut, "changed_")
 	moved := strings.HasPrefix(cut, "moved_")
@@ -912,6 +914,10 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 
 	source := filepath.Join(root, "activity")
 	copyReleaseTree(t, canonicalrouting.CopyPublicationActivity(t, "root", provider.URL, approved), source)
+	var removeChild func()
+	if combined {
+		removeChild = addActivityUpgradeChild(t, source)
+	}
 	if cut == "timeout_stop" {
 		toolsPath := filepath.Join(source, "tools.yaml")
 		tools, err := os.ReadFile(toolsPath)
@@ -1351,6 +1357,32 @@ event_name: {literal: raw}
 	if err != nil || !found || started.Status != "started" || started.ExecutionBinding.IsZero() || started.ResultEventID != "" || calls.Load() != wantCalls {
 		t.Fatalf("original journal not at its open cut: %+v found=%t err=%v", started, found, err)
 	}
+	if combined {
+		await("the added child handled the original input", func() (bool, error) {
+			for _, event := range eventsOf(p, run, "activity.requested") {
+				if event.EventID == parent {
+					return slices.ContainsFunc(event.Deliveries, func(d fullLifecycleEventDelivery) bool {
+						return d.Target.FlowID == "extra" && d.Status == "delivered"
+					}), nil
+				}
+			}
+			return false, nil
+		})
+		removeChild()
+		_, restore := strandActivityOutcomeFixture(t, source, "removed_handler")
+		defer restore()
+		wants := []string{"`extra` can't be taken out: run " + run, "Put it back at extra/schema.yaml", "send.failed: outcome handler removed"}
+		report := verifyActivityUpgrade(t, options)
+		requireActivityUpgradeRefusal(t, run, report.err, report.output, wants...)
+		if err := p.killAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, started, readAttempt, true, wants...)
+		if calls.Load() != 1 {
+			t.Fatal("refused source move issued another outside call")
+		}
+		return
+	}
 	if cut == "removed_handler" {
 		func() {
 			_, restore := strandActivityOutcomeFixture(t, source, cut)
@@ -1713,6 +1745,27 @@ func proveStrandedActivityOutcomeRefusesUpgrade[T any](t *testing.T, ctx context
 		return
 	}
 	proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, result)
+}
+
+func addActivityUpgradeChild(t *testing.T, source string) func() {
+	t.Helper()
+	schema := filepath.Join(source, "schema.yaml")
+	old, err := os.ReadFile(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(source, "extra")
+	writeReleaseFile(t, filepath.Join(child, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+	writeReleaseFile(t, filepath.Join(child, "schema.yaml"), "stages: {waiting: {}}\ninputs: [activity.requested]\n")
+	writeReleaseFile(t, filepath.Join(child, "nodes.yaml"), "observer:\n  activity.requested: {guard: true}\n")
+	writeReleaseFile(t, schema, strings.Replace(string(old), "connect:\n", "connect:\n  - {event: activity.requested, from: ., to: extra}\n", 1))
+	return func() {
+		t.Helper()
+		if err := os.Rename(child, filepath.Join(filepath.Dir(source), "retained-extra")); err != nil {
+			t.Fatal(err)
+		}
+		writeReleaseFile(t, schema, string(old))
+	}
 }
 
 func strandActivityOutcomeFixture(t *testing.T, source, cut string) (string, func()) {
