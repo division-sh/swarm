@@ -12,7 +12,9 @@ import (
 	"github.com/division-sh/swarm/internal/packs"
 	"github.com/division-sh/swarm/internal/providertriggers"
 	"github.com/division-sh/swarm/internal/runtime/bus"
+	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
+	"github.com/division-sh/swarm/internal/runtime/pipeline"
 )
 
 // This is the incoming handoff, not an outgoing retry queue. The private capture
@@ -66,21 +68,34 @@ func (h *sessionBusinessHandoff) publish(ctx context.Context, event capturedEven
 		return err
 	}
 	defer admitted.Close()
-	prepared, err := prepareSessionBusinessPublication(ctx, admitted, h.trigger, h.alias, h.bus, h.store, h.posture, h.channel)
-	if err != nil {
-		return err
-	}
-	if prepared.history == nil {
-		if err := spool.stagePublication(ctx, event, prepared.command.Request); err != nil {
-			return errors.Join(err, h.bus.AbandonInboundDeliveryPlan(context.WithoutCancel(ctx), prepared.plan))
+	// The admitted input and its place in the conversation stay held across a
+	// second plan; only the failed publication's own claims are released.
+	var elections pipeline.ConstructionElections
+	for {
+		prepared, err := prepareSessionBusinessPublication(ctx, admitted, h.trigger, h.alias, h.bus, h.store, h.posture, h.channel)
+		if err != nil {
+			return err
+		}
+		if prepared.history == nil {
+			if err := spool.stagePublication(ctx, event, prepared.command.Request); err != nil {
+				return errors.Join(err, h.bus.AbandonInboundDeliveryPlan(context.WithoutCancel(ctx), prepared.plan))
+			}
+		}
+		result, err := prepared.commitAndDispatch()
+		if err == nil && result.Acknowledged {
+			return spool.retirePublished(ctx, event, h.store)
+		}
+		if err == nil {
+			return errCapturePublicationPending
+		}
+		if result.Acknowledged {
+			return err
+		}
+		again, err := elections.Next(result.RolledBackConstruction, err, func(owner flowidentity.RunScopedFlowInstance) error {
+			return h.bus.ReconcileInboundConstruction(prepared.ctx, prepared.plan, owner)
+		})
+		if !again {
+			return err
 		}
 	}
-	result, err := prepared.commitAndDispatch()
-	if err != nil {
-		return err
-	}
-	if !result.Acknowledged {
-		return errCapturePublicationPending
-	}
-	return spool.retirePublished(ctx, event, h.store)
 }

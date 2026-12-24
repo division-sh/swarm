@@ -15,6 +15,7 @@ import (
 	"github.com/division-sh/swarm/internal/providertriggers"
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
 	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
+	runtimeflowidentity "github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	runtimepinrouting "github.com/division-sh/swarm/internal/runtime/core/pinrouting"
 	"github.com/division-sh/swarm/internal/runtime/core/provideroutput"
 	runtimedeadletters "github.com/division-sh/swarm/internal/runtime/deadletters"
@@ -323,6 +324,9 @@ type CommittedPublication struct {
 	AcceptedStage    *runtimepipelineobligation.CommittedStageReceipt
 	// Acknowledged is false for transaction-local publication evidence.
 	Acknowledged bool
+	// RolledBackConstruction is present only on an unacknowledged result whose
+	// transaction ended in one isolated constructor conflict before COMMIT.
+	RolledBackConstruction *runtimeflowidentity.RunScopedFlowInstance
 }
 
 func (r CommittedPublication) ChannelCardsChanged() bool {

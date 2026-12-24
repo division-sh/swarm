@@ -18,6 +18,7 @@ import (
 	"github.com/division-sh/swarm/internal/providertriggers"
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
+	runtimeflowidentity "github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/diaglog"
@@ -25,6 +26,7 @@ import (
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	runtimeinbound "github.com/division-sh/swarm/internal/runtime/inboundpublication"
 	runtimeingress "github.com/division-sh/swarm/internal/runtime/ingress"
+	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/publicingress"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
@@ -431,7 +433,7 @@ func (g *InboundGateway) handleResolvedWebhook(w http.ResponseWriter, r *http.Re
 	}
 	var batchPlan runtimebus.InboundDeliveryPlan
 	var commitResult runtimeinbound.CommitResult
-	reconciled := make(map[string]struct{})
+	var elections runtimepipeline.ConstructionElections
 	for {
 		batchPlan, err = g.prepareInboundDeliveryBatch(pubCtx, batch, target.storeOnly)
 		if err != nil {
@@ -470,21 +472,14 @@ func (g *InboundGateway) handleResolvedWebhook(w http.ResponseWriter, r *http.Re
 		if !commitResult.CanReconcileConstruction(err) {
 			break
 		}
-		owner := *commitResult.RolledBackConstruction
-		cleanupErr := g.bus.AbandonInboundDeliveryPlan(context.WithoutCancel(pubCtx), batchPlan)
-		if cleanupErr != nil {
-			writeInboundCommitError(w, g.logger, requestCtx, provider, target.FlowPath, providerEventID, errors.Join(err, cleanupErr))
+		err = errors.Join(err, g.bus.AbandonInboundDeliveryPlan(context.WithoutCancel(pubCtx), batchPlan))
+		again, electionErr := elections.Next(commitResult.RolledBackConstruction, err, func(owner runtimeflowidentity.RunScopedFlowInstance) error {
+			return g.bus.ReconcileInboundConstruction(pubCtx, batchPlan, owner)
+		})
+		if !again {
+			writeInboundCommitError(w, g.logger, requestCtx, provider, target.FlowPath, providerEventID, electionErr)
 			return
 		}
-		if _, repeated := reconciled[owner.Key()]; repeated {
-			writeInboundCommitError(w, g.logger, requestCtx, provider, target.FlowPath, providerEventID, errors.Join(err, errors.New("constructor reconciliation made no durable progress")))
-			return
-		}
-		if reconcileErr := g.bus.ReconcileInboundConstruction(pubCtx, batchPlan, owner); reconcileErr != nil {
-			writeInboundCommitError(w, g.logger, requestCtx, provider, target.FlowPath, providerEventID, errors.Join(err, reconcileErr))
-			return
-		}
-		reconciled[owner.Key()] = struct{}{}
 	}
 	prepared := batchPlan.PreparedPublications()
 	commitErr := err

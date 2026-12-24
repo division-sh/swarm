@@ -5975,6 +5975,11 @@ engine:
         construction stay errors. Private compiled delivery planning consumes committed constructor evidence without
         waiting for a process route index, but cannot publish executable readiness or bypass attachment/recovery.
         No binding-wide lock or lock held across handler/provider computation is introduced.
+        The same rule governs every other select-or-create publication: operator and API publication, an agent's emit,
+        a linked conversation's message, a handler's emitted batch and the routed outcome of a decision card. The loser
+        of a proven rollback plans the same event identities once more against the winner, at most once per receiver.
+        A handler's state, effects, ordered emissions and delivery settlement commit together on that second plan
+        without running the handler again.
       process:
         - 1. Resolve the receiving input and canonical instance key from the compiled route plan
         - '2. Platform validates: the receiver exists and declares a valid scalar instance field'

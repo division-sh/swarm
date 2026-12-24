@@ -475,11 +475,7 @@ func (r CommitResult) ChannelChanges() bool {
 }
 
 func (r CommitResult) CanReconcileConstruction(err error) bool {
-	if r.Acknowledged || r.RolledBackConstruction == nil {
-		return false
-	}
-	owner, isolated := pipeline.IsolatedFlowInstanceActivationConflict(err)
-	return isolated && owner == *r.RolledBackConstruction
+	return !r.Acknowledged && pipeline.ConfirmsRolledBackFlowConstruction(r.RolledBackConstruction, err)
 }
 
 type EvidencePayload struct {

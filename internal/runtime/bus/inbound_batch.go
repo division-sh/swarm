@@ -13,6 +13,7 @@ import (
 	runtimepaths "github.com/division-sh/swarm/internal/runtime/core/paths"
 	runtimepinrouting "github.com/division-sh/swarm/internal/runtime/core/pinrouting"
 	runtimeprovideroutput "github.com/division-sh/swarm/internal/runtime/core/provideroutput"
+	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
@@ -118,28 +119,46 @@ func (p InboundDeliveryPlan) Events() []InboundDeliveryEvent {
 // ReconcileInboundConstruction consumes a proven rolled-back coordinate, not
 // a generic duplicate error. The complete next batch must be planned afresh.
 func (eb *EventBus) ReconcileInboundConstruction(ctx context.Context, plan InboundDeliveryPlan, owner runtimeflowidentity.RunScopedFlowInstance) error {
+	return eb.reconcileConstruction(ctx, plan.prepared, plan.commands, owner)
+}
+
+// ReconcileEngineConstruction applies the same check to a step's whole batch.
+func (eb *EventBus) ReconcileEngineConstruction(ctx context.Context, plans []runtimeengine.DurablePublicationPlan, owner runtimeflowidentity.RunScopedFlowInstance) error {
+	prepared, commands := make([]PreparedPublish, len(plans)), make([]PublicationCommand, len(plans))
+	for index, value := range plans {
+		plan, ok := value.(EnginePublicationPlan)
+		if !ok {
+			return fmt.Errorf("construction reconciliation requires canonical publication plans")
+		}
+		prepared[index], commands[index] = plan.prepared, plan.command
+	}
+	return eb.reconcileConstruction(ctx, prepared, commands, owner)
+}
+
+// nextConstructionPlan releases one failed publication's own claim and says
+// whether it may be planned once more against the receiver's elected constructor.
+func (eb *EventBus) nextConstructionPlan(ctx context.Context, elections *pipeline.ConstructionElections, prepared PreparedPublish, command PublicationCommand, rolledBack *runtimeflowidentity.RunScopedFlowInstance, commitErr error) (bool, error) {
+	return elections.Next(rolledBack, errors.Join(commitErr, prepared.publicationClaim.Release(ctx)), func(owner runtimeflowidentity.RunScopedFlowInstance) error {
+		return eb.reconcileConstruction(ctx, []PreparedPublish{prepared}, []PublicationCommand{command}, owner)
+	})
+}
+
+func (eb *EventBus) reconcileConstruction(ctx context.Context, prepared []PreparedPublish, commands []PublicationCommand, owner runtimeflowidentity.RunScopedFlowInstance) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	prepared, activation, found := plan.proposedConstruction(owner)
-	if !found {
-		return fmt.Errorf("rolled-back construction is absent from the exact inbound plan")
-	}
-	if !eb.inboundConstructionMayReuse(prepared, activation) {
-		return fmt.Errorf("rolled-back construction is not select-or-create")
-	}
-	return eb.validateElectedConstruction(ctx, owner, activation)
-}
-
-func (p InboundDeliveryPlan) proposedConstruction(owner runtimeflowidentity.RunScopedFlowInstance) (PreparedPublish, pipeline.FlowInstanceActivationPlan, bool) {
-	for index, command := range p.commands {
+	for index, command := range commands {
 		for _, activation := range command.Activations {
-			if activation.Readiness.RunID == owner.RunID && activation.Identity.Route() == owner.Route {
-				return p.prepared[index], activation, true
+			if activation.Readiness.RunID != owner.RunID || activation.Identity.Route() != owner.Route {
+				continue
 			}
+			if !eb.constructionMayReuse(prepared[index], activation) {
+				return pipeline.ErrConstructionNotReusable
+			}
+			return eb.validateElectedConstruction(ctx, owner, activation)
 		}
 	}
-	return PreparedPublish{}, pipeline.FlowInstanceActivationPlan{}, false
+	return fmt.Errorf("rolled-back construction is absent from the exact plan")
 }
 
 func (eb *EventBus) validateElectedConstruction(ctx context.Context, owner runtimeflowidentity.RunScopedFlowInstance, activation pipeline.FlowInstanceActivationPlan) error {
@@ -173,7 +192,7 @@ func (eb *EventBus) validateElectedConstruction(ctx context.Context, owner runti
 	return nil
 }
 
-func (eb *EventBus) inboundConstructionMayReuse(prepared PreparedPublish, activation pipeline.FlowInstanceActivationPlan) bool {
+func (eb *EventBus) constructionMayReuse(prepared PreparedPublish, activation pipeline.FlowInstanceActivationPlan) bool {
 	if activation.Identity.TemplateID == semanticview.RootExecutionFlowID(eb.semanticSource) && activation.Identity.InstancePath == prepared.Event.RunID() {
 		return prepared.Event.RoutingSource().Kind() == events.RoutingSourceExternalIngress
 	}

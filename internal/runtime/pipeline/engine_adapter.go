@@ -222,7 +222,7 @@ func (o pipelineEngineMutationOwner) CommitEngineMutation(ctx context.Context, m
 		if err != nil {
 			return runtimeengine.CommittedEngineMutation{}, err
 		}
-		var publications []runtimeengine.DurablePublicationPlan
+		plan := func() ([]runtimeengine.DurablePublicationPlan, error) { return nil, nil }
 		emissionIntents := append([]runtimeengine.EmitIntent(nil), mutation.EmitIntents...)
 		emissionIntents = append(emissionIntents, lifecycle.Emissions...)
 		if len(emissionIntents) > 0 && len(mutation.EmitPrerequisites.Fields) > 0 {
@@ -272,18 +272,33 @@ func (o pipelineEngineMutationOwner) CommitEngineMutation(ctx context.Context, m
 			if !ok {
 				return runtimeengine.CommittedEngineMutation{}, fmt.Errorf("engine mutation requires prospective-state publication planner")
 			}
-			publications, err = planner.PrepareEngineMutationPublications(ctx, emissionIntents, prospective)
+			plan = func() ([]runtimeengine.DurablePublicationPlan, error) {
+				return planner.PrepareEngineMutationPublications(ctx, emissionIntents, prospective)
+			}
+		}
+		var elections ConstructionElections
+		for {
+			publications, err := plan()
 			if err != nil {
 				return runtimeengine.CommittedEngineMutation{}, err
 			}
+			result, rolledBack, err := o.attemptPreparedEngineMutation(ctx, mutation, WorkflowEngineMutationCommand{
+				State: state, Lifecycle: lifecycle.Commit,
+				ProposedEffects: proposedEffects, Publications: publications,
+				FanOutIntent:            mutation.FanOutIntent,
+				FanOutBarrier:           mutation.FanOutBarrier,
+				FanOutBarrierCompletion: mutation.FanOutBarrierCompletion,
+			}, publications)
+			if result.Committed {
+				return result, err
+			}
+			// The rolled-back state, effects and delivery settlement commit again
+			// with a fresh plan of the whole ordered batch; the handler never reruns.
+			again, err := elections.Next(rolledBack, err, engineConstructionReconciliation(ctx, o.publication, publications))
+			if !again {
+				return result, err
+			}
 		}
-		return o.commitPreparedEngineMutation(ctx, mutation, WorkflowEngineMutationCommand{
-			State: state, Lifecycle: lifecycle.Commit,
-			ProposedEffects: proposedEffects, Publications: publications,
-			FanOutIntent:            mutation.FanOutIntent,
-			FanOutBarrier:           mutation.FanOutBarrier,
-			FanOutBarrierCompletion: mutation.FanOutBarrierCompletion,
-		}, publications)
 	}
 	commit := func(txctx context.Context) error {
 		if mutation.PreserveConstructedState != nil {
@@ -338,7 +353,27 @@ func (o pipelineEngineMutationOwner) commitPreparedEngineMutation(
 	mutation runtimeengine.EngineMutation,
 	command WorkflowEngineMutationCommand,
 	publications []runtimeengine.DurablePublicationPlan,
-) (result runtimeengine.CommittedEngineMutation, resultErr error) {
+) (runtimeengine.CommittedEngineMutation, error) {
+	result, _, err := o.attemptPreparedEngineMutation(ctx, mutation, command, publications)
+	return result, err
+}
+
+func engineConstructionReconciliation(ctx context.Context, planner any, plans []runtimeengine.DurablePublicationPlan) func(runtimeflowidentity.RunScopedFlowInstance) error {
+	return func(owner runtimeflowidentity.RunScopedFlowInstance) error {
+		reconciler, ok := planner.(EngineConstructionReconciler)
+		if !ok {
+			return errors.New("constructor reconciliation requires its publication planner")
+		}
+		return reconciler.ReconcileEngineConstruction(ctx, plans, owner)
+	}
+}
+
+func (o pipelineEngineMutationOwner) attemptPreparedEngineMutation(
+	ctx context.Context,
+	mutation runtimeengine.EngineMutation,
+	command WorkflowEngineMutationCommand,
+	publications []runtimeengine.DurablePublicationPlan,
+) (result runtimeengine.CommittedEngineMutation, rolledBack *runtimeflowidentity.RunScopedFlowInstance, resultErr error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			resultErr = errors.Join(resultErr, fmt.Errorf("workflow engine mutation panic: %v", recovered))
@@ -352,7 +387,7 @@ func (o pipelineEngineMutationOwner) commitPreparedEngineMutation(
 	}
 	deliverySuccess, settlementGuard, err := beginWorkflowEngineDeliverySuccess(ctx, mutation.HandlerRuleSelection)
 	if err != nil {
-		return runtimeengine.CommittedEngineMutation{}, moveOrReleasePlans(err)
+		return runtimeengine.CommittedEngineMutation{}, nil, moveOrReleasePlans(err)
 	}
 	if settlementGuard != nil {
 		defer settlementGuard.Abort()
@@ -363,7 +398,7 @@ func (o pipelineEngineMutationOwner) commitPreparedEngineMutation(
 		if commitErr == nil {
 			commitErr = fmt.Errorf("workflow engine mutation has no acknowledged result")
 		}
-		return runtimeengine.CommittedEngineMutation{}, moveOrReleasePlans(commitErr)
+		return runtimeengine.CommittedEngineMutation{}, committed.RolledBackConstruction, moveOrReleasePlans(commitErr)
 	}
 	result.Committed = true
 	resultErr = commitErr
@@ -405,7 +440,7 @@ func (o pipelineEngineMutationOwner) commitPreparedEngineMutation(
 		resultErr = errors.Join(resultErr, o.finishCommittedEnginePublications(ctx, committed.Publications))
 	}
 	resultErr = errors.Join(resultErr, o.finishCommittedWorkflowLifecycle(ctx, committed.Lifecycle))
-	return result, resultErr
+	return result, nil, resultErr
 }
 
 func committedEnginePublicationIntents(planned []runtimeengine.DurablePublicationPlan, committed []runtimeengine.CommittedDurablePublication, activities []runtimeengine.ActivityIntent) ([]runtimeengine.EmitIntent, []runtimeengine.EmitIntent, error) {

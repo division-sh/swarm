@@ -34,6 +34,13 @@ type EngineMutationPublicationPlanner interface {
 	PrepareEngineMutationPublications(context.Context, []runtimeengine.EmitIntent, PreparedWorkflowPublicationState) ([]runtimeengine.DurablePublicationPlan, error)
 }
 
+// EngineConstructionReconciler admits one more plan of a whole rolled-back
+// batch after another publication constructed one of its select-or-create
+// receivers. The plans must already be released.
+type EngineConstructionReconciler interface {
+	ReconcileEngineConstruction(context.Context, []runtimeengine.DurablePublicationPlan, runtimeflowidentity.RunScopedFlowInstance) error
+}
+
 // WorkflowEngineStateTransition is the closed atomic relation between the
 // selected entity_state row and its exact flow_instances companion.
 type WorkflowEngineStateTransition uint8
@@ -488,6 +495,9 @@ type CommittedWorkflowEngineMutation struct {
 	Lifecycle       CommittedWorkflowLifecycleMutation
 	DeliverySuccess *runtimedelivery.Claim
 	PostCommit      WorkflowEnginePostCommitPlan
+	// RolledBackConstruction is present only on an unacknowledged result whose
+	// transaction ended in one isolated constructor conflict before COMMIT.
+	RolledBackConstruction *runtimeflowidentity.RunScopedFlowInstance
 }
 
 func (r CommittedWorkflowEngineMutation) Validate() error {
