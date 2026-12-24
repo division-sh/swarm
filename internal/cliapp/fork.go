@@ -41,6 +41,7 @@ type forkCommandOptions struct {
 }
 
 type runForkResult struct {
+	MemoryNotice    string            `json:"memory_notice,omitempty"`
 	SourceLabel     string            `json:"source_label"`
 	Owner           string            `json:"owner"`
 	SourceRunID     string            `json:"source_run_id"`
@@ -364,6 +365,9 @@ func writeRunForkHuman(w io.Writer, result runForkResult, opts forkCommandOption
 	point := runfork.RunForkPointKind(result.ForkPointKind)
 	if point == runfork.RunForkPointRunStart {
 		return
+	}
+	if result.MemoryNotice != "" {
+		fmt.Fprintln(w, result.MemoryNotice)
 	}
 	condition := ""
 	if opts.publicationSet || opts.publication != "" || point == runfork.RunForkPointEvent || point == runfork.RunForkPointDeploymentRevision {
