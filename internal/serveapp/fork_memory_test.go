@@ -19,6 +19,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/servedparity"
+	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
@@ -121,14 +122,17 @@ func observeForkEntry(t *testing.T, before func(), cut string) {
 				}
 				op, found, err := caps.RunForkOperations.LoadForkOperationByID(ctx, request.ForkOperation.OperationID)
 				snapshot := readWorkspaceProofApplication(t, owner.RuntimeDeps().EventStore)
-				agents, sessions := snapshot["agents"].Rows, snapshot["agent_sessions"].Rows
-				want := map[string]int{"before": 1, "after": 2}[cut]
+				agents, aerr := workspaceProofPhysicalRows(snapshot["agents"])
+				sessions, serr := workspaceProofPhysicalRows(snapshot["agent_sessions"])
+				owns := func(row map[string]storetest.SelectedForkSnapshotCell) bool {
+					run, _ := row["run_id"].Text()
+					memory, _ := row["conversation"].Text()
+					return run == id && (cut == "before" || row["conversation"].Column == "" || strings.Contains(memory, "fact-one"))
+				}
+				agent, session := slices.ContainsFunc(agents, owns), slices.IndexFunc(sessions, owns)
 				if err != nil || !found || op.Status != runfork.ForkOperationMaterialized || op.ForkRunID != id ||
-					len(agents) != want || len(sessions) != want || strings.Contains(strings.Join(agents, ""), id) != (cut == "after") ||
-					slices.ContainsFunc(sessions, func(row string) bool {
-						return strings.Contains(row, id) && strings.Contains(row, "fact-one")
-					}) != (cut == "after") {
-					t.Errorf("not at %s entry: %v %v", cut, op.Status, err)
+					aerr != nil || serr != nil || agent != (cut == "after") || (session >= 0) != (cut == "after") {
+					t.Errorf("not at %s entry: %v %v; agent=%v session=%d", cut, op.Status, err, agent, session)
 					return
 				}
 				fmt.Fprintf(os.Stdout, "FORK_MEMORY_ENTRY=%s\n", id)
@@ -162,11 +166,9 @@ func proveInterruptedForkMemory(t *testing.T, store, cut string) {
 	}
 	writeWorkflowValidationFixtureFile(t, config, strings.Replace(string(raw), "resume-model:", "regular:", 1))
 	env := []string{"SWARM_TEST_FORK_CRASH_CONFIG=" + config, "SWARM_TEST_FORK_CRASH_SOURCE=" + source, "TMPDIR=" + ownedMockLifecycleRoot(t)}
-	const helper = "TestForkMemoryControlAtEntryBothStores"
-	first := startServedCrashProcess(t, helper, append(env, "SWARM_TEST_MEMORY_ENTRY="+cut))
+	first := startServedCrashProcess(t, "TestForkMemoryControlAtEntryBothStores", append(env, "SWARM_TEST_MEMORY_ENTRY="+cut))
 	endpoint := first.endpoint(t) + "/v1/rpc"
-	hash := servedEventPublishFixtureBundleHash(t, source)
-	parent := requireServedLiveLandingRunID(t, endpoint, hash, ".")
+	parent := requireServedLiveLandingRunID(t, endpoint, servedEventPublishFixtureBundleHash(t, source), ".")
 	turn := func(run, note string, count int) {
 		t.Helper()
 		requireServedEventPublishRPCResult(t, endpoint, map[string]any{"run_id": run, "event_name": "account.asked", "payload": map[string]any{"account_id": "a", "note": note}, "idempotency_key": note})
@@ -193,7 +195,7 @@ func proveInterruptedForkMemory(t *testing.T, store, cut string) {
 	if err := first.kill(); err != nil || <-done == 0 {
 		t.Fatalf("interrupted fork: %v", err)
 	}
-	second := startServedCrashProcess(t, helper, env)
+	second := startServedCrashProcess(t, "TestSelectedForkPrecommitServeProcessHelper", env)
 	endpoint = second.endpoint(t) + "/v1/rpc"
 	requireServedRunStatus(t, endpoint, child, "cancelled")
 	requireServedRunStatus(t, endpoint, parent, "paused")
