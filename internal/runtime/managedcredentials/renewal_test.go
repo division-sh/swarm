@@ -12,12 +12,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	managedcredentialmodel "github.com/division-sh/swarm/internal/runtime/managedcredentials/model"
+	"github.com/division-sh/swarm/tests/support/runtime/effects/effecttest"
 )
 
 func renewalLogins(t *testing.T, tokenURL string) map[string]Record {
@@ -38,9 +42,11 @@ func renewalRequest(login Record) AccessTokenRequest {
 	return AccessTokenRequest{Key: login.Key, TokenRequest: login.TokenRequest, InstallationID: login.InstallationID}
 }
 
-func answerRenewal(w http.ResponseWriter) {
-	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "new-token", "token": "new-token", "refresh_token": "refresh-2",
-		"expires_in": 3600, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+func answerRenewal(w http.ResponseWriter) { answerToken(w, "new-token", time.Hour) }
+
+func answerToken(w io.Writer, token string, valid time.Duration) {
+	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": token, "token": token, "refresh_token": "refresh-2",
+		"expires_in": int(valid.Seconds()), "expires_at": time.Now().Add(valid).UTC().Format(time.RFC3339)})
 }
 
 func TestInterruptedRenewalIsTriedAgain(t *testing.T) {
@@ -58,6 +64,8 @@ func TestInterruptedRenewalIsTriedAgain(t *testing.T) {
 		"time limit":         func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body); <-r.Context().Done() },
 		"server stops":       nil,
 		"500 without JSON":   answer(500, "", "", "<html>broken</html>"),
+		"400 other error":    answer(400, "", "", `{"error":"invalid_request"}`),
+		"403 limit in text":  answer(403, "", "", `{"message":"You have exceeded a secondary rate limit"}`),
 		"503":                answer(503, "", "", `{"error":"unavailable"}`),
 		"429":                answer(429, "", "", `{"error":"slow_down"}`),
 		"403 rate limit":     answer(403, "X-RateLimit-Remaining", "0", `{"message":"API rate limit exceeded"}`),
@@ -168,7 +176,8 @@ func TestCallsAtTheSameMomentRenewOnce(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				calls.Add(1)
 				<-release
-				answerRenewal(w)
+				// So short that the login is due again at once.
+				answerToken(w, "new-token", 30*time.Second)
 			}))
 			defer server.Close()
 			path := filepath.Join(t.TempDir(), "logins.json")
@@ -189,7 +198,7 @@ func TestCallsAtTheSameMomentRenewOnce(t *testing.T) {
 					var token string
 					var err error
 					if after401 {
-						token, _, err = source.Refresh(managedCredentialTestContext(), "login", "old-token")
+						token, _, err = source.Refresh(managedCredentialTestContext(), renewalRequest(login), "old-token")
 					} else {
 						token, _, err = source.AccessToken(managedCredentialTestContext(), renewalRequest(login))
 					}
@@ -210,37 +219,156 @@ func TestCallsAtTheSameMomentRenewOnce(t *testing.T) {
 	}
 }
 
-func TestDisconnectDuringARenewalEndsDisconnected(t *testing.T) {
-	arrived, release := make(chan struct{}), make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		close(arrived)
-		<-release
-		answerRenewal(w)
-	}))
+// The operator's command waits for the renewal, and its result stays.
+func TestOperatorCommandDuringARenewalWins(t *testing.T) {
+	for name, command := range map[string]func(*TokenSource, string) error{
+		"disconnect": func(source *TokenSource, _ string) error { return source.Store.Delete(context.Background(), "login") },
+		"connect": func(source *TokenSource, tokenURL string) error {
+			_, err := source.ConnectClientCredentials(managedCredentialTestContext(), ClientCredentialsRequest{Key: "login", TokenURL: tokenURL, ClientID: "other", ClientSecret: "other-secret"})
+			return err
+		},
+		"connect and callback": func(source *TokenSource, tokenURL string) error {
+			begun, err := source.BeginAuthCode(managedCredentialTestContext(), BeginAuthCodeRequest{Key: "login", AuthURL: tokenURL, TokenURL: tokenURL, ClientID: "other", RedirectURL: "http://127.0.0.1/callback"})
+			if err != nil {
+				return err
+			}
+			_, err = source.CompleteAuthCode(managedCredentialTestContext(), CompleteAuthCodeRequest{Key: "login", State: begun.State, Code: "code"})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			arrived, release := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) > 1 {
+					answerToken(w, "operator-token", time.Hour)
+					return
+				}
+				close(arrived)
+				<-release
+				answerRenewal(w)
+			}))
+			defer server.Close()
+			store, err := NewFileStore(filepath.Join(t.TempDir(), "logins.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			login := renewalLogins(t, server.URL)["notion"]
+			if err := store.Put(t.Context(), login); err != nil {
+				t.Fatal(err)
+			}
+			source := &TokenSource{Store: store}
+			renewed, commanded := make(chan error, 1), make(chan error, 1)
+			go func() {
+				_, _, err := source.AccessToken(managedCredentialTestContext(), renewalRequest(login))
+				renewed <- err
+			}()
+			<-arrived
+			go func() { commanded <- command(source, server.URL) }()
+			time.Sleep(200 * time.Millisecond)
+			close(release)
+			if err := errors.Join(<-renewed, <-commanded); err != nil {
+				t.Fatal(err)
+			}
+			stored, found, err := store.Get(t.Context(), "login")
+			if err != nil || found != (name != "disconnect") || found && (stored.Status != StatusConnected || stored.AccessToken != "operator-token") {
+				t.Fatalf("login after %s: found=%t status=%s token=%s err=%v", name, found, stored.Status, stored.AccessToken, err)
+			}
+		})
+	}
+}
+
+// A call that waits while the operator connects another login must not go on
+// with the token it saw before.
+func TestWaitingCallUsesOnlyTheCurrentLogin(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
 	defer server.Close()
 	store, err := NewFileStore(filepath.Join(t.TempDir(), "logins.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	login := renewalLogins(t, server.URL)["notion"]
+	login.ExpiresAt = time.Now().Add(30 * time.Second)
 	if err := store.Put(t.Context(), login); err != nil {
 		t.Fatal(err)
 	}
-	renewed, disconnected := make(chan error, 1), make(chan error, 1)
-	go func() {
-		source := TokenSource{Store: store}
-		_, _, err := source.AccessToken(managedCredentialTestContext(), renewalRequest(login))
-		renewed <- err
-	}()
-	<-arrived
-	go func() { disconnected <- store.Delete(context.Background(), "login") }()
-	time.Sleep(200 * time.Millisecond)
-	close(release)
-	if err := errors.Join(<-renewed, <-disconnected); err != nil {
+	unlock, err := store.LockRenewal(t.Context(), "login")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, found, err := store.Get(t.Context(), "login"); err != nil || found {
-		t.Fatalf("login after disconnect: found=%t err=%v", found, err)
+	result := make(chan error, 1)
+	go func() {
+		source := TokenSource{Store: store}
+		token, _, err := source.AccessToken(managedCredentialTestContext(), renewalRequest(login))
+		if token != "" {
+			err = fmt.Errorf("token %s was used", token)
+		}
+		result <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	login.AccessToken, login.ExpiresAt, login.UpdatedAt = "replacement", time.Now().Add(-time.Minute), time.Now()
+	if err := store.Put(t.Context(), login); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if err := <-result; !errors.Is(err, ErrRenewalInterrupted) {
+		t.Fatalf("waiting call = %v, want an interrupted renewal", err)
+	}
+}
+
+type failingSettlement struct{ runtimeeffects.Store }
+
+func (failingSettlement) SettleExternalAttempt(context.Context, runtimeeffects.Settlement) error {
+	return errors.New("settlement failed")
+}
+
+// The server stops when the provider has answered but nothing is stored yet,
+// and the settlement of the attempt fails.
+func TestStopAfterTheAnswerKeepsIt(t *testing.T) {
+	for name := range renewalLogins(t, "") {
+		for _, refused := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/refused=%t", name, refused), func(t *testing.T) {
+				ctx, stop := context.WithCancel(effecttest.New().Context("stop-after-answer"))
+				defer stop()
+				ctx = runtimeeffects.WithController(ctx, runtimeeffects.NewController(failingSettlement{effecttest.New()}).WithExecutionPosture(executionposture.Live))
+				calls := 0
+				client := &http.Client{Transport: credentialExchangeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+					calls++
+					stop()
+					status, body := http.StatusOK, &strings.Builder{}
+					if refused {
+						status = http.StatusUnauthorized
+						body.WriteString(`{"error":"invalid_client"}`)
+					} else {
+						answerToken(body, "new-token", time.Hour)
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body.String())), Header: make(http.Header)}, nil
+				})}
+				login := renewalLogins(t, "http://provider.test")[name]
+				store, err := NewFileStore(filepath.Join(t.TempDir(), "logins.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Put(t.Context(), login); err != nil {
+					t.Fatal(err)
+				}
+				source := TokenSource{Store: store, HTTPClient: client}
+				if _, _, err := source.AccessToken(ctx, renewalRequest(login)); err == nil || errors.Is(err, ErrRenewalInterrupted) == refused {
+					t.Fatalf("stopped call = %v", err)
+				}
+				token, stored, err := source.AccessToken(managedCredentialTestContext(), renewalRequest(login))
+				if refused {
+					stored, _, _ = store.Get(t.Context(), "login")
+					if err == nil || stored.Status != StatusRefreshFailed || calls != 1 {
+						t.Fatalf("after the refusal: status=%s renewals=%d err=%v", stored.Status, calls, err)
+					}
+					return
+				}
+				if err != nil || token != "new-token" || calls != 1 || name == "notion" && !slices.Contains(stored.SecretValues(), "refresh-2") {
+					t.Fatalf("after the answer: token=%q renewals=%d err=%v", token, calls, err)
+				}
+			})
+		}
 	}
 }
 
