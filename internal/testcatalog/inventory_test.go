@@ -331,7 +331,8 @@ func TestCatalogRequiredCIProofSelection(t *testing.T) {
 		if !ok || len(unit.Packages) != 1 || unit.Packages[0] != releasePackage || unit.CountMode != "count-1" || unit.BudgetClass != "full" {
 			t.Fatalf("%s = %#v, want count-1 release partition with unchanged full budget", id, unit)
 		}
-		releaseProofs = append(releaseProofs, testplanning.ProofUnit{ID: id, Run: unit.Run, Skip: unit.Skip})
+		releaseProofs = append(releaseProofs, testplanning.ProofUnit{ID: id, Packages: unit.Packages, Run: unit.Run, Skip: unit.Skip,
+			GoTimeout: unit.GoTimeout, CountMode: unit.CountMode, BudgetClass: unit.BudgetClass})
 	}
 	if err := testplanning.ValidateGoProofUnitPartition(filepath.Join(catalogRepoRoot(t), "internal/releasee2e"), releaseProofs); err != nil {
 		t.Fatal(err)
