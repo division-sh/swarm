@@ -23,14 +23,16 @@ func TestSessionTakeoverPreservesNewMessagesBothStores(t *testing.T) {
 	root := goldenReleaseRoot(t)
 	binary := buildReleaseBinary(t, root)
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, scenario := range []string{"one", "burst", "webhook", "grace", "second_kill", "tool", "stateless", "lost_session"} {
-			if scenario == "lost_session" && backend != "postgres" {
-				continue
+		t.Run(backend, func(t *testing.T) {
+			for _, scenario := range []string{"one", "burst", "webhook", "grace", "second_kill", "tool", "stateless", "lost_session"} {
+				if scenario == "lost_session" && backend != "postgres" {
+					continue
+				}
+				t.Run(scenario, func(t *testing.T) {
+					proveSessionTakeover(t, binary, filepath.Join(root, backend, scenario), backend, scenario)
+				})
 			}
-			t.Run(backend+"/"+scenario, func(t *testing.T) {
-				proveSessionTakeover(t, binary, filepath.Join(root, backend, scenario), backend, scenario)
-			})
-		}
+		})
 	}
 }
 
