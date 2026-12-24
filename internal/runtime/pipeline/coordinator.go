@@ -1110,9 +1110,11 @@ func (pc *PipelineCoordinator) finishClaimedNodeAttempt(a claimedNodeAttempt) (h
 	}
 	if snapshot.Status == runtimedelivery.StatusDeadLetter {
 		pc.recordWorkflowHandlerFailure(a.statusCtx, a.event, a.node.Key(), a.executionErr)
-		// This claim is terminal, not the event. Siblings still own their
-		// deliveries; the publication owner must finish the round as usual.
-		if a.recoveryClaim || (settlementErr == nil && a.statusCtx.Err() == nil && runtimeengine.NodeLocalFailure(a.executionErr)) {
+		// A selected fork owes the work itself, not just a terminal delivery.
+		// Only ordinary publications can continue to siblings on a local failure.
+		admission, selected := managedexecution.FromContext(a.ctx)
+		selected = selected && admission.Kind == managedexecution.KindSelectedContractFork
+		if a.recoveryClaim || (!selected && settlementErr == nil && a.statusCtx.Err() == nil && runtimeengine.NodeLocalFailure(a.executionErr)) {
 			return true, settlementErr, probeErr
 		}
 		return true, errors.Join(a.executionErr, settlementErr), probeErr
