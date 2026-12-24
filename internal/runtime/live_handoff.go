@@ -7,6 +7,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/runtime/authoractivity"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 )
@@ -129,6 +130,9 @@ func (rt *Runtime) ReconcileAcknowledgedLiveFork(ctx context.Context, runID stri
 	current, err := reader.InspectLiveForkReconciliation(ctx, runID)
 	if err != nil || !current {
 		return err
+	}
+	if probe := rt.Options.TestLifecycleProbe; probe != nil {
+		probe.NotifyLifecycle(ctx, lifecycleprobe.Signal{Kind: lifecycleprobe.LiveForkHandoffCommitted, EventID: runID})
 	}
 	if rt.workOccurrence != nil && rt.workOccurrence.DispatchClosed() {
 		return nil

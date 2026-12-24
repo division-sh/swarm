@@ -190,7 +190,8 @@ func (am *AgentManager) reconcileDynamicFlowAgent(
 	if present && (actualRevision != persistedRevision || !actualTopology.Equal(persisted.Topology)) {
 		return fmt.Errorf("agent %s process and durable lifecycle facts disagree", identity.Description())
 	}
-	if topology.Authority.Readiness != nil && topology.Authority.Readiness.Preparation && !persistedIdentity.IsZero() && persisted.LifecyclePhase == AgentLifecycleRunning {
+	if topology.Authority.Readiness != nil && topology.Authority.Readiness.Preparation && !persistedIdentity.IsZero() &&
+		(persisted.LifecyclePhase == AgentLifecycleRunning || persisted.Topology.Authority.Kind == runtimeagenttopology.AuthoritySelectedForkDeclarationPlan) {
 		// Recovery cannot downgrade a running predecessor during preparation.
 		// The admitted post-Run reconciler owns its exact attempt-bound replacement.
 		return nil
