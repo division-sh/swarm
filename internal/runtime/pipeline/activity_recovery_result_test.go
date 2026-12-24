@@ -121,6 +121,27 @@ func TestDisplacedActivityResultRefusesChangedTerminalEvidence(t *testing.T) {
 	}
 }
 
+func TestDisplacedActivityResultRequiresLiveApprovedRequest(t *testing.T) {
+	request, record, bundle := activityRecoveryContentForTest(t)
+	recovered := RecoveredHTTPActivity{ActivityAttemptRecord: record, Request: request, BundleHash: bundle, Approval: &ActivityRecoveryApproval{request: request}}
+	if _, err := recovered.PrepareResult(); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := activityIntentFromRequestEvent(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent.ExecutionMode = "mock"
+	foreign, err := activityRequestEmitIntentFromAdmittedSource(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered.Approval = &ActivityRecoveryApproval{request: foreign.Event}
+	if _, err := recovered.PrepareResult(); err == nil {
+		t.Fatal("mock approval request authorized a live activity outcome")
+	}
+}
+
 func TestDisplacedActivityResultOrdinarySourcePins(t *testing.T) {
 	request, started, bundle := activityRecoveryContentForTest(t)
 	base, err := activityIntentFromRequestEvent(request)
