@@ -36,7 +36,7 @@ func TestAgentRemovalAndRecoveryBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		cells := []string{"idle", "unused", "rename", "only", "two", "paused", "waiting", "interrupted", "question", "plan", "third", "retiring", "keyed", "fork_remove", "fork_add"}
 		if os.Getenv("SWARM_TEST_3233_MASTER_BINARY") != "" {
-			cells = append(cells, "locked_removal", "locked_previous", "locked_child", "locked_agent_child", "locked_fork_old", "locked_fork_new", "locked_fork_cross")
+			cells = append(cells, "locked_removal", "locked_previous", "locked_child", "locked_agent_child", "locked_pack", "locked_fork_old", "locked_fork_new", "locked_fork_cross", "fork_source")
 		}
 		for _, cell := range cells {
 			t.Run(backend+"/"+cell, func(t *testing.T) {
@@ -322,7 +322,7 @@ func (h *agentMoveFixture) exercise(cell string) {
 	}
 	if cell == "interrupted" {
 		h.hold.Store(true)
-		h.send(endpoint, "cut")
+		waiting = h.send(endpoint, "cut")
 		select {
 		case <-h.entered:
 		case <-time.After(serveRuntimeReadyTimeout):
@@ -353,6 +353,16 @@ func (h *agentMoveFixture) exercise(cell string) {
 		if cell == "waiting" {
 			h.control(endpoint, "continue")
 			h.waitMessage(endpoint, waiting, before)
+		} else if cell == "interrupted" {
+			var event operatorread.OperatorEventFull
+			waitSessionRecovery(h.t, func() bool {
+				requireServedJSONRPCResult(h.t, endpoint, "event.get", map[string]any{"event_id": waiting}, &event)
+				return len(event.Deliveries) == 1 && event.Deliveries[0].Terminal
+			}, func() string { return fmt.Sprint(event.Deliveries) })
+			d := event.Deliveries[0]
+			if d.SubscriberID != "helper" || d.RetryScheduled || d.Status != "delivered" && d.Status != "dead_letter" {
+				h.t.Fatalf("interrupted delivery: %+v", d)
+			}
 		} else if cell == "question" {
 			var pending cursorMailboxPage
 			requireServedJSONRPCResult(h.t, endpoint, "mailbox.list", map[string]any{"run_id": h.run, "status": "pending", "anchor_kind": "human_task"}, &pending)
@@ -408,21 +418,45 @@ func (h *agentMoveFixture) forkChange(cell string) {
 	h.put("agents.yaml", h.agents(before...))
 	p, endpoint := h.start()
 	h.send(endpoint, "first", before...)
-	h.run = h.fork(endpoint)
+	if cell == "fork_source" {
+		h.stop(p)
+		original := h.root
+		h.root = h.t.TempDir()
+		for _, name := range []string{"manifest.yaml", "schema.yaml", "events.yaml"} {
+			raw, err := os.ReadFile(filepath.Join(original, name))
+			if err != nil {
+				h.t.Fatal(err)
+			}
+			h.put(name, string(raw))
+		}
+		h.put("agents.yaml", h.agents(after...))
+		p, endpoint = h.start()
+		h.send(endpoint, "new-source", after...)
+		h.run = h.fork(endpoint, "--source", original)
+	} else {
+		h.run = h.fork(endpoint)
+	}
 	h.send(endpoint, "fork-before", before...)
 	h.stop(p)
+	calls := len(h.provider.Requests())
 	h.put("agents.yaml", h.agents(after...))
 	if strings.HasPrefix(cell, "locked_") {
-		h.legacyRefusal("readiness")
-		if cell != "locked_fork_new" {
+		// With #3227 the larger set starts; switching back strands the added agent.
+		h.legacyStart("")
+		h.put("agents.yaml", h.agents(before...))
+		h.legacyStart("readiness_takeover_must_only_rebind_execution")
+		if cell != "locked_fork_old" {
+			h.put("agents.yaml", h.agents(after...))
+			h.legacyStart("readiness_plan_changed")
+		}
+		if cell == "locked_fork_cross" {
 			h.put("agents.yaml", h.agents(before...))
-			h.legacyRefusal("readiness")
-			if cell == "locked_fork_cross" {
-				h.put("agents.yaml", h.agents(after...))
-				h.legacyRefusal("readiness")
-				h.put("agents.yaml", h.agents(before...))
-				h.legacyRefusal("readiness")
-			}
+			h.legacyStart("readiness_takeover_must_only_rebind_execution")
+			h.put("agents.yaml", h.agents(after...))
+			h.legacyStart("readiness_plan_changed")
+			h.put("agents.yaml", h.agents(before...))
+			after = before
+		} else if cell == "locked_fork_old" {
 			after = before
 		}
 	}
@@ -430,6 +464,10 @@ func (h *agentMoveFixture) forkChange(cell string) {
 		p, endpoint = h.start()
 		requireServedRunStatus(h.t, endpoint, h.run, "live")
 		h.send(endpoint, fmt.Sprintf("fork-after-%d", i), after...)
+		calls += len(after)
+		if got := len(h.provider.Requests()); got != calls {
+			h.t.Fatalf("fork repeated or lost a turn: got %d calls want %d", got, calls)
+		}
 		h.stop(p)
 	}
 }
@@ -442,26 +480,40 @@ func (h *agentMoveFixture) keyedRemoval() {
 	h.put("customer/state.yaml", "note: text\n")
 	h.put("customer/agents.yaml", h.agents("worker", "helper"))
 	p, endpoint := h.start()
-	h.send(endpoint, "first", "customer/worker", "customer/helper")
+	h.send(endpoint, "first", "worker", "helper")
 	h.stop(p)
 	h.put("customer/agents.yaml", h.agents("worker"))
 	p, endpoint = h.start()
-	h.send(endpoint, "first-again", "customer/worker")
+	h.send(endpoint, "first-again", "worker")
 	h.stop(p)
 }
 
-func (h *agentMoveFixture) legacyRefusal(reason string) {
+func (h *agentMoveFixture) legacyStart(reason string) {
 	h.t.Helper()
 	ctx, cancel := context.WithTimeout(h.t.Context(), 30*time.Second)
 	defer cancel()
-	var output bytes.Buffer
+	output := &lockedBuffer{}
 	cmd := exec.CommandContext(ctx, os.Getenv("SWARM_TEST_3233_MASTER_BINARY"), "serve", h.root, "--config", h.config,
 		"--swarm-dir", h.state, "--store", h.backend, "--workspace-backend", "host", "--api-listen-addr", "127.0.0.1:0",
 		"--mcp-listen-addr", "127.0.0.1:0", "--no-color")
-	cmd.Dir, cmd.Stdout, cmd.Stderr = repoRootForTest(), &output, &output
+	cmd.Dir, cmd.Stdout, cmd.Stderr = repoRootForTest(), output, output
 	cmd.Env = append(releaseProviderTriggerProcessEnv(), "SWARM_CREDENTIALS_FILE="+os.Getenv("SWARM_CREDENTIALS_FILE"), "PGPASSWORD="+os.Getenv("PGPASSWORD"))
 	if err := testprocess.Start(cmd); err != nil {
 		h.t.Fatal(err)
+	}
+	if reason == "" {
+		p := &channelOnboardingCrashServeProcess{cmd: cmd, output: output, exited: make(chan struct{})}
+		go func() {
+			err := cmd.Wait()
+			p.waitMu.Lock()
+			p.waitErr = err
+			p.waitMu.Unlock()
+			close(p.exited)
+		}()
+		defer p.kill()
+		p.endpoint(h.t)
+		h.stop(p)
+		return
 	}
 	if err := cmd.Wait(); err == nil || ctx.Err() != nil || cmd.ProcessState.ExitCode() != 1 || serveOutputIsReady(output.String()) || !strings.Contains(output.String(), reason) {
 		h.t.Fatalf("expected master refusal %s: %v: %s", reason, err, output.String())
@@ -471,36 +523,51 @@ func (h *agentMoveFixture) legacyRefusal(reason string) {
 
 func (h *agentMoveFixture) locked(cell string, before, after []string) {
 	h.t.Helper()
-	child := strings.HasSuffix(cell, "child")
+	child := strings.HasSuffix(cell, "child") || cell == "locked_pack"
 	if child {
 		h.put("agents.yaml", h.agents(before...))
-		h.put("child/manifest.yaml", "version: 1.0.0\nplatform_version: '*'\n")
-		h.put("child/schema.yaml", "stages: {waiting: {}}\n")
+		if cell == "locked_pack" {
+			importTreeUpgradePack(h.t, h.root)
+			h.put("schema.yaml", "stages: []\ninputs: [task.requested, upgrade.input]\nconnect:\n  - {event: upgrade.input, from: ., to: pack-example}\n")
+			h.put("events.yaml", "task.requested:\n  note: text\nupgrade.input:\n  note: text\n")
+		} else {
+			h.put("child/manifest.yaml", "version: 1.0.0\nplatform_version: '*'\n")
+			h.put("child/schema.yaml", "stages: {waiting: {}}\n")
+		}
 		if cell == "locked_agent_child" {
 			h.put("schema.yaml", "stages: []\ninputs: [task.requested, child.work]\noutputs: [child.work]\nconnect:\n  - {event: child.work, from: ., to: child}\n")
 			h.put("events.yaml", "task.requested:\n  note: text\nchild.work:\n  note: text\n")
 			h.put("child/schema.yaml", "stages: []\ninputs: [child.work]\n")
 			h.put("child/agents.yaml", "childworker:\n  role: worker\n  model: resume-model\n  intent: {inline: 'Respond.'}\n  subscriptions: [child.work]\n")
 		}
-		h.legacyRefusal("constructed tree member child is missing")
+		h.legacyStart("constructed tree member")
 	} else {
-		h.legacyRefusal("readiness_takeover_must_only_rebind_execution")
+		h.legacyStart("readiness_takeover_must_only_rebind_execution")
 	}
 	if child || cell == "locked_previous" {
 		if child {
-			if err := os.RemoveAll(filepath.Join(h.root, "child")); err != nil {
+			dir := "child"
+			if cell == "locked_pack" {
+				dir = "pack-example"
+			}
+			if err := os.RemoveAll(filepath.Join(h.root, dir)); err != nil {
 				h.t.Fatal(err)
 			}
 			h.put("schema.yaml", "stages: []\ninputs: [task.requested]\n")
 			h.put("events.yaml", "task.requested:\n  note: text\n")
 		}
 		h.put("agents.yaml", h.agents(before...))
-		h.legacyRefusal("readiness_plan_changed")
+		h.legacyStart("readiness_plan_changed")
 		after = before
 	}
+	calls := len(h.provider.Requests())
 	for i := 0; i < 2; i++ {
 		p, endpoint := h.start()
 		h.send(endpoint, fmt.Sprintf("unlocked-%d", i), after...)
+		calls += len(after)
+		if got := len(h.provider.Requests()); got != calls {
+			h.t.Fatalf("restart repeated or lost a turn: got %d calls want %d", got, calls)
+		}
 		h.stop(p)
 	}
 }
