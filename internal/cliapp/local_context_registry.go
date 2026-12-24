@@ -394,10 +394,10 @@ func (r localContextRegistry) ProjectEntries(ctx context.Context, canonicalProje
 }
 
 func projectContextEntries(ctx context.Context, canonicalProjectRoot string, caller runtimeIdentityCaller, entries []localContextEntry) []localContextEntry {
-	canonicalProjectRoot = filepath.Clean(strings.TrimSpace(canonicalProjectRoot))
+	canonicalProjectRoot = filepath.Clean(canonicalProjectRoot)
 	out := make([]localContextEntry, 0, len(entries))
 	for _, entry := range entries {
-		projectRoot := filepath.Clean(strings.TrimSpace(entry.Descriptor.ProjectRoot))
+		projectRoot := filepath.Clean(entry.Descriptor.ProjectRoot)
 		if projectRoot != canonicalProjectRoot {
 			if projectRoot == "." && (entry.Status == localContextStatusCorruptDescriptor || entry.Status == localContextStatusPermissionDenied) {
 				out = append(out, entry)
