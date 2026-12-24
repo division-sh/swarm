@@ -23,7 +23,7 @@ import (
 
 // The existing native ordered-input root also reaches the deployment parent.
 // Only the encrypted external service is mocked; setup and actions stay public.
-func runDeploymentWhatsAppOrderedInput(t *testing.T, backend string, held bool) {
+func runDeploymentWhatsAppOrderedInput(t *testing.T, backend string, held, paused bool) {
 	t.Helper()
 	isolateCLIAPIConfigEnv(t)
 	t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
@@ -181,6 +181,16 @@ func runDeploymentWhatsAppOrderedInput(t *testing.T, backend string, held bool) 
 		len(status.Holders) != wantHolders || held && status.Holders[0].Flow != "." {
 		t.Fatal("public account row did not establish the exact held/unheld case", status)
 	}
+	if !held {
+		if status.Unclaimed == nil || *status.Unclaimed != 0 {
+			t.Fatal("expected a fresh unclaimed count", status)
+		}
+		peer.customer("no owner", "UNHELD_CUSTOMER")
+		after := readPausedChatAccount(t, endpoint, listing.Accounts[0].Operation)
+		if after.Unclaimed == nil || *after.Unclaimed != 1 || len(after.Holders) != 0 || len(servedClockEvents(t, endpoint, runID, "inbound.whatsapp.message")) != 0 {
+			t.Fatalf("unheld input was not counted exclusively: %+v", after)
+		}
+	}
 	reader, err := storetest.OpenChannelObservation(backend, location)
 	if err != nil {
 		t.Fatal(err)
@@ -227,6 +237,10 @@ func runDeploymentWhatsAppOrderedInput(t *testing.T, backend string, held bool) 
 		}
 	}
 	card, secondCard := messages[cardID], messages[secondCardID]
+	if paused {
+		requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": seed.RunID, "idempotency_key": "pause-before-card"})
+		requireServedRunStatus(t, endpoint, seed.RunID, "paused")
+	}
 	peer.reply("reject", "DEPLOYMENT_INPUT_BEGIN", card)
 	first := awaitServedNativeInputMessage(t, peer, "Input: Reason (text) required")
 	peer.reply("private-native-reason", "DEPLOYMENT_INPUT_REASON", first)
@@ -252,6 +266,11 @@ func runDeploymentWhatsAppOrderedInput(t *testing.T, backend string, held bool) 
 		"run_id": seed.RunID, "event_name": "mailbox.card_decided"}, "limit": 10}, &decisions)
 	if len(decisions.Events) != 1 || decisions.Events[0].EventID != decided {
 		t.Fatal("deployment input duplicated or crossed card run authority")
+	}
+	if paused {
+		requireServedRunStatus(t, endpoint, seed.RunID, "paused")
+		requireServedOKJSONRPC(t, endpoint, "run.continue", map[string]any{"run_id": seed.RunID, "idempotency_key": "continue-after-card"})
+		requireServedRunStatus(t, endpoint, seed.RunID, "live")
 	}
 	peer.text("/inbox", "DEPLOYMENT_ONE_INBOX")
 	requireServedNativeInboxReply(t, endpoint, peer, reader, root)
