@@ -155,7 +155,7 @@ func authorizeDynamicFlowGrantTx(ctx context.Context, tx *sql.Tx, binding runtim
 	if evidence.SelectedFork == nil {
 		query := `SELECT revision FROM agent_topology_source_set_head WHERE singleton_id=1`
 		if !sqlite {
-			query += ` FOR UPDATE`
+			query += ` FOR SHARE`
 		}
 		var revision string
 		if err := tx.QueryRowContext(ctx, query).Scan(&revision); err != nil {
