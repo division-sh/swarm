@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/google/uuid"
 )
 
@@ -259,7 +261,11 @@ func LoadStartProjection(ctx context.Context, q interface {
 		r.origin_kind, COALESCE(CAST(r.trigger_event_id AS TEXT),'')
 		FROM run_fork_revision_heads h JOIN runs r ON r.run_id=h.run_id
 		WHERE h.run_id=$1 AND h.start_revision IS NOT NULL`, runID).Scan(&revision, &raw, &origin, &firstTurn); err != nil {
-		return 0, StartProjection{}, fmt.Errorf("load committed run start: %w", err)
+		name := runfork.RefusalStartProjectionRead
+		if errors.Is(err, sql.ErrNoRows) {
+			name = runfork.RefusalStartProjectionAbsent
+		}
+		return 0, StartProjection{}, &runfork.RefusalError{Name: name, Cause: fmt.Errorf("load committed run start: %w", err)}
 	}
 	projection, err := DecodeStartProjection(raw)
 	if revision <= 0 {

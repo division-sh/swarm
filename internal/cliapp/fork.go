@@ -197,6 +197,7 @@ func writeForkRefusal(out io.Writer, err error) bool {
 		reasons, state := remediation[:last], remediation[last+1:]
 		if reasons == rpc.Message || strings.HasSuffix(reasons, "\n"+rpc.Message) {
 			delete(details, "remediation")
+			delete(details, "reasons")
 			data["details"], _ = json.Marshal(details)
 			original := *rpc
 			original.Data, _ = json.Marshal(data)

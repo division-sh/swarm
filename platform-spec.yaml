@@ -39153,6 +39153,32 @@ api_specification:
         required: true
         schema:
           $ref: '#/components/schemas/RunForkResult'
+      error_detail_properties:
+        '*':
+          remediation:
+            type: string
+            description: Operator-facing fork refusal and observed message-landing state.
+          reasons:
+            type: array
+            items:
+              type: string
+            description: Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.
+        BUNDLE_UNAVAILABLE:
+          event_id:
+            type: string
+            description: Requested fork event ID, or empty when no event was specified.
+          reason:
+            type: string
+            description: Free-text diagnostic for investigating the cause, not a fixed reason name.
+        BUNDLE_DATA_INTEGRITY_ERROR:
+          event_id:
+            type: string
+            description: Requested fork event ID, or empty when no event was specified.
+          reason:
+            type: string
+            description: Free-text diagnostic for investigating the cause, not a fixed reason name.
+          source_run_id:
+            $ref: '#/components/schemas/OpaqueId'
       errors:
       - BUNDLE_UNAVAILABLE
       - BUNDLE_DATA_INTEGRITY_ERROR

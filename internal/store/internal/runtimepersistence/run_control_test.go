@@ -188,6 +188,14 @@ func requireLiveRunControlSelection(t *testing.T, fixture runLifecycleCandidateP
 	}); err != nil {
 		t.Fatal(err)
 	}
+	stopped, err := owner.StopRunControlOutcome(ctx, runtimeruncontrol.TransitionRequest{RunID: first})
+	if err != nil || !stopped.Acknowledged || stopped.State.Status != "cancelled" {
+		t.Fatalf("stop paused sibling: %+v, %v", stopped, err)
+	}
+	if parked, err := owner.RunDispatchParked(ctx, first); err != nil || parked {
+		t.Fatalf("stopped sibling is not parked: parked=%v, read error=%v", parked, err)
+	}
+	requireLanding(third, runtimerunlifecycle.StateLive)
 }
 
 func TestPostgresStore_RunControlTransitionsAndStopAbandonsPendingWork(t *testing.T) {

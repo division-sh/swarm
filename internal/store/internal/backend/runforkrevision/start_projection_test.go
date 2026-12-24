@@ -2,7 +2,9 @@ package runforkrevision
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,8 +12,36 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/google/uuid"
 )
+
+func TestRunStartProjectionDistinguishesAbsenceFromReadFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{runfork.RefusalStartProjectionAbsent, sql.ErrNoRows},
+		{runfork.RefusalStartProjectionRead, errors.New("connection failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			mock.ExpectQuery("SELECT h.start_revision").WithArgs("run-a").WillReturnError(tc.err)
+			_, _, err = LoadStartProjection(t.Context(), db, "run-a")
+			var refusal *runfork.RefusalError
+			if !errors.As(err, &refusal) || refusal.Name != tc.name || !errors.Is(err, tc.err) {
+				t.Fatalf("start projection error = %v, want %s wrapping %v", err, tc.name, tc.err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
 
 func TestRunStartRetainsTypedFanOutCoordinatesWithoutReparsingKeys(t *testing.T) {
 	runID := uuid.NewString()

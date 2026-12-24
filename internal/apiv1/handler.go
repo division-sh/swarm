@@ -291,6 +291,7 @@ func withForkUnpausedValidation(err *rpcError) {
 	data, _ := err.Data.(standardErrorData)
 	if details, ok := data.Details.(map[string]any); ok {
 		details["remediation"] = err.Message + "\n" + noRunPausedByFork
+		details["reasons"] = []string{"unlisted"}
 	}
 }
 
@@ -344,6 +345,7 @@ func (h *Handler) responseFromResult(req Request, result any, err error) rpcResp
 		details := map[string]any{"failure": failure}
 		if notice, ok := err.(*runForkReportedRefusal); ok {
 			details["remediation"] = notice.remediation
+			details["reasons"] = notice.reasons
 		}
 		return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: h.standardError(codeInternalError, "internal error", req.CorrelationID, details)}
 	}

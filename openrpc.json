@@ -10357,8 +10357,27 @@
                   "cause": {
                     "type": "string"
                   },
+                  "event_id": {
+                    "description": "Requested fork event ID, or empty when no event was specified.",
+                    "type": "string"
+                  },
                   "message": {
                     "description": "Exact paused-run continue guidance when the retained source is available but unloaded.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "Free-text diagnostic for investigating the cause, not a fixed reason name.",
+                    "type": "string"
+                  },
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
                     "type": "string"
                   },
                   "run_id": {
@@ -10405,7 +10424,29 @@
                   "cause": {
                     "type": "string"
                   },
+                  "event_id": {
+                    "description": "Requested fork event ID, or empty when no event was specified.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "Free-text diagnostic for investigating the cause, not a fixed reason name.",
+                    "type": "string"
+                  },
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
+                    "type": "string"
+                  },
                   "run_id": {
+                    "$ref": "#/components/schemas/OpaqueId"
+                  },
+                  "source_run_id": {
                     "$ref": "#/components/schemas/OpaqueId"
                   },
                   "status": {
@@ -10443,6 +10484,17 @@
               "details": {
                 "additionalProperties": false,
                 "properties": {
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
+                    "type": "string"
+                  },
                   "run_id": {
                     "$ref": "#/components/schemas/OpaqueId"
                   }
@@ -10483,6 +10535,17 @@
                 "properties": {
                   "event_id": {
                     "$ref": "#/components/schemas/OpaqueId"
+                  },
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -10540,6 +10603,17 @@
                       "resource_id"
                     ],
                     "type": "object"
+                  },
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -10578,6 +10652,19 @@
               "details": {
                 "additionalProperties": true,
                 "description": "A new or fork run does not have one exact version for every mandatory selected-bundle declaration.",
+                "properties": {
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
+                    "type": "string"
+                  }
+                },
                 "type": "object"
               },
               "retryable": {
@@ -10609,6 +10696,19 @@
               "details": {
                 "additionalProperties": true,
                 "description": "Duplicate, undeclared, removed, or conflicting resource pin selection.",
+                "properties": {
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
+                    "type": "string"
+                  }
+                },
                 "type": "object"
               },
               "retryable": {
@@ -10640,6 +10740,19 @@
               "details": {
                 "additionalProperties": true,
                 "description": "The selected version schema differs from the selected bundle declaration schema.",
+                "properties": {
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
+                    "type": "string"
+                  }
+                },
                 "type": "object"
               },
               "retryable": {
@@ -10671,6 +10784,17 @@
               "details": {
                 "additionalProperties": false,
                 "properties": {
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
+                    "type": "string"
+                  },
                   "version_id": {
                     "$ref": "#/components/schemas/ResourceVersionID"
                   }
@@ -10709,6 +10833,19 @@
               "details": {
                 "additionalProperties": true,
                 "description": "An exact resource version or alias selector did not resolve.",
+                "properties": {
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
+                    "type": "string"
+                  }
+                },
                 "type": "object"
               },
               "retryable": {
@@ -10740,6 +10877,19 @@
               "details": {
                 "additionalProperties": true,
                 "description": "Persisted data declaration, version, row, pin, receipt, or tombstone facts contradict one another.",
+                "properties": {
+                  "reasons": {
+                    "description": "Deduplicated fixed refusal names, including names omitted from remediation; unlisted marks a reason without a fixed name.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remediation": {
+                    "description": "Operator-facing fork refusal and observed message-landing state.",
+                    "type": "string"
+                  }
+                },
                 "type": "object"
               },
               "retryable": {

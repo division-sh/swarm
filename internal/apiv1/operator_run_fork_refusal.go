@@ -10,12 +10,14 @@ import (
 	"strings"
 
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 )
 
 type runForkReportedRefusal struct {
 	error
 	remediation string
+	reasons     []string
 }
 
 func (e *runForkReportedRefusal) Unwrap() error { return e.error }
@@ -27,6 +29,14 @@ const noRunPausedByFork = "No run was paused by this command."
 var forkUnrevisionedFacts = regexp.MustCompile(`^run [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} has unsupported unrevisioned [a-z][a-z_]* facts; recreate the store and retry$`)
 
 var forkRefusalReasons = map[string]forkRefusalReason{
+	runfork.RefusalSourceWorkUnavailable:                             {"server", "it can't tell which work of this run is still running"},
+	runfork.RefusalPauseReadFailed:                                   {"server", "it couldn't check whether the run is still paused"},
+	runfork.RefusalSourceNoLongerPaused:                              {"server", "the run was continued or stopped while the fork was being made"},
+	runfork.RefusalStartProjectionAbsent:                             {"records", ""},
+	runfork.RefusalStartProjectionRead:                               {"server", "it couldn't read how the run started"},
+	runlifecycle.DispatchRunningControlConflict:                      {"records", ""},
+	runlifecycle.DispatchPausedControlMissing:                        {"records", ""},
+	runlifecycle.DispatchStateInvalid:                                {"records", ""},
 	BundleUnavailableCode:                                            {"server", "the required flow files are not available"},
 	BundleDataIntegrityErrorCode:                                     {"records", ""},
 	"fork activation source revision frontier is missing":            {"records", ""},
@@ -107,7 +117,7 @@ func reportRunForkRefusal(ctx context.Context, req Request, opts RunForkHandlerO
 	}
 	state := noRunPausedByFork
 	if app == nil || app.Code != RunNotFoundCode || !beforePause {
-		state = forkRefusalState(ctx, req.Params, opts, beforePause)
+		state = forkRefusalState(ctx, req.Params, opts, beforePause, slices.Contains(names, runfork.RefusalSourceNoLongerPaused))
 	}
 	sentence := runForkRefusalSentence(req.Params, names, original)
 	if fields, ok := details.(map[string]any); ok && !strings.HasPrefix(sentence, forkRecordsLead) {
@@ -120,8 +130,9 @@ func reportRunForkRefusal(ctx context.Context, req Request, opts RunForkHandlerO
 		}
 	}
 	sentence += "\n" + state
+	reasons := orderedForkRefusalNames(names)
 	if app == nil && invalid == nil {
-		return &runForkReportedRefusal{error: err, remediation: sentence}
+		return &runForkReportedRefusal{error: err, remediation: sentence, reasons: reasons}
 	}
 	next, ok := details.(map[string]any)
 	if (!ok && details != nil) || next["remediation"] != nil {
@@ -132,6 +143,7 @@ func reportRunForkRefusal(ctx context.Context, req Request, opts RunForkHandlerO
 		next = make(map[string]any)
 	}
 	next["remediation"] = sentence
+	next["reasons"] = reasons
 	if app != nil {
 		return NewApplicationError(app.Code, app.Retryable, next)
 	}
@@ -156,13 +168,14 @@ func unsettledForkRefusal(err error) bool {
 		unsettledForkRefusal(errors.Unwrap(err))
 }
 
-func forkRefusalState(ctx context.Context, params map[string]any, opts RunForkHandlerOptions, beforePause bool) string {
+func forkRefusalState(ctx context.Context, params map[string]any, opts RunForkHandlerOptions, beforePause, pauseLost bool) string {
+	beforePause = beforePause && !pauseLost
 	source, _ := requiredUUIDParam(params, "source_run_id")
 	if source != "" {
 		landing, found, err := opts.ReadLanding(ctx, source)
 		switch {
 		case landing.RunID == "":
-		case found && err == nil && landing.State == runlifecycle.StatePaused:
+		case found && err == nil && !pauseLost && landing.State == runlifecycle.StatePaused:
 			return fmt.Sprintf("Run %s is now paused and answers nobody. Start it again with `swarm control continue %s`. Stored messages are then handled.", landing.RunID, landing.RunID)
 		case found && err == nil && beforePause && landing.State == runlifecycle.StateLive:
 			return fmt.Sprintf("Run %s was not paused by this command.", landing.RunID)
@@ -206,6 +219,14 @@ func listedForkRefusalName(err error) string {
 	case *failures.Error:
 		if _, ok := forkRefusalReasons[typed.Failure.Detail.Code]; ok {
 			return typed.Failure.Detail.Code
+		}
+	case *runfork.RefusalError:
+		if _, ok := forkRefusalReasons[typed.Name]; ok {
+			return typed.Name
+		}
+	case *runlifecycle.DispatchRecordsError:
+		if _, ok := forkRefusalReasons[typed.Name]; ok {
+			return typed.Name
 		}
 	}
 	message, name := err.Error(), ""
@@ -254,6 +275,26 @@ func runForkRefusalSentence(params map[string]any, names []string, original stri
 		lines = append(lines, original)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func orderedForkRefusalNames(names []string) []string {
+	var out []string
+	// Records wins the human text; put the hidden known groups after it.
+	for _, group := range []string{"records", "point", "files", "server", ""} {
+		for _, raw := range names {
+			name := strings.TrimSpace(raw)
+			if forkRefusalReasons[name].group != group {
+				continue
+			}
+			if group == "" {
+				name = "unlisted"
+			}
+			if !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+	}
+	return out
 }
 
 func forkRefusalMatches(message, name string) bool {

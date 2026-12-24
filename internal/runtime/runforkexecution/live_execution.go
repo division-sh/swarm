@@ -205,14 +205,15 @@ func joinSelectedSourceWork(ctx context.Context, req SelectedContractExecutionRe
 		return func() error { return nil }, nil
 	}
 	if !availability.Available() || use == nil || use.Runtime() == nil {
+		missing := &runfork.RefusalError{Name: runfork.RefusalSourceWorkUnavailable, Cause: errors.New("live fork source has no admitted runtime occurrence")}
 		if use != nil {
-			return nil, errors.Join(errors.New("live fork source has no admitted runtime occurrence"), use.Done())
+			return nil, errors.Join(missing, use.Done())
 		}
-		return nil, errors.New("live fork source has no admitted runtime occurrence")
+		return nil, missing
 	}
 	occurrence := use.Runtime().WorkOccurrence()
 	if occurrence == nil {
-		return nil, errors.Join(errors.New("live fork source runtime has no work occurrence"), use.Done())
+		return nil, errors.Join(&runfork.RefusalError{Name: runfork.RefusalSourceWorkUnavailable, Cause: errors.New("live fork source runtime has no work occurrence")}, use.Done())
 	}
 	if err := use.Done(); err != nil {
 		return nil, err
@@ -337,8 +338,8 @@ func pauseLiveSourceAndAcquire(ctx, pauseCtx context.Context, parked *runtimepkg
 	if alreadyPaused {
 		var err error
 		paused, err = parked.RunControl.QueueableRunDispatchParked(pauseCtx, runID)
-		if err != nil || !paused {
-			return nil, paused, errors.Join(err, errors.New("fork source continued before bundle swap"))
+		if err := forkPausedReadRefusal(paused, err); err != nil {
+			return nil, paused, err
 		}
 	} else {
 		// A different live predecessor still takes its original pause at handoff.
@@ -353,6 +354,24 @@ func pauseLiveSourceAndAcquire(ctx, pauseCtx context.Context, parked *runtimepkg
 	}
 	use, err := acquire(ctx, root)
 	return use, paused, err
+}
+
+func forkPausedReadRefusal(paused bool, err error) error {
+	if err != nil {
+		var unavailable *runlifecycle.SourceArtifactUnavailableError
+		if errors.As(err, &unavailable) {
+			return fmt.Errorf("%s: %w", runbundle.CodeBundleUnavailable, err)
+		}
+		var records *runlifecycle.DispatchRecordsError
+		if errors.As(err, &records) {
+			return err
+		}
+		return &runfork.RefusalError{Name: runfork.RefusalPauseReadFailed, Cause: err}
+	}
+	if !paused {
+		return &runfork.RefusalError{Name: runfork.RefusalSourceNoLongerPaused, Cause: errors.New("fork source continued before bundle swap")}
+	}
+	return nil
 }
 
 func acquireLivePredecessor(ctx context.Context, contexts *runtimepkg.RuntimeContextManager, live runlifecycle.LiveRun) (*runtimepkg.RuntimeContextUse, error) {
