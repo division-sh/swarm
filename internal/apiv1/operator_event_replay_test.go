@@ -50,6 +50,31 @@ import (
 
 const operatorReplayRunID = "00000000-0000-4000-8000-000000002279"
 
+func TestReplayEarlierLifeRefusalUsesExactDelivery(t *testing.T) {
+	route := func(path string) events.DeliveryRoute {
+		return events.DeliveryRoute{Target: events.MustEntitylessReceiverTarget(events.RouteIdentity{FlowID: "account", FlowInstance: path})}
+	}
+	deliveries := []eventReplayDelivery{
+		{DeliveryID: "other", SubscriberID: "clerk", Status: "delivered", route: route("account/b")},
+		{DeliveryID: "old", SubscriberID: "clerk", Status: "failed", route: route("account/a")},
+	}
+	stale := pipeline.InstanceRestarted(flowidentity.RunScopedFlowInstance{Route: flowidentity.RouteForInstancePath("account/a")}, 1, 2)
+	var refusal *ApplicationError
+	if !errors.As(replayEarlierLifeError("event", deliveries, fmt.Errorf("publish: %w", stale)), &refusal) ||
+		refusal.Code != EventReplayNotEligibleCode || refusal.Retryable {
+		t.Fatalf("unexpected refusal: %+v", refusal)
+	}
+	want := map[string]any{"event_id": "event", "delivery_id": "old", "subscriber_id": "clerk", "status": "failed",
+		"reason": "This message belongs to an earlier round of account/a, which has ended and started anew since. It can't be replayed. If it should be handled now and its event is one of the flow's inputs, publish its content as a new message."}
+	if !reflect.DeepEqual(refusal.Details, want) {
+		t.Fatalf("refusal details: %+v", refusal.Details)
+	}
+	if replayEarlierLifeError("event", deliveries[:1], stale) != nil ||
+		replayEarlierLifeError("event", deliveries, errors.Join(stale, errors.New("independent error"))) != nil {
+		t.Fatal("foreign or mixed failure was reported as an earlier life")
+	}
+}
+
 func TestOperatorEventReplayPublishesDistinctReplayEventAuditAndIdempotency(t *testing.T) {
 	ctx := testAuthorActivityContextForSource(context.Background(), runStartTestSourceArtifactFact())
 	pg := storetest.StartPostgresRuntimeStore(t)

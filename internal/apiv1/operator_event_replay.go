@@ -332,6 +332,9 @@ func performEventReplay(
 			return eventReplayPerformed{}, loadErr
 		}
 		if !persisted {
+			if stale := replayEarlierLifeError(original.EventID, originalDeliveries, err); stale != nil {
+				return eventReplayPerformed{}, stale
+			}
 			return eventReplayPerformed{}, eventReplayPublishError(original.EventName, err)
 		}
 		replayPublishErr = eventReplayPublishError(original.EventName, err)
@@ -347,6 +350,35 @@ func performEventReplay(
 		},
 		ReplayPublishErr: replayPublishErr,
 	}, nil
+}
+
+func replayEarlierLifeError(eventID string, deliveries []eventReplayDelivery, err error) error {
+	var instance string
+	if !runtimefailures.OnlyBranches(err, func(branch error) bool {
+		failure, ok := runtimefailures.EnvelopeFromError(branch)
+		if !ok || failure.Class != runtimefailures.ClassStaleArrival || failure.Detail.Code != "instance_restarted" ||
+			failure.Component != "flow-instance" || failure.Operation != "admit" {
+			return false
+		}
+		path, _ := failure.Detail.Attributes["flow_instance"].(string)
+		if path == "" || (instance != "" && instance != path) {
+			return false
+		}
+		instance = path
+		return true
+	}) {
+		return nil
+	}
+	for _, delivery := range deliveries {
+		if delivery.route.Target.Route().FlowInstance != instance {
+			continue
+		}
+		return NewApplicationError(EventReplayNotEligibleCode, false, map[string]any{
+			"event_id": eventID, "delivery_id": delivery.DeliveryID, "subscriber_id": delivery.SubscriberID, "status": delivery.Status,
+			"reason": fmt.Sprintf("This message belongs to an earlier round of %s, which has ended and started anew since. It can't be replayed. If it should be handled now and its event is one of the flow's inputs, publish its content as a new message.", instance),
+		})
+	}
+	return nil
 }
 
 func eventReplayRouteSubscriberIDs(routes []events.DeliveryRoute) []string {

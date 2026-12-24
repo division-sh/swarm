@@ -15,6 +15,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/workflowlifecycle"
 	"github.com/division-sh/swarm/internal/store/internal/backend/agentpersistence"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/sourceadmission"
+	"github.com/division-sh/swarm/internal/store/internal/workflowheader"
 )
 
 func workflowActivationLockOwners(owners []flowidentity.RunScopedFlowInstance, plans []pipeline.FlowInstanceActivationPlan) ([]flowidentity.RunScopedFlowInstance, error) {
@@ -80,11 +81,59 @@ func lockWorkflowInstancesTx(ctx context.Context, tx *sql.Tx, postgres bool, own
 }
 
 func (s *PipelinePostgresOwner) LockWorkflowPublicationTx(ctx context.Context, tx *sql.Tx, command runtimebus.PublicationCommand) error {
-	return lockWorkflowPublicationFootprintTx(ctx, tx, true, nil, []runtimebus.PublicationCommand{command})
+	return lockWorkflowPublicationTx(ctx, tx, true, command)
 }
 
 func (s *PipelineSQLiteOwner) LockWorkflowPublicationTx(ctx context.Context, tx *sql.Tx, command runtimebus.PublicationCommand) error {
-	return lockWorkflowPublicationFootprintTx(ctx, tx, false, nil, []runtimebus.PublicationCommand{command})
+	return lockWorkflowPublicationTx(ctx, tx, false, command)
+}
+
+func lockWorkflowPublicationTx(ctx context.Context, tx *sql.Tx, postgres bool, command runtimebus.PublicationCommand) error {
+	var owners []flowidentity.RunScopedFlowInstance
+	targets := make(map[flowidentity.RunScopedFlowInstance]events.DeliveryTargetOwnership)
+	event := command.Commit.Event.Event()
+	if event.AdmissionClass() == events.EventAdmissionReplay {
+		for _, route := range command.Commit.DeliveryRoutes {
+			target := route.Target
+			if !route.Initialization.Empty() {
+				target = route.Initialization.ConstructionTarget()
+			}
+			if target.Empty() {
+				continue
+			}
+			owner, err := flowidentity.NewRunScopedFlowInstance(event.RunID(), flowidentity.RouteForInstancePath(target.Route().FlowInstance))
+			if err != nil {
+				return err
+			}
+			if previous, found := targets[owner]; found {
+				if previous.Life() != target.Life() || previous.Route().EntityID != target.Route().EntityID {
+					return errors.New("replay recipients disagree on their instance life")
+				}
+				continue
+			}
+			owners = append(owners, owner)
+			targets[owner] = target
+		}
+	}
+	if err := lockWorkflowPublicationFootprintTx(ctx, tx, postgres, owners, []runtimebus.PublicationCommand{command}); err != nil {
+		return err
+	}
+	// Restart takes the same instance lock. Compare the recorded life once,
+	// before appending any part of the replay, without rebinding the recipient.
+	for _, owner := range owners {
+		target := targets[owner]
+		header, found, err := workflowheader.LoadForMutation(ctx, tx, postgres, owner.RunID, target.Route().EntityID, owner.Route.InstancePath)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("replay requires the retained instance %s", owner.Route.InstancePath)
+		}
+		if header.Life != target.Life() {
+			return pipeline.InstanceRestarted(owner, target.Life(), header.Life)
+		}
+	}
+	return nil
 }
 
 func prepareWorkflowTerminationOwnershipTx(ctx context.Context, tx *sql.Tx, owner WorkflowTurnTerminationTxOwner, command *workflowlifecycle.TurnTermination, publications []runtimebus.PublicationCommand) (context.Context, error) {
