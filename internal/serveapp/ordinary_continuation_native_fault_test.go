@@ -184,7 +184,7 @@ func TestServeContinuationFailureKeepsSharedLeafObservationsAndMarksLimits(t *te
 	for _, verbose := range []bool{false, true} {
 		var out bytes.Buffer
 		p := newServeLifecyclePresenter(cliapp.ServeOptions{Verbose: verbose, ErrorOutput: &out})
-		first := &deliverycontinuation.FailureObservation{Phase: "dispatch", Cause: fmt.Errorf("private one: %w", sql.ErrConnDone)}
+		first := &deliverycontinuation.FailureObservation{Phase: "dispatch", Cause: errors.Join(context.Canceled, fmt.Errorf("private one: %w", sql.ErrConnDone))}
 		late := &deliverycontinuation.FailureObservation{Phase: "drain", Cause: fmt.Errorf("private two: %w", sql.ErrConnDone), StackIncomplete: true}
 		p.continuationFailure(first)
 		p.continuationFailure(errors.Join(first, late))
@@ -198,7 +198,7 @@ func TestServeContinuationFailureKeepsSharedLeafObservationsAndMarksLimits(t *te
 			tooMany[i] = errors.New("private overflow")
 		}
 		p.continuationFailure(errors.Join(tooMany...))
-		for _, want := range []string{"dispatch observation stack", "drain observation stack", "observation stack incomplete", "cause chain incomplete"} {
+		for _, want := range []string{"Swarm stopped because of an internal failure: delivery continuation failed.", "dispatch observation stack", "drain observation stack", "observation stack incomplete", "cause chain incomplete"} {
 			if strings.Count(out.String(), want) != 1 {
 				t.Fatalf("wanted one %q in diagnostic (verbose=%t): %s", want, verbose, out.String())
 			}

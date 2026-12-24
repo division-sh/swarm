@@ -93,8 +93,26 @@ func TestActivityTerminalNonzeroRecordWithoutAcknowledgmentDoesNotPublish(t *tes
 	dispatcher := pipelineActivityDispatcher{coordinator: &PipelineCoordinator{bus: bus}}
 	fault := errors.New("commit was not acknowledged")
 	record := ActivityAttemptRecord{RequestEventID: uuid.NewString(), ResultEventID: uuid.NewString(), ResultEventType: "activity.succeeded", ResultPayload: map[string]any{"ok": true}}
-	err := dispatcher.publishCommittedActivityAttempt(context.Background(), testActivityIntent("https://example.com"), record, false, fault, "complete_activity_attempt")
-	if !errors.Is(err, fault) || len(bus.publishes) != 0 {
-		t.Fatalf("unacknowledged terminal record: error=%v publications=%d", err, len(bus.publishes))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		name  string
+		cause error
+	}{
+		{"missing result", nil},
+		{"cancellation only", ctx.Err()},
+		{"independent failure", fault},
+		{"cancellation and independent failure", errors.Join(ctx.Err(), fault)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := dispatcher.publishCommittedActivityAttempt(ctx, testActivityIntent("https://example.com"), record, false, tc.cause, "complete_activity_attempt")
+			wantText := "activity attempt terminal mutation has no acknowledged result"
+			if tc.cause != nil {
+				wantText = tc.cause.Error() + "\n" + wantText
+			}
+			if cause := errors.Unwrap(err); cause == nil || cause.Error() != wantText || errors.Unwrap(cause) != tc.cause || len(bus.publishes) != 0 {
+				t.Fatalf("unacknowledged terminal record: error=%v publications=%d", err, len(bus.publishes))
+			}
+		})
 	}
 }

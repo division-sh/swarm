@@ -572,7 +572,14 @@ func (d pipelineActivityDispatcher) rejectChannelActivityTarget(ctx context.Cont
 
 func (d pipelineActivityDispatcher) publishCommittedActivityAttempt(ctx context.Context, intent runtimeengine.ActivityIntent, stored ActivityAttemptRecord, committed bool, commitErr error, operation string) error {
 	if !committed {
-		return activityDependencyFailure(errors.Join(commitErr, errors.New("activity attempt terminal mutation has no acknowledged result")), intent.Tool, operation)
+		const noAcknowledgment = "activity attempt terminal mutation has no acknowledged result"
+		if commitErr == nil {
+			commitErr = errors.New(noAcknowledgment)
+		} else {
+			// No acknowledgment describes this failure; it is not another cause.
+			commitErr = fmt.Errorf("%w\n%s", commitErr, noAcknowledgment)
+		}
+		return activityDependencyFailure(commitErr, intent.Tool, operation)
 	}
 	if commitErr != nil {
 		commitErr = activityDependencyFailure(commitErr, intent.Tool, operation)
