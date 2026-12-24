@@ -27,11 +27,19 @@ func requireNormalRunControl(ctx context.Context, owner SelectedForkControlAdmis
 
 func selectedForkControlAPIError(err error) error {
 	var unsupported *runfork.SelectedForkControlUnsupported
-	if errors.As(err, &unsupported) {
-		return NewApplicationError("SELECTED_FORK_CONTROL_UNSUPPORTED", false, map[string]any{
+	var pending *runfork.SelectedForkDecisionTakeoverPending
+	if errors.As(err, &pending) {
+		unsupported = &pending.SelectedForkControlUnsupported
+	} else {
+		errors.As(err, &unsupported)
+	}
+	if unsupported != nil {
+		app := NewApplicationError("SELECTED_FORK_CONTROL_UNSUPPORTED", false, map[string]any{
 			"operation": unsupported.Operation, "run_id": unsupported.RunID, "binding_id": unsupported.BindingID,
 			"required_capability": "selected_fork_deferred_execution",
 		})
+		app.decisionTakeover = pending != nil
+		return app
 	}
 	return err
 }

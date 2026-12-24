@@ -351,8 +351,8 @@ type rejectedChannelActionStore struct {
 	settled []runtimechanneldelivery.ActionDisposition
 }
 
-func (s *rejectedChannelActionStore) ListPendingChannelActions(context.Context, string, int) ([]runtimechanneldelivery.PendingAction, error) {
-	return s.pending, nil
+func (s *rejectedChannelActionStore) ListPendingChannelInputs(context.Context, runtimechanneldelivery.PendingInputPosition, int) (runtimechanneldelivery.PendingInputPage, error) {
+	return runtimechanneldelivery.PendingInputPage{Actions: s.pending}, nil
 }
 
 func (*rejectedChannelActionStore) ResolveChannelActionFact(context.Context, operatorchannel.ActionFact) (runtimechanneldelivery.ResolvedAction, bool, error) {
@@ -369,7 +369,7 @@ func TestChannelActionWorkerRejectsUnresolvedIntentWithoutMutation(t *testing.T)
 		PublicationID: uuid.NewString(), ReceivedAt: time.Now().UTC(),
 	}}}
 	d := &serveChannelDeliveryDispatcher{store: store, cards: channelDeliveryWorkerCards{}}
-	if err := d.reconcileCardActions(context.Background()); err != nil {
+	if err := d.reconcileChannelInputs(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(store.settled, []runtimechanneldelivery.ActionDisposition{runtimechanneldelivery.ActionRejected}) {

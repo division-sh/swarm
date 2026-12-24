@@ -17868,6 +17868,9 @@ platform_tables:
         replay or mutation. A committed pending row survives callback acknowledgement loss and restart.
         Applied verdict and input-start dispositions settle atomically with the canonical human mutation;
         stale, rejected and unsupported dispositions settle the same exact verified fact without mutation.
+        A decision refused only because its fork is still taking over stays pending. Pending buttons and replies
+        are read together in stored arrival order, with publication identity breaking ties. A waiting input does
+        not block other cards, and is revalidated by the normal decision owner when taken up.
         A negative disposition grants neither private response content nor later action authority.
       ddl: |
         CREATE TABLE operator_channel_action_intents (
@@ -17910,7 +17913,7 @@ platform_tables:
         without a private reply, business fallback or later revival. A genuine quoted control can transfer atomically
         to the action owner as described by operator_channel_action_intents; the original text remains evidence.
         Selected-fork card input is a deferred execution control, not business ingress:
-        an exact refused verified occurrence settles once as unsupported without draft,
+        except for an unfinished takeover, an exact refused verified occurrence settles once as unsupported without draft,
         verdict, event or response mutation. A refused chooser selection atomically settles
         its exact retained answer as unsupported too; it cannot consume unrelated text or
         report that answer applied. Duplicate publication, reconciliation and restart retain

@@ -48,18 +48,15 @@ func (s *channelWorkerControlStore) CurrentChannelDeliveryParent(ctx context.Con
 	return channelnative.TransportParent{}, false, nil
 }
 
-func (s *channelWorkerControlStore) ListPendingChannelTexts(context.Context, string, int) ([]render.PendingText, error) {
+func (s *channelWorkerControlStore) ListPendingChannelInputs(ctx context.Context, _ render.PendingInputPosition, _ int) (render.PendingInputPage, error) {
+	var textErr, actionErr error
 	if s.texts != nil {
-		return nil, s.texts()
+		textErr = s.texts()
 	}
-	return nil, nil
-}
-
-func (s *channelWorkerControlStore) ListPendingChannelActions(ctx context.Context, _ string, _ int) ([]render.PendingAction, error) {
 	if s.actions != nil {
-		return nil, s.actions(ctx)
+		actionErr = s.actions(ctx)
 	}
-	return nil, nil
+	return render.PendingInputPage{}, errors.Join(textErr, actionErr)
 }
 
 type channelWorkerControlCards struct{ decisioncard.Store }

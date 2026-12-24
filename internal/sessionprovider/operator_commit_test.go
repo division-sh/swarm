@@ -85,7 +85,7 @@ func TestWhatsAppOperatorCommitNativeAuthorityMatrixBothStores(t *testing.T) {
 					len(result.Record.Events) != 0 || len(result.Publications) != 0 {
 					t.Fatal("owned native operator intent did not commit atomically", result, found, err, lookupErr)
 				}
-				texts, err := f.selected.(channeldelivery.Store).ListPendingChannelTexts(f.ctx, "", 10)
+				texts, err := f.selected.(channeldelivery.Store).ListPendingChannelTexts(f.ctx, channeldelivery.PendingInputPosition{}, 10)
 				if err != nil || len(texts) != 1 || texts[0].Fact.Text != "Open inbox" || texts[0].Fact.ReplyToReference != "original-delivery" {
 					t.Fatal("operator intent lost its current text or genuine reply", texts, err)
 				}

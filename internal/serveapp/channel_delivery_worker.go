@@ -180,9 +180,9 @@ func (d *serveChannelDeliveryDispatcher) reconcileCardChanges(ctx context.Contex
 	}
 }
 
-func (d *serveChannelDeliveryDispatcher) reconcileCardActions(ctx context.Context) error {
+func (d *serveChannelDeliveryDispatcher) reconcileChannelInputs(ctx context.Context) error {
 	if d == nil || d.store == nil || d.cards == nil {
-		return fmt.Errorf("channel action owners are unavailable")
+		return fmt.Errorf("channel input owners are unavailable")
 	}
 	if d.manager != nil {
 		selectedCtx, finish, selected := d.manager.BeginPendingChannelInputSelection(ctx)
@@ -192,30 +192,54 @@ func (d *serveChannelDeliveryDispatcher) reconcileCardActions(ctx context.Contex
 		defer finish()
 		ctx = selectedCtx
 	}
-	cursor := ""
+	const limit = 200
+	var cursor runtimechanneldelivery.PendingInputPosition
+	held := make(channelInputHolds)
 	var failures error
 	for {
-		pending, err := d.store.ListPendingChannelActions(ctx, cursor, 200)
+		page, err := d.store.ListPendingChannelInputs(ctx, cursor, limit)
 		if err != nil {
 			return errors.Join(failures, err)
 		}
-		for _, intent := range pending {
-			if err := d.processPendingChannelAction(ctx, intent); err != nil {
-				failures = errors.Join(failures, fmt.Errorf("process channel action %s: %w", intent.PublicationID, err))
+		count := len(page.Actions) + len(page.Texts)
+		for range min(count, limit) {
+			next, takeAction := pendingChannelInputHead(page)
+			if !next.After(cursor) {
+				return errors.Join(failures, fmt.Errorf("channel input pagination did not advance"))
+			}
+			cursor = next
+			if takeAction {
+				err = d.processPendingChannelAction(ctx, page.Actions[0], held)
+				page.Actions = page.Actions[1:]
+			} else {
+				err = d.processPendingChannelText(ctx, page.Texts[0], held)
+				page.Texts = page.Texts[1:]
+			}
+			if err != nil {
+				failures = errors.Join(failures, fmt.Errorf("process channel input %s: %w", cursor.PublicationID, err))
 			}
 		}
-		if len(pending) < 200 {
+		if count < limit {
 			return failures
 		}
-		last := pending[len(pending)-1].PublicationID
-		if last == cursor {
-			return errors.Join(failures, fmt.Errorf("channel action pagination did not advance"))
-		}
-		cursor = last
 	}
 }
 
-func (d *serveChannelDeliveryDispatcher) processPendingChannelAction(ctx context.Context, intent runtimechanneldelivery.PendingAction) error {
+func pendingChannelInputHead(page runtimechanneldelivery.PendingInputPage) (runtimechanneldelivery.PendingInputPosition, bool) {
+	var action, text runtimechanneldelivery.PendingInputPosition
+	if len(page.Actions) != 0 {
+		action = runtimechanneldelivery.PendingInputPosition{ReceivedAt: page.Actions[0].ReceivedAt, PublicationID: page.Actions[0].PublicationID}
+	}
+	if len(page.Texts) != 0 {
+		text = runtimechanneldelivery.PendingInputPosition{ReceivedAt: page.Texts[0].ReceivedAt, PublicationID: page.Texts[0].PublicationID}
+	}
+	if len(page.Texts) == 0 || len(page.Actions) != 0 && text.After(action) {
+		return action, true
+	}
+	return text, false
+}
+
+func (d *serveChannelDeliveryDispatcher) processPendingChannelAction(ctx context.Context, intent runtimechanneldelivery.PendingAction, held channelInputHolds) error {
 	resolved, found, err := d.store.ResolveChannelActionFact(ctx, intent.Fact.ActionFact)
 	if err != nil {
 		return fmt.Errorf("resolve: %w", err)
@@ -224,7 +248,17 @@ func (d *serveChannelDeliveryDispatcher) processPendingChannelAction(ctx context
 		return d.store.SettleUnappliedChannelAction(ctx, intent.Fact, runtimechanneldelivery.ActionRejected)
 	}
 	ackErr := d.acknowledgeChannelAction(ctx, intent, resolved)
+	cardID := resolved.TargetCardID()
+	if resolved.Action.Kind == "select_draft" {
+		cardID = resolved.Action.CardID
+	}
+	if held[cardID] {
+		return ackErr
+	}
 	actionErr := d.processResolvedChannelAction(ctx, intent, resolved)
+	if held.waitForTakeover(cardID, actionErr) {
+		return ackErr
+	}
 	if resolved.Parent.Kind == runtimechannelnative.TransportDeploymentRegistration &&
 		(errors.Is(actionErr, errChannelCardSourceUnloaded) || failures.OnlyBranches(actionErr, func(branch error) bool { return branch == pipeline.ErrGateOfferChanged })) {
 		actionErr = errors.Join(actionErr, d.store.SettleUnappliedChannelAction(ctx, intent.Fact, runtimechanneldelivery.ActionRejected))
@@ -353,42 +387,10 @@ func (d *serveChannelDeliveryDispatcher) processDraftChoice(ctx context.Context,
 	return err
 }
 
-func (d *serveChannelDeliveryDispatcher) reconcileNativeInboxEntries(ctx context.Context) error {
-	if d == nil || d.store == nil || d.cards == nil || d.mailbox == nil || d.proposedEffects == nil {
+func (d *serveChannelDeliveryDispatcher) processPendingChannelText(ctx context.Context, intent runtimechanneldelivery.PendingText, held channelInputHolds) error {
+	if d.mailbox == nil || d.proposedEffects == nil {
 		return fmt.Errorf("channel inbox response owners are unavailable")
 	}
-	if d.manager != nil {
-		selectedCtx, finish, selected := d.manager.BeginPendingChannelInputSelection(ctx)
-		if !selected {
-			return nil
-		}
-		defer finish()
-		ctx = selectedCtx
-	}
-	cursor := ""
-	var failures error
-	for {
-		pending, err := d.store.ListPendingChannelTexts(ctx, cursor, 200)
-		if err != nil {
-			return errors.Join(failures, err)
-		}
-		for _, intent := range pending {
-			if err := d.processPendingChannelText(ctx, intent); err != nil {
-				failures = errors.Join(failures, fmt.Errorf("process channel text %s: %w", intent.PublicationID, err))
-			}
-		}
-		if len(pending) < 200 {
-			return failures
-		}
-		last := pending[len(pending)-1].PublicationID
-		if last == cursor {
-			return errors.Join(failures, fmt.Errorf("channel text pagination did not advance"))
-		}
-		cursor = last
-	}
-}
-
-func (d *serveChannelDeliveryDispatcher) processPendingChannelText(ctx context.Context, intent runtimechanneldelivery.PendingText) error {
 	if intent.Fact.EntryReference == "" {
 		_, current, err := d.store.ResolveCurrentChannelText(ctx, intent.Fact)
 		if err != nil {
@@ -402,9 +404,9 @@ func (d *serveChannelDeliveryDispatcher) processPendingChannelText(ctx context.C
 			return err
 		}
 		if found {
-			return d.processPendingChannelAction(ctx, action)
+			return d.processPendingChannelAction(ctx, action, held)
 		}
-		err = d.processPendingInputText(ctx, intent)
+		err = d.processPendingInputText(ctx, intent, held)
 		var unsupported *runfork.SelectedForkControlUnsupported
 		if errors.As(err, &unsupported) {
 			return d.store.SettleUnsupportedChannelText(ctx, intent.Fact)
@@ -429,7 +431,22 @@ func (d *serveChannelDeliveryDispatcher) processPendingChannelText(ctx context.C
 	return err
 }
 
-func (d *serveChannelDeliveryDispatcher) processPendingInputText(ctx context.Context, intent runtimechanneldelivery.PendingText) (finalErr error) {
+type channelInputHolds map[string]bool
+
+func (held channelInputHolds) waitForTakeover(cardID string, err error) bool {
+	if cardID == "" || !failures.OnlyBranches(err, func(branch error) bool {
+		_, waiting := branch.(*runfork.SelectedForkDecisionTakeoverPending)
+		return waiting
+	}) {
+		return false
+	}
+	if held != nil {
+		held[cardID] = true
+	}
+	return true
+}
+
+func (d *serveChannelDeliveryDispatcher) processPendingInputText(ctx context.Context, intent runtimechanneldelivery.PendingText, held channelInputHolds) (finalErr error) {
 	var selected runtimechanneldelivery.InputDraftCandidate
 	multiple := false
 	cursor := ""
@@ -468,6 +485,14 @@ func (d *serveChannelDeliveryDispatcher) processPendingInputText(ctx context.Con
 			"That reply does not match a current card prompt. Open inbox to review current actions.", "teaching")
 		return err
 	}
+	if held[selected.CardID] {
+		return nil
+	}
+	defer func() {
+		if held.waitForTakeover(selected.CardID, finalErr) {
+			finalErr = nil
+		}
+	}()
 	ctx, use, err := d.acquireChannelCardInput(ctx, selected.CardID)
 	if err != nil {
 		return err
@@ -785,15 +810,11 @@ func logChannelDeliveryReconciliation(ctx context.Context, err error) {
 }
 
 func (d *serveChannelDeliveryDispatcher) reconcileOrdinaryChannelWork(ctx context.Context) error {
-	entries := d.reconcileNativeInboxEntries(ctx)
-	if entries != nil && ctx.Err() == nil {
-		log.Printf("channel inbox entry reconciliation: %v", entries)
-	}
 	deliveries := d.reconcileDeliveries(ctx, false)
 	logChannelDeliveryReconciliation(ctx, deliveries)
-	actions := d.reconcileCardActions(ctx)
-	if actions != nil && ctx.Err() == nil {
-		log.Printf("channel action reconciliation: %v", actions)
+	inputs := d.reconcileChannelInputs(ctx)
+	if inputs != nil && ctx.Err() == nil {
+		log.Printf("channel input reconciliation: %v", inputs)
 	}
-	return errors.Join(entries, deliveries, actions)
+	return errors.Join(deliveries, inputs)
 }

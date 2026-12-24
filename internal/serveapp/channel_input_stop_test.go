@@ -36,10 +36,10 @@ func TestChannelActionWorkerSealsOrdinaryInputsBeforeStoredIntake(t *testing.T) 
 			store := &channelWorkerControlStore{actions: read}
 			dispatcher := channelWorkerControlDispatcher(store)
 			dispatcher.manager = manager
-			selectInput := dispatcher.reconcileCardActions
+			selectInput := dispatcher.reconcileChannelInputs
 			if kind == "text" {
+				store.actions = nil
 				store.texts = func() error { return read(ctx) }
-				selectInput = dispatcher.reconcileNativeInboxEntries
 			}
 			active := make(chan error, 1)
 			go func() { active <- selectInput(ctx) }()

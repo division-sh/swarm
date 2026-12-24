@@ -202,7 +202,7 @@ func TestWhatsAppCapturedReceiptAdmissionMatrixBothStores(t *testing.T) {
 							if _, found, err := prepared.store.LoadInboundPublicationByIdentity(f.ctx, request.Identity()); err != nil || found {
 								t.Fatal("refused capture mutation persisted a receipt", found, err)
 							}
-							texts, err := f.selected.(channeldelivery.Store).ListPendingChannelTexts(f.ctx, "", 10)
+							texts, err := f.selected.(channeldelivery.Store).ListPendingChannelTexts(f.ctx, channeldelivery.PendingInputPosition{}, 10)
 							if err != nil || len(texts) != 0 {
 								t.Fatal("refused capture mutation persisted operator intent", texts, err)
 							}

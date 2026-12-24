@@ -24,6 +24,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/diaglog"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/semanticvalue"
 	runtimesharedjson "github.com/division-sh/swarm/internal/runtime/sharedjson"
 	"github.com/google/uuid"
@@ -336,7 +337,11 @@ func (h *Handler) responseFromResult(req Request, result any, err error) rpcResp
 		if notice == nil {
 			var appErr *ApplicationError
 			if errors.As(err, &appErr) && appErr != nil {
-				return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: h.applicationError(appErr.Code, req.CorrelationID, appErr.Retryable, appErr.Details)}
+				response := h.applicationError(appErr.Code, req.CorrelationID, appErr.Retryable, appErr.Details)
+				if appErr.decisionTakeover && response.Code != codeInternalError {
+					response.Message = runfork.DecisionTakeoverMessage
+				}
+				return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: response}
 			}
 			var paramsErr *InvalidParamsError
 			if errors.As(err, &paramsErr) && paramsErr != nil {

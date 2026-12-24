@@ -76,6 +76,14 @@ func (e *SelectedForkControlUnsupported) Error() string {
 	return fmt.Sprintf("%s is unsupported for selected fork %s (binding %s); selected deferred execution is not admitted", e.Operation, e.RunID, e.BindingID)
 }
 
+const DecisionTakeoverMessage = "This fork is still finishing the work it took over from its source run. Nothing was changed. Try again later."
+
+// SelectedForkDecisionTakeoverPending holds only the exact fork's chat input.
+// Public mailbox requests still receive the original refusal code and details.
+type SelectedForkDecisionTakeoverPending struct{ SelectedForkControlUnsupported }
+
+func (*SelectedForkDecisionTakeoverPending) Error() string { return DecisionTakeoverMessage }
+
 // RequireNormalControlForBinding consumes an exact durable classification. Its
 // caller must load that classification successfully; absence is not a fallback.
 func RequireNormalControlForBinding(runID string, operation SelectedControl, binding RunForkSelectedContractBinding, exists bool) error {
