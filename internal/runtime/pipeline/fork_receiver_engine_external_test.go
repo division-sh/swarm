@@ -380,6 +380,9 @@ WHERE es.run_id=$1 AND es.entity_id=$2 AND es.flow_instance='consumer'`, claim.R
 				}
 				settlement := current
 				assertForkEngineRows(t, ctx, selected, runID, claim.RunID(), target.EntityID, sourceConsumer, beforeRevision+1, missing)
+				if missing {
+					readPipelineForkKey(t, forkCtx, family, request.ForkOperation.OperationID, runID, claim.RunID(), runfork.ForkOperationMaterialized)
+				}
 				resumeSettled()
 				if missing {
 					committedRows["entity_state"]--
@@ -401,7 +404,7 @@ WHERE es.run_id=$1 AND es.entity_id=$2 AND es.flow_instance='consumer'`, claim.R
 							prefix = "load sqlite fork constructed inventory"
 						}
 						want := fmt.Sprintf("%s: constructed projection run=%s entity=%s instance=consumer: constructed header projection disagrees with its declared field row", prefix, claim.RunID(), target.EntityID)
-						want += "\nlive handoff was not acknowledged; selected work remains recoverable\ninspect construction-scoped dynamic flow readiness: corrupt flow construction run= flow=consumer instance=consumer: constructed workflow consumer is missing its declared field row"
+						want += "\ninspect construction-scoped dynamic flow readiness: corrupt flow construction run= flow=consumer instance=consumer: constructed workflow consumer is missing its declared field row"
 						if ack.err == nil || ack.err.Error() != want || ack.result.Activation.Activated {
 							logPostgresForkEngineActivationFailure(t, backend, capability)
 							t.Fatalf("missing companion escaped exact native handoff refusal: activated=%t error=%v want=%s", ack.result.Activation.Activated, ack.err, want)
@@ -417,6 +420,10 @@ WHERE es.run_id=$1 AND es.entity_id=$2 AND es.flow_instance='consumer'`, claim.R
 					t.Fatal(forkCtx.Err())
 				}
 				beforeRetirement := readForkEngineExecutionProof(t, forkCtx, selected, proofRequest)
+				var ended runfork.ForkOperationRecord
+				if missing {
+					ended = requireEndedPipelineFork(t, forkCtx, selected, family, request.ForkOperation.OperationID, runID, claim.RunID(), beforeRetirement)
+				}
 				cancel()
 				// Delivery terminality is not run failure. Explicit process retirement
 				// joins the retained owner and leaves its predecessor for fenced recovery.
@@ -439,8 +446,15 @@ WHERE es.run_id=$1 AND es.entity_id=$2 AND es.flow_instance='consumer'`, claim.R
 				if retiredProof.ExecutionCount != 1 || retiredProof.PublicationCount != 1 || retiredProof.BindingID != claimedProof.BindingID ||
 					retiredProof.CutKind != claimedProof.CutKind || retiredProof.CutRevision != claimedProof.CutRevision || retiredProof.SourceRunID != claimedProof.SourceRunID ||
 					retiredProof.SourceEventID != claimedProof.SourceEventID || retiredProof.Mode != claimedProof.Mode ||
-					retiredProof.ExecutionState != beforeRetirement.ExecutionState || retiredProof.RunStatus != beforeRetirement.RunStatus || len(retiredProof.Failure) != 0 {
+					retiredProof.ExecutionState != beforeRetirement.ExecutionState || retiredProof.RunStatus != beforeRetirement.RunStatus ||
+					(missing && !reflect.DeepEqual(retiredProof.Failure, beforeRetirement.Failure)) || (!missing && len(retiredProof.Failure) != 0) {
 					t.Fatalf("process retirement changed the recoverable predecessor into business failure: %+v", retiredProof)
+				}
+				if missing {
+					again := requireEndedPipelineFork(t, cleanupCtx, selected, family, request.ForkOperation.OperationID, runID, claim.RunID(), retiredProof)
+					if !reflect.DeepEqual(ended, again) {
+						t.Fatalf("retirement changed the failed fork key: before=%+v after=%+v", ended, again)
+					}
 				}
 				assertForkEnginePipelineSettlement(t, retiredProof, settlement)
 				if retiredProof.DeadLetterCount != settledProof.DeadLetterCount ||
