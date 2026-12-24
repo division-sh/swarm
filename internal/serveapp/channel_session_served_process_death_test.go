@@ -63,6 +63,7 @@ func TestServedWhatsAppLaunchedProcessDeathBothStores(t *testing.T) {
 				peer.withholdAck = text
 				peer.mu.Unlock()
 				if withReply {
+					peer.customerSender()
 					ctx, cancel := context.WithCancel(t.Context())
 					joined := make(chan struct{})
 					go func(endpoint, bundleHash string) {
