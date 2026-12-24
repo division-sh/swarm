@@ -287,7 +287,7 @@ func (s *RunLifecyclePostgresOwner) stopRunControlTx(ctx context.Context, tx *sq
 	}
 	abandoned, cancellations, err := s.quiesceStoppedRunWorkTx(ctx, tx, attempt, state.RunID, req.Reason, req.Now.UTC())
 	if err != nil {
-		return runtimeruncontrol.State{}, err
+		return runtimeruncontrol.State{}, runtimeruncontrol.StopWorkRefusal(state, err)
 	}
 	if _, _, err := (postgresRunLifecycleMutation{store: s, tx: tx, attempt: attempt, channelCardChanges: changes}).MarkTerminal(ctx, runtimerunlifecycle.TerminalRequest{
 		RunID: state.RunID, State: runtimerunlifecycle.StateCancelled, EndedAt: req.Now.UTC(),

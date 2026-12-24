@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -23,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/apispec"
+	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
@@ -811,7 +814,7 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	binary := buildReleaseBinary(t, root)
 	cutBinary := sync.OnceValue(func() string { return buildOwnedMockLifecycleBinary(t, root) })
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop"} {
+		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut, false)
 			})
@@ -850,20 +853,25 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	wantCalls := int32(1)
-	if cut == "foreign_decision" {
+	if cut == "foreign_decision" || cut == "stop_result" {
 		wantCalls = 2
 	}
 	entered, release := make(chan struct{}, wantCalls), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	var calls atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) > wantCalls {
+		call := calls.Add(1)
+		if call > wantCalls {
 			t.Error("startup recovery repeated the external request")
 			http.Error(w, "unexpected retry", http.StatusBadRequest)
 			return
 		}
 		var input struct{ Message string }
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || r.Method != "POST" || input.Message != "exact-provider-input" {
+		wantInput := "exact-provider-input"
+		if cut == "stop_result" && call == 2 {
+			wantInput = "send"
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || r.Method != "POST" || input.Message != wantInput {
 			t.Errorf("unexpected provider request: %s %+v %v", r.Method, input, err)
 			http.Error(w, "wrong request", http.StatusBadRequest)
 			return
@@ -871,6 +879,11 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 		entered <- struct{}{}
 		if cut == "timeout_stop" {
 			<-r.Context().Done()
+			return
+		}
+		if cut == "stop_result" && call == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"delivered":true}`)
 			return
 		}
 		select {
@@ -899,7 +912,19 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 	if err != nil || strings.Count(string(original), failureHandler) != 1 {
 		t.Fatalf("failure-handler fixture changed: %v", err)
 	}
-	writeReleaseFile(t, nodes, strings.Replace(string(original), failureHandler, failureHandler+"    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", 1))
+	nodeText := strings.Replace(string(original), failureHandler, failureHandler+"    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", 1)
+	if cut == "stop_result" {
+		const successGuard = "    guard: payload.activity_id == 'send' && payload.result.delivered == true\n"
+		if strings.Count(nodeText, successGuard) != 1 {
+			t.Fatal("success-handler fixture changed")
+		}
+		nodeText = strings.Replace(nodeText, successGuard, successGuard+`    activity:
+      id: handle_result
+      tool: send
+      input: {message: payload.activity_id}
+`, 1)
+	}
+	writeReleaseFile(t, nodes, nodeText)
 	declarations, err := os.ReadFile(events)
 	if err != nil {
 		t.Fatal(err)
@@ -1023,6 +1048,124 @@ event_name: {literal: raw}
 		return parent
 	}
 	parent := startCall("alpha")
+	inspection, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := inspection.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if cut == "stop_call" || cut == "stop_result" {
+		heldEvent := parent
+		if cut == "stop_result" {
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("the result handler did not reach its held service call")
+			}
+			results := eventsOf(p, run, "send.succeeded")
+			if len(results) != 1 || results[0].SourceEventID == "" {
+				t.Fatalf("no unique result to handle: %+v", results)
+			}
+			heldEvent = results[0].EventID
+		}
+		activityRequests := eventsOf(p, run, "platform.activity_requested")
+		if len(activityRequests) != int(wantCalls) {
+			t.Fatalf("held service call not bound to its exact event: %+v", activityRequests)
+		}
+		requestIDs := map[string]string{}
+		for _, request := range activityRequests {
+			requestIDs[request.SourceEventID] = request.EventID
+		}
+		if requestIDs[parent] == "" || requestIDs[heldEvent] == "" {
+			t.Fatalf("missing original or held request: %+v", activityRequests)
+		}
+		readHeld := bindActivityRecoverySnapshot(inspection, requestIDs[heldEvent], storetest.ReadServedActivityAttempt)
+		readCut := func() (json.RawMessage, []fullLifecycleEvent) {
+			t.Helper()
+			var snapshot json.RawMessage
+			if err := p.rpc.call(ctx, "run.get", map[string]any{"run_id": run}, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			events, err := listFullLifecycleEvents(ctx, p.rpc, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return snapshot, events
+		}
+		control(p, "pause")
+		waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
+		before, beforeEvents := readCut()
+		pending, found, err := readHeld(ctx)
+		if err != nil || !found || pending.Status != "started" || pending.ResultEventID != "" || pending.ExecutionBinding.IsZero() {
+			t.Fatalf("exact activity not held at stop cut: %+v, found=%v err=%v", pending, found, err)
+		}
+		stopParams := map[string]any{"run_id": run, "idempotency_key": "stop-held-3196"}
+		if err := p.rpc.call(ctx, "run.stop", stopParams, new(map[string]any)); !isPausedStepStillWorking(err, run) {
+			t.Fatalf("held event %s: want retryable RUN_STEP_STILL_WORKING, got %v", heldEvent, err)
+		}
+		stopCLI := func(args ...string) releaseCommandResult {
+			t.Helper()
+			command := append([]string{"control", "stop"}, args...)
+			command = append(command, "--config", config, "--api-server", p.apiBase, "--api-token-file", token)
+			return runReleaseCommand(t, 12*time.Second, root, env, "", binary, command...)
+		}
+		wantText := fmt.Sprintf("Run %s is still working on a step, so it was not stopped. Nothing was changed. Try again shortly. If the step waits for an outside service, it can take until the service answers or the call times out.\nThe run stays paused.\n", run)
+		assertCLIRefusal := func(result releaseCommandResult) {
+			t.Helper()
+			var exit *exec.ExitError
+			if !errors.As(result.err, &exit) || exit.ExitCode() != 3 || !strings.HasSuffix(result.output, wantText) {
+				t.Fatalf("held step CLI = %q, err=%v; want exit 3 and %q", result.output, result.err, wantText)
+			}
+		}
+		single := stopCLI(run, "--idempotency-key", "stop-held-3196")
+		assertCLIRefusal(single)
+		if single.output != wantText {
+			t.Fatalf("single stop output = %q, want %q", single.output, wantText)
+		}
+		if cut == "stop_result" {
+			if err := p.rpc.call(ctx, "run.pause", map[string]any{"run_id": sibling}, new(map[string]any)); err != nil {
+				t.Fatal(err)
+			}
+			bulk := stopCLI("--all", "--yes")
+			assertCLIRefusal(bulk)
+			waitForFullLifecycleRunStatus(t, p.rpc, sibling, "cancelled")
+		}
+		after, afterEvents := readCut()
+		stillHeld, found, err := readHeld(ctx)
+		if err != nil || !found || string(before) != string(after) || !reflect.DeepEqual(beforeEvents, afterEvents) ||
+			!reflect.DeepEqual(pending, stillHeld) || calls.Load() != wantCalls {
+			t.Fatalf("stop refusal changed the held run or its events: before=%s after=%s events before=%+v after=%+v calls=%d", before, after, beforeEvents, afterEvents, calls.Load())
+		}
+		unblock()
+		await("held step published its original result", func() (bool, error) {
+			attempt, found, err := readHeld(ctx)
+			if err != nil || !found || attempt.Status == "started" {
+				return false, err
+			}
+			if attempt.Status != "succeeded" || attempt.ResultEventID == "" || attempt.ExecutionBinding != pending.ExecutionBinding {
+				return false, fmt.Errorf("held step settled unexpectedly: %+v", attempt)
+			}
+			events, err := listFullLifecycleEvents(ctx, p.rpc, run)
+			for _, event := range events {
+				if event.EventID == attempt.ResultEventID {
+					return true, nil
+				}
+			}
+			return false, err
+		})
+		stopped := stopCLI(run, "--idempotency-key", "stop-held-3196")
+		if stopped.err != nil || !strings.Contains(stopped.output, "control stop ok: scope=run run_id="+run) {
+			t.Fatalf("same stop after the step finished: %v %q", stopped.err, stopped.output)
+		}
+		waitForFullLifecycleRunStatus(t, p.rpc, run, "cancelled")
+		if err := p.stopAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	requests := eventsOf(p, run, "platform.activity_requested")
 	if len(requests) != 1 || requests[0].SourceEventID != parent {
 		t.Fatalf("writer did not save the exact request parent: %+v", requests)
@@ -1042,15 +1185,6 @@ event_name: {literal: raw}
 			t.Fatal("foreign decision must have released its own different activity")
 		}
 	}
-	inspection, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := inspection.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
 	readAttempt := bindActivityRecoverySnapshot(inspection, request.EventID, storetest.ReadServedActivityAttempt)
 	started, found, err := readAttempt(ctx)
 	if err != nil || !found || started.Status != "started" || started.ExecutionBinding.IsZero() || started.ResultEventID != "" || calls.Load() != wantCalls {
@@ -1088,8 +1222,7 @@ event_name: {literal: raw}
 			stops++
 			params := map[string]any{"run_id": run, "idempotency_key": fmt.Sprintf("stop-3189-%d", stops)}
 			err := p.rpc.call(stopCtx, "run.stop", params, new(map[string]any))
-			var refusal *releaseRPCRejection
-			if errors.As(err, &refusal) && refusal.code == -32603 && refusal.failureCode == "pipeline_parent_claim_busy" {
+			if isPausedStepStillWorking(err, run) {
 				return false, nil
 			}
 			return err == nil, err
@@ -1098,7 +1231,7 @@ event_name: {literal: raw}
 		if stopErr != nil {
 			t.Fatalf("stop after %d requests: %v", stops, stopErr)
 		}
-		t.Logf("Stop accepted on request %d (%d pipeline_parent_claim_busy refusals)", stops, stops-1)
+		t.Logf("Stop accepted on request %d (%d RUN_STEP_STILL_WORKING refusals)", stops, stops-1)
 		waitForFullLifecycleRunStatus(t, p.rpc, run, "cancelled")
 		if err := p.stopAndWait(12 * time.Second); err != nil {
 			t.Fatal(err)
@@ -1284,6 +1417,13 @@ event_name: {literal: raw}
 			t.Fatal(err)
 		}
 	}
+}
+
+func isPausedStepStillWorking(err error, runID string) bool {
+	var refusal *releaseRPCRejection
+	return errors.As(err, &refusal) && refusal.code <= apispec.OpenRPCApplicationErrorCodeStart &&
+		refusal.code >= apispec.OpenRPCApplicationErrorCodeMinimum && refusal.appCode == apiv1.RunStepStillWorkingCode &&
+		refusal.retryable && refusal.runID == runID && refusal.currentStatus == "paused"
 }
 
 func bindActivityRecoverySnapshot[T any](inspection storetest.ReleaseProcessReadOnlyInspection, id string, read func(context.Context, storetest.ReleaseProcessReadOnlyInspection, string) (T, bool, error)) func(context.Context) (T, bool, error) {
