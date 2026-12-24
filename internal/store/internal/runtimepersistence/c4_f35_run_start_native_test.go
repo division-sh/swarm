@@ -784,7 +784,10 @@ func c4RunCreationCrashChild(t *testing.T) {
 		var command bus.DeploymentRunCreationCommand
 		ctx, command, _ = c4DeploymentStartCommand(t, fixture.store, true)
 		record.RunID, record.BundleHash, record.At = command.RunCreation.RunID, command.RunCreation.BundleHash, command.Root.Plan.OccurredAt
-		record.EventID, record.Deployment = "", &command
+		// The price fact admits the live attempt, not the retained replay request.
+		recordedCommand := command
+		recordedCommand.RunPrice = runlifecycle.RunPriceDecision{}
+		record.EventID, record.Deployment = "", &recordedCommand
 		create = func() {
 			arm()
 			if _, err := fixture.store.(bus.DeploymentRunCreationCommitOwner).CommitDeploymentRunCreation(ctx, command); err != nil {
@@ -1277,6 +1280,7 @@ func c4DeploymentStartCommand(t *testing.T, selected any, withTimer bool) (conte
 			Data: durabledata.RunCreationDataEnvelope{Pins: []durabledata.ExplicitPin{{Declaration: ref, VersionID: imported.Candidate.VersionID}}}},
 		Idempotency: apiidempotency.Request{Method: "run.start", Actor: apiidempotency.BearerActor("operator"), Now: at, TTL: time.Hour},
 		Root:        bus.FlowInstanceActivationCommand{Plan: plan},
+		RunPrice:    runlifecyclefixture.UncappedSourcePrices(t, ctx, ".").ForRun(runID, "."),
 	}
 	return ctx, command, f
 }

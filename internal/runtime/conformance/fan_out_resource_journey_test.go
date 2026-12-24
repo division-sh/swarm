@@ -39,6 +39,7 @@ import (
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/notifyallchildren"
 	"github.com/division-sh/swarm/tests/support/testpostgres"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"github.com/google/uuid"
 )
 
@@ -260,6 +261,7 @@ func createDeploymentResourceFixtureRun(t *testing.T, f *deploymentResourceFixtu
 		RunCreation: durabledata.RunCreationCommand{RunID: runID, Actor: "deployment-fixture", BundleHash: f.runtime.sourceArtifactFact.BundleHash(), Data: data},
 		Idempotency: apiidempotency.Request{Method: "run.start", Actor: apiidempotency.BearerActor("deployment-fixture"), Now: plan.OccurredAt, TTL: time.Hour},
 		Root:        bus.FlowInstanceActivationCommand{Plan: plan},
+		RunPrice:    runlifecyclefixture.UncappedSourcePrices(t, ctx, ".").ForRun(runID, "."),
 	}
 	committed, err := f.selected.(bus.DeploymentRunCreationCommitOwner).CommitDeploymentRunCreation(ctx, command)
 	if err != nil || !committed.Acknowledged || committed.Replay || committed.Record.Summary.Outcome != "created" {
