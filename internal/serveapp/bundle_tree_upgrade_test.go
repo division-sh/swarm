@@ -26,7 +26,7 @@ const treeUpgradeManifest = "version: 1.0.0\nplatform_version: '*'\n"
 func TestLifecycleBundleTreeUpgradeAdmissionBothStores(t *testing.T) {
 	for _, backend := range servedparity.RequiredBackends {
 		t.Run(string(backend), func(t *testing.T) {
-			for _, name := range []string{"root_add", "agent_root_add", "pack_import", "paused_root_add", "paused_unrelated_edit", "root_remove", "keyed_descendant_remove", "keyed_parent_add", "keyed_child_add", "unrelated_edit", "unused_keyed_remove", "fork_root_add"} {
+			for _, name := range []string{"root_add", "agent_root_add", "pack_import", "paused_root_add", "paused_unrelated_edit", "root_remove", "keyed_descendant_remove", "keyed_parent_add", "keyed_child_add", "unrelated_edit", "unused_keyed_remove", "finished_keyed_edit", "fork_root_add"} {
 				t.Run(name, func(t *testing.T) { proveBundleTreeUpgrade(t, backend, name) })
 			}
 		})
@@ -89,6 +89,10 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 		makeDetail()
 	case "keyed_parent_add":
 		makeRootChild("customer", true)
+	case "finished_keyed_edit":
+		makeRootChild("customer", true)
+		put("customer/schema.yaml", "instance: customer_id\nstages: {waiting: {}, done: {final: true}}\ninputs: [upgrade.input]\n")
+		put("customer/nodes.yaml", "receiver:\n  upgrade.input: {advances_to: done}\n")
 	case "unused_keyed_remove":
 		removed = "unused"
 		put("schema.yaml", strings.Replace(treeUpgradeRootSchema, "[upgrade.input]", "[upgrade.input, unused.opened]", 1)+
@@ -137,8 +141,9 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 	}
 	send := func(endpoint, key string) string {
 		t.Helper()
+		customer, _, _ := strings.Cut(key, "/")
 		result := requireServedEventPublishRPCResult(t, endpoint, map[string]any{
-			"event_name": "upgrade.input", "payload": map[string]any{"customer_id": key}, "idempotency_key": key,
+			"event_name": "upgrade.input", "payload": map[string]any{"customer_id": customer}, "idempotency_key": key,
 		})
 		waitServedRunDeliveryQuiescence(t, summarize, result.RunID)
 		return result.RunID
@@ -195,15 +200,15 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 		makeDetail()
 	case "keyed_child_add":
 		makeRootChild("extra", true)
-	case "unrelated_edit", "paused_unrelated_edit":
-		put("schema.yaml", treeUpgradeRootSchema+"\n# compatible documentation edit\n")
+	case "unrelated_edit", "paused_unrelated_edit", "finished_keyed_edit":
+		put("schema.yaml", string(existingSchema)+"\n# compatible documentation edit\n")
 	}
 	var out, diag lockedBuffer
 	code := executeCLIFrom(t.Context(), repoRootForTest(), []string{"verify", root, "--config", config, "--swarm-dir", state}, &out, &diag, nil)
 	if after := readBundleTreeProbe(t, inspection); !reflect.DeepEqual(before, after) {
 		t.Fatal("verify changed the selected run or construction")
 	}
-	if name == "keyed_parent_add" || name == "keyed_child_add" || name == "unrelated_edit" || name == "paused_unrelated_edit" || name == "unused_keyed_remove" {
+	if name == "keyed_parent_add" || name == "keyed_child_add" || name == "unrelated_edit" || name == "paused_unrelated_edit" || name == "unused_keyed_remove" || name == "finished_keyed_edit" {
 		if code != 0 {
 			t.Fatalf("compatible verify exit=%d: %s%s", code, out.String(), diag.String())
 		}
@@ -215,6 +220,9 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 			}
 			requireServedOKJSONRPC(t, ready, "run.continue", map[string]any{"run_id": runID, "idempotency_key": "continue"})
 			requireServedRunStatus(t, ready, runID, "live")
+		}
+		if name == "finished_keyed_edit" {
+			requireFinishedCustomerBeginsAgain(t, ready, runID, send)
 		}
 		if got := send(ready, "second"); got != runID {
 			t.Fatalf("compatible startup changed the live run: %s != %s", got, runID)
@@ -264,6 +272,33 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 	}
 	if code := p.stop(); code != 0 {
 		t.Fatalf("restored stop=%d: %s", code, p.outputString())
+	}
+}
+
+// Every message finishes this customer, so each further one needs another life.
+// The first life began under the previous files.
+func requireFinishedCustomerBeginsAgain(t *testing.T, endpoint, runID string, send func(string, string) string) {
+	t.Helper()
+	first := func() (string, int64) {
+		t.Helper()
+		var result struct {
+			Entities []struct {
+				EntityID string `json:"entity_id"`
+				Life     int64  `json:"life"`
+			} `json:"entities"`
+		}
+		requireServedJSONRPCResult(t, endpoint, "entity.list", map[string]any{"run_id": runID, "flow": "customer"}, &result)
+		if len(result.Entities) != 1 {
+			t.Fatalf("one customer wrote so far: %+v", result)
+		}
+		return result.Entities[0].EntityID, result.Entities[0].Life
+	}
+	id, life := first()
+	for want := life + 1; want <= 4; want++ {
+		send(endpoint, fmt.Sprintf("first/%d", want))
+		if again, life := first(); again != id || life != want {
+			t.Fatalf("customer after changed files: entity=%s want=%s life=%d want=%d", again, id, life, want)
+		}
 	}
 }
 
