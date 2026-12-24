@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
@@ -207,9 +209,17 @@ func TestSelectedForkProviderInputBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			root, secret := servedForkWebhook(t)
+			missing := filepath.Join(t.TempDir(), "flow")
+			writeWorkflowValidationFixtureFile(t, filepath.Join(missing, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+			writeWorkflowValidationFixtureFile(t, filepath.Join(missing, "state.yaml"), "seen: 0\n")
+			writeWorkflowValidationFixtureFile(t, filepath.Join(missing, "schema.yaml"), "stages: []\ninputs: [work.requested]\noutputs: [message.seen]\n")
+			writeWorkflowValidationFixtureFile(t, filepath.Join(missing, "events.yaml"), "work.requested:\nmessage.seen:\n")
+			writeWorkflowValidationFixtureFile(t, filepath.Join(missing, "nodes.yaml"), "observer:\n  work.requested:\n    data_accumulation:\n      writes: [{target_field: seen, value: state.seen + 1}]\n    emit: {event: message.seen}\n")
 			other := filepath.Join(t.TempDir(), "flow")
 			writeForkWebhookSource(t, other)
 			writeWorkflowValidationFixtureFile(t, filepath.Join(other, "README.md"), "A second source.\n")
+			var writer sourceArtifactDataWriter
+			captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { writer = p.sourceWriter })
 			opts, start := clockDeploymentHarness(t, backend, other)
 			process, rt := start()
 			alternate := rt.BundleHash
@@ -249,6 +259,33 @@ func TestSelectedForkProviderInputBothStores(t *testing.T) {
 				t.Fatal("wanted one delivered input and one reply")
 			}
 			check(receipt.RunID)
+			bundle, err := contracts.LoadWorkflowContractBundleWithOverrides(repoRootForTest(), missing, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := servedRuntimeProofAuthorActivityContext(t, servedTestProcessRuntime(t, process), rt.BundleHash)
+			if _, err := prepareServeSourceArtifact(ctx, writer, bundle); err != nil {
+				t.Fatal(err)
+			}
+			list := func() []string {
+				t.Helper()
+				var runs struct {
+					Runs []operatorread.RunHeader `json:"runs"`
+				}
+				requireServedJSONRPCResult(t, rt.Endpoint, "run.list", map[string]any{}, &runs)
+				var ids []string
+				for _, run := range runs.Runs {
+					ids = append(ids, run.RunID+":"+run.Status)
+				}
+				return ids
+			}
+			before := list()
+			_, stderr, code := runServedCLICommand(t, rt.Endpoint, []string{"run", "fork", receipt.RunID, "--source", missing, "--at-event", receipt.EventIDs[0]})
+			if code != 3 || !strings.Contains(stderr, "the selected files do not have the binding of the original provider input") ||
+				!strings.Contains(stderr, "Run "+receipt.RunID+" was not paused by this command.") || !slices.Equal(before, list()) {
+				t.Fatalf("missing ingress: exit=%d stderr=%s before=%v after=%v", code, stderr, before, list())
+			}
+			requireServedRunStatus(t, rt.Endpoint, receipt.RunID, "live")
 			fork := func(args ...string) string {
 				t.Helper()
 				out, stderr, code := runServedCLICommand(t, rt.Endpoint, append([]string{"run", "fork", receipt.RunID, "--json"}, args...))
@@ -257,12 +294,13 @@ func TestSelectedForkProviderInputBothStores(t *testing.T) {
 					child.ForkRunID == receipt.RunID || child.ForkRunStatus != "live" || child.SourceRunStatus != "paused" {
 					t.Fatalf("fork exit=%d stdout=%s stderr=%s\n%s", code, out, stderr, process.outputString())
 				}
-				check(child.ForkRunID)
 				return child.ForkRunID
 			}
 			first := fork("--at-event", receipt.EventIDs[0])
+			check(first)
 			// --publication accepts the event ID, not the inbound receipt ID.
 			second := fork("--publication", receipt.EventIDs[0], "--source", other)
+			check(second)
 			if first == second {
 				t.Fatal("second fork reused the first")
 			}
@@ -283,6 +321,78 @@ func TestSelectedForkProviderInputBothStores(t *testing.T) {
 				check(first)
 				check(second)
 			}
+			startCut := fork("--at-start")
+			requireServedRunStatus(t, rt.Endpoint, startCut, "live")
+			if len(servedClockEvents(t, rt.Endpoint, startCut, "inbound.simple.raw")) != 0 ||
+				len(servedClockEvents(t, rt.Endpoint, startCut, "message.seen")) != 0 {
+				t.Fatal("start cut replayed a later customer input")
+			}
+		})
+	}
+}
+
+func TestSelectedForkKeyedProviderInputBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			secret := a9SetRawIngressCredential(t)
+			_, start := clockDeploymentHarness(t, backend, canonicalrouting.CopyNestedKeyedRawIngress(t))
+			process, rt := start()
+			defer func() {
+				if code := process.stop(); code != 0 {
+					t.Errorf("serve exit=%d", code)
+				}
+			}()
+			url := strings.TrimSuffix(rt.Endpoint, "/v1/rpc") + "/webhooks/nested-shop/partner"
+			var source, point string
+			for _, account := range []string{"first", "second"} {
+				code, raw := a9PostSignedRawIngress(t, url, secret, fmt.Sprintf(`{"delivery_id":%q}`, account))
+				var receipt responsesChannelReceipt
+				if code != http.StatusAccepted || json.Unmarshal(raw, &receipt) != nil || len(receipt.EventIDs) != 1 ||
+					(source != "" && receipt.RunID != source) {
+					t.Fatalf("customer input: %d %s", code, raw)
+				}
+				source, point = receipt.RunID, receipt.EventIDs[0]
+				a9RequireNestedIngressSettlement(t, rt.Endpoint, point)
+			}
+			check := func(run string) {
+				t.Helper()
+				inputs := servedClockEvents(t, rt.Endpoint, run, "inbound.partner.raw")
+				if run == source && len(inputs) != 2 || run != source && (len(inputs) != 1 || inputs[0].Payload["provider_event_id"] != "second") {
+					t.Fatalf("customer inputs: %+v", inputs)
+				}
+				for _, input := range inputs {
+					event := a9RequireNestedIngressSettlement(t, rt.Endpoint, input.EventID)
+					for _, delivery := range event.Deliveries {
+						var entity operatorread.OperatorEntityFull
+						requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": run, "entity_id": delivery.Target.EntityID}, &entity)
+						if event.RunID != run || entity.Fields["seen"] != float64(1) ||
+							delivery.Target.FlowID == "parent" && entity.Fields["id"] != input.Payload["provider_event_id"] {
+							t.Fatalf("customer delivery crossed a run or was repeated: %+v", entity)
+						}
+					}
+				}
+				// The earlier customer is inherited state, not a second replayed input.
+				var entities operatorread.OperatorEntityListResult
+				requireServedJSONRPCResult(t, rt.Endpoint, "entity.list", map[string]any{"run_id": run}, &entities)
+				accounts := map[string]string{}
+				for _, item := range entities.Entities {
+					var entity operatorread.OperatorEntityFull
+					requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": run, "entity_id": item.EntityID}, &entity)
+					if key, ok := entity.Fields["id"].(string); ok && (key == "first" || key == "second") {
+						if entity.Fields["seen"] != float64(1) || accounts[key] != "" {
+							t.Fatalf("customer state was repeated: %+v", entity)
+						}
+						accounts[key] = item.EntityID
+					}
+				}
+				if accounts["first"] == "" || accounts["second"] == "" || accounts["first"] == accounts["second"] {
+					t.Fatalf("customer accounts not isolated: %v", accounts)
+				}
+			}
+			check(source)
+			child := forkFinishedProviderEvent(t, rt.Endpoint, source, point, "--at-event")
+			check(child)
+			check(source)
 		})
 	}
 }
