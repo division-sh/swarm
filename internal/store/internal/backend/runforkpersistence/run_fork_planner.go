@@ -128,15 +128,21 @@ func planRunForkSnapshotWithActivityOrigins(
 		if req.AtStart || at != "" && at != req.PublicationID || len(data) != 1 {
 			return runfork.RunForkPlan{}, fmt.Errorf("publication cut requires its exact data owner and no other selector")
 		}
-		point, err := resolveRunForkPublicationPoint(ctx, tx, data[0], runID, req.PublicationID, resolve)
+		point, err := resolveRunForkFeedPoint(ctx, tx, data[0], runID, req.PublicationID)
 		if err != nil {
 			return runfork.RunForkPlan{}, err
 		}
-		if req.ResolvedPoint != nil && !req.ResolvedPoint.SameIdentity(point) {
-			return runfork.RunForkPlan{}, fmt.Errorf("publication differs from its retained fork cut")
+		if point == nil {
+			// An event alias needs the same full historical facts as --at-event.
+			// Keep any fixed point supplied by a refresh for the exact comparison below.
+			at = req.PublicationID
+		} else {
+			if req.ResolvedPoint != nil && !req.ResolvedPoint.SameIdentity(*point) {
+				return runfork.RunForkPlan{}, fmt.Errorf("publication differs from its retained fork cut")
+			}
+			req.ResolvedPoint = point
+			at = point.Input
 		}
-		req.ResolvedPoint = &point
-		at = point.Input
 	}
 	if req.ResolvedPoint != nil {
 		if err := req.ResolvedPoint.Validate(); err != nil {
