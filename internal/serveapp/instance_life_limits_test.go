@@ -2,6 +2,7 @@ package serveapp
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,23 +19,26 @@ func TestInstanceLifeLimitsAndDecisionsBothStores(t *testing.T) {
 			h, hash := startChannelAnchorPublicJourney(t, backend, "life-token", false, 0, func(opts *cliapp.ServeOptions) {
 				for path, content := range map[string]string{
 					"schema.yaml": `stages: []
-inputs: [order.review, order.emit, order.join, order.arrived]
-outputs: [order.review, order.emit, order.join, order.arrived]
+inputs: [order.review, order.emit, order.join, order.arrived, work.requested, observer.requested, effect.requested]
+outputs: [order.review, order.emit, order.join, order.arrived, work.requested, observer.requested, effect.requested]
 connect:
-  - {event: order.review, from: ., to: worker, resolution: select-or-create}
-  - {event: order.emit, from: ., to: worker, resolution: select-or-create}
-  - {event: order.join, from: ., to: worker, resolution: select-or-create}
-  - {event: order.arrived, from: ., to: worker, resolution: select}
+  - {event: work.requested, from: ., to: chat/reviews}
+  - {event: effect.requested, from: ., to: chat/reviews}
+  - {event: observer.requested, from: ., to: chat/observers}
+  - {event: order.review, from: ., to: chat/worker, resolution: select-or-create}
+  - {event: order.emit, from: ., to: chat/worker, resolution: select-or-create}
+  - {event: order.join, from: ., to: chat/worker, resolution: select-or-create}
+  - {event: order.arrived, from: ., to: chat/worker, resolution: select}
 `,
 					"events.yaml": `order.review: {_key: key, key: text}
 order.emit: {_key: key, key: text}
 order.join: {_key: key, key: text, members: [text]}
 order.arrived: {_key: key, key: text, member: text, value: text}
 `,
-					"worker/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
-					"worker/state.yaml":    "key: text\nmembers: [text]\n",
-					"worker/events.yaml":   "expired:\n",
-					"worker/schema.yaml": `instance: key
+					"chat/worker/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
+					"chat/worker/state.yaml":    "key: text\nmembers: [text]\n",
+					"chat/worker/events.yaml":   "expired:\n",
+					"chat/worker/schema.yaml": `instance: key
 inputs: [order.review, order.emit, order.join, order.arrived]
 stages:
   waiting: {}
@@ -52,7 +56,7 @@ stages:
   refused: {final: true}
   timedout: {final: true}
 `,
-					"worker/nodes.yaml": `owner:
+					"chat/worker/nodes.yaml": `owner:
   order.review:
     data_accumulation:
       writes: [{source_field: key, target_field: key}]
@@ -68,12 +72,19 @@ stages:
       stage: joining
       members: {from: state.members, by: payload.member}
       output: payload.value
-      deadline: {after: 1s, from: stage_entry}
+      deadline: {after: 5s, from: stage_entry}
       on_complete: {advances_to: approved}
       on_deadline: {advances_to: timedout}
 `,
 				} {
-					writeStandingCandidateFile(t, filepath.Join(opts.SourceRoot, path), content)
+					if path == "events.yaml" {
+						raw, err := os.ReadFile(filepath.Join(opts.SourceRoot, path))
+						if err != nil {
+							t.Fatal(err)
+						}
+						content = string(raw) + "\n" + content
+					}
+					writeWorkflowValidationFixtureFile(t, filepath.Join(opts.SourceRoot, path), content)
 				}
 			})
 			run := requireServedLiveLandingRunID(t, h.rpcEndpoint(), hash, ".")
@@ -88,7 +99,7 @@ stages:
 							Flow string `json:"flow_instance"`
 						} `json:"entities"`
 					}
-					requireServedJSONRPCResult(t, h.rpcEndpoint(), "entity.list", map[string]any{"run_id": run, "flow": "worker"}, &result)
+					requireServedJSONRPCResult(t, h.rpcEndpoint(), "entity.list", map[string]any{"run_id": run, "flow": "chat/worker"}, &result)
 					if len(result.Entities) == 1 {
 						row := result.Entities[0]
 						if row.Life != nil && *row.Life == life && row.State != nil && *row.State == want {
@@ -116,8 +127,19 @@ stages:
 				})
 			}
 			var stale string
-			for life, method := range []string{"expire", "button", "text", "cli", "reject", "emit", "join"} {
+			for life, method := range []string{"expire", "button", "text", "cli", "reject", "emit", "complete", "join"} {
 				n := int64(life + 1)
+				if method == "complete" {
+					publish(n, "order.join")
+					stage(n, "joining")
+					requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
+						"run_id": run, "bundle_hash": hash, "event_name": "order.arrived",
+						"payload":         map[string]any{"key": "same", "member": "one", "value": "ok"},
+						"idempotency_key": "arrived",
+					})
+					stage(n, "approved")
+					continue
+				}
 				if method == "emit" || method == "join" {
 					publish(n, "order."+method)
 					stage(n, "timedout")
