@@ -261,6 +261,8 @@ func TestWhatsAppRuntimeIncomingPublishesBeforeAcknowledgementBothStores(t *test
 			if rows, err := c.captures.pending(f.ctx); err != nil || len(rows) != 0 {
 				t.Fatal("historical receipt did not retire its exact capture", len(rows), err)
 			}
+			changedRun.Store(false)
+			checkRegisteredPhoneRedelivery(t, f, c, &changedRun, &releases)
 		})
 		t.Run(backend, func(t *testing.T) {
 			f := newActiveInputFixture(t, backend)
@@ -439,6 +441,84 @@ func TestWhatsAppRuntimeIncomingOperatorIntentAckAndRestartBothStores(t *testing
 				t.Fatal("historical operator redelivery did not reconcile before staging", pending, err)
 			}
 		})
+	}
+}
+
+func checkRegisteredPhoneRedelivery(t *testing.T, f *activeInputFixture, c *RuntimeConnection, changedRun *atomic.Bool, releases *atomic.Int64) {
+	t.Helper()
+	occurrence := c.state.currentOccurrence()
+	guard := occurrence.callbacks
+	message := incomingMessageFixture()
+	message.Info.ID = uuid.NewString()
+	message.Info.Sender = types.NewJID("200000009", types.HiddenUserServer)
+	message.Info.Chat = message.Info.Sender
+	mapPhone := func(number string) {
+		t.Helper()
+		if err := occurrence.client.Store.LIDs.PutLIDMapping(f.ctx, message.Info.Sender, types.NewJID(number, types.DefaultUserServer)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mapPhone("100000000009")
+	if !guard.receive(message) {
+		t.Fatal("initial registered callback", guard.currentFailure())
+	}
+	source := f.source
+	source.DeploymentRegistration = true
+	event, err := captureSDKMessage(f.scope, source, occurrence.occurrenceID, message, time.Now().UTC().Truncate(time.Microsecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := event.PublicationIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := f.selected.(sessionBusinessStore)
+	record, found, err := store.LoadInboundPublicationByIdentity(f.ctx, key)
+	if err != nil || !found {
+		t.Fatal("initial publication", found, err)
+	}
+	original, err := publicationCaptureProvenance(record.Request)
+	if err != nil || original.SenderPhone != "+100000000009" {
+		t.Fatal("first phone was not captured", err)
+	}
+	restore := func() {
+		t.Helper()
+		if err := c.captures.capture(f.ctx, original); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.captures.stagePublication(f.ctx, original, record.Request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore()
+	mapPhone("100000000008")
+	phone, err := incomingSenderPhone(f.ctx, message.Info.MessageSource, c.readSenderPhoneMap)
+	if err != nil || phone != "+100000000008" {
+		t.Fatal("expected a changed SDK mapping", err)
+	}
+	changedRun.Store(true)
+	before := releases.Load()
+	if !guard.receive(message) || releases.Load() != before {
+		t.Fatal("redelivery did not use the original receipt", guard.currentFailure())
+	}
+	if rows, err := c.captures.pending(f.ctx); err != nil || len(rows) != 0 {
+		t.Fatal("original capture did not retire", len(rows), err)
+	}
+	replayed, found, err := store.LoadInboundPublicationByIdentity(f.ctx, key)
+	if err != nil || !found || !bytes.Equal(replayed.Request.OriginalTransportMetadata, record.Request.OriginalTransportMetadata) {
+		t.Fatal("redelivery rewrote the frozen capture", found, err)
+	}
+	changedRun.Store(false)
+	next := incomingMessageFixture()
+	next.Info.MessageSource = message.Info.MessageSource
+	next.Info.ID = uuid.NewString()
+	if !guard.receive(next) || releases.Load() != before+1 {
+		t.Fatal("next customer input did not publish", guard.currentFailure())
+	}
+	restore()
+	message.Message.Conversation = proto.String("changed body")
+	if guard.receive(message) || !errors.Is(guard.currentFailure(), errCaptureConflict) {
+		t.Fatal("changed body did not conflict", guard.currentFailure())
 	}
 }
 

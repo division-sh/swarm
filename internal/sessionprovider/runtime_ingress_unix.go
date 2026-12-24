@@ -233,8 +233,10 @@ func (c *RuntimeConnection) registeredCustomerIncoming(ctx context.Context, inco
 			prior.Conversation != unclaimed.Conversation || prior.EventID != unclaimed.EventID || prior.Kind != unclaimed.Kind {
 			continue
 		}
+		// The SDK phone mapping can change. Only the original capture's
+		// enrichment belongs to the receipt; it is not delivery identity.
 		if prior.Scope.OnboardingOperation != op.OperationID || prior.Scope.PrincipalID != op.PrincipalID ||
-			!bytes.Equal(prior.Body, unclaimed.Body) || prior.SenderPhone != unclaimed.SenderPhone {
+			!bytes.Equal(prior.Body, unclaimed.Body) {
 			return nil, errCaptureConflict
 		}
 		err := c.reconcileRegisteredBusiness(ctx, prior)
