@@ -30,7 +30,7 @@ func ImportEmbeddedPack(projectRoot, key string, embedded *PlatformPackInventory
 		return false, err
 	}
 	if !ok {
-		return false, fmt.Errorf("provider %q is unavailable; use its directory name from swarm packs list", key)
+		return false, fmt.Errorf("provider %q is unavailable; see swarm hive --category built-in", key)
 	}
 	return ImportPackage(context.Background(), projectRoot, pkg)
 }

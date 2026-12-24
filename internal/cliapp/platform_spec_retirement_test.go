@@ -20,8 +20,7 @@ func TestPlatformSpecFlagRetiredAcrossCommandSurface(t *testing.T) {
 		{name: "doctor", args: []string{"doctor", "--platform-spec", "platform.yaml"}},
 		{name: "test", args: []string{"test", ".", "--platform-spec", "platform.yaml"}},
 		{name: "import", args: []string{"import", "pack", "--platform-spec", "platform.yaml"}},
-		{name: "packs list", args: []string{"packs", "list", "--platform-spec", "platform.yaml"}},
-		{name: "packs show", args: []string{"packs", "show", "pack", "--platform-spec", "platform.yaml"}},
+		{name: "describe pack", args: []string{"describe", "pack", "telegram", "--platform-spec", "platform.yaml"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer

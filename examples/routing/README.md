@@ -23,4 +23,4 @@ Verify any example with:
 swarm verify examples/routing/<example>
 ```
 
-A successful command prints the verified bundle summary and exits zero. Built-in packs come from the binary's embedded inventory; use `swarm packs list` to inspect the exact selection and `swarm import <pack-id>` for an editable project-owned copy. If it reports routing invalidity, do not add producer `target` or `broadcast`; compare the bundle to the applicable directory above.
+A successful command prints the verified bundle summary and exits zero. Find built-in providers with `swarm hive --category built-in`, see project providers with `swarm describe`, and use `swarm import <name>` for an editable project-owned copy. If verification reports routing invalidity, do not add producer `target` or `broadcast`; compare the bundle to the applicable directory above.

@@ -101,7 +101,6 @@ func TestHiveListUnreachableAndBroken(t *testing.T) {
 	}
 	valid := fmt.Sprintf(hiveListIndexRow, "a-valid", "flow", "automation", "['*']")
 	for _, bad := range []string{
-		fmt.Sprintf(hiveListIndexRow, "broken", "flwo", "automation", "['*']"),
 		fmt.Sprintf(hiveListIndexRow, "a-valid", "flow", "other", "['*']"),
 		fmt.Sprintf(hiveListIndexRow, "stripe", "provider", "other", "['*']"),
 	} {

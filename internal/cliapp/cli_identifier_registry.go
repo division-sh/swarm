@@ -350,7 +350,7 @@ var cliIdentifierInputRegistry = []cliIdentifierInputRegistration{
 	{Command: "swarm run trace", Selector: "flag:subscriber-id", Family: cliIdentifierFamilySubscriber, Mode: cliIdentifierModeFullOnly},
 
 	{Command: "swarm import", Selector: "arg:name", Family: cliIdentifierFamilyPack, Mode: cliIdentifierModeFullOnly, Safety: cliIdentifierSafetyMutating},
-	{Command: "swarm packs show", Selector: "arg:pack-id", Family: cliIdentifierFamilyPack, Mode: cliIdentifierModeFullOnly},
+	{Command: "swarm describe pack", Selector: "arg:provider", Family: cliIdentifierFamilyPack, Mode: cliIdentifierModeFullOnly},
 	{Command: "swarm channel connect", Selector: "arg:provider", Family: cliIdentifierFamilyNone, Mode: cliIdentifierModeDifferent, ScopeRule: "admitted provider shorthand resolved through the exact onboarding candidate catalog", Safety: cliIdentifierSafetyMutating},
 	{Command: "swarm channel connect", Selector: "flag:interface", Family: cliIdentifierFamilyOperatorChannel, Mode: cliIdentifierModeFullOnly, Safety: cliIdentifierSafetyMutating},
 	{Command: "swarm channel connect", Selector: "flag:target", Family: cliIdentifierFamilyNone, Mode: cliIdentifierModeDifferent, ScopeRule: "exact package-qualified provider activation target", Safety: cliIdentifierSafetyMutating},

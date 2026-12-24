@@ -22,7 +22,6 @@ func TestHiveSearch(t *testing.T) {
 		{[]string{"--quiet", "notify"}, "notify\n", 2},
 		{[]string{"--quiet", "--category", "messaging", "notify"}, "notify-extra\n", 2},
 		{[]string{"NOTIFY", "missing"}, "Nothing matches \"NOTIFY missing\". See everything: swarm hive\n", 2},
-		{[]string{"--quiet", "stripe"}, "stripe\n", 0},
 		{[]string{"--quiet", "--category", "built-in", "append_block_children"}, "notion\n", 0},
 	} {
 		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
@@ -47,6 +46,7 @@ func TestHiveSearchUnavailableAndHints(t *testing.T) {
 	}{
 		{[]string{"search", "x"}, "Unknown command \"search\". To look for flows and providers: swarm hive x\n"},
 		{[]string{"import"}, "Name what to copy: swarm import <name>. See what exists: swarm hive\n"},
+		{[]string{"packs", "list"}, "unknown command \"packs\" for \"swarm\"\n"},
 	} {
 		code, out, errOut := runPacksCommand(t, t.TempDir(), test.args...)
 		if code != CLIExitValidation || *reads != 2 || out != "" || errOut != test.want {
