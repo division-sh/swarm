@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,15 @@ import (
 func TestCommandProjectWritesTargetTheirOwnServers(t *testing.T) {
 	root := goldenReleaseRoot(t)
 	binary := buildReleaseBinary(t, root)
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			proveCommandProjectTargets(t, filepath.Join(root, backend), binary, backend)
+		})
+	}
+}
+
+func proveCommandProjectTargets(t *testing.T, root, binary, backend string) {
+	t.Helper()
 	env := goldenProcessEnv(t, root, "", 0)
 	source := filepath.Join(releaseE2ERepoRoot(t), "examples", "routing", "root-ingress")
 	start := func(name, child string, dev bool, port int) (string, *releaseServeProcess) {
@@ -26,10 +36,18 @@ func TestCommandProjectWritesTargetTheirOwnServers(t *testing.T) {
 		if child != "" {
 			writeReleaseFile(t, filepath.Join(working, "manifest.yaml"), "not parsed: [")
 		}
-		process := startReleaseServe(t, releaseProcessSpec{
+		spec := releaseProcessSpec{
 			BinaryPath: binary, WorkingDir: working, Source: child, Store: "sqlite", Dev: dev, APIPort: port,
 			DefaultExecutionSelection: true, Token: apiv1.DefaultLoopbackAPIToken, Env: env,
-		})
+		}
+		// Dev registration is only supported on the project-local SQLite scratch store.
+		if !dev && backend == "postgres" {
+			store := goldenPostgresStore(t, os.Getenv(goldenPostgresEnv))
+			spec.Store, spec.Env = store.name, goldenProcessEnv(t, root, store.passwordEnv, 0)
+			spec.ConfigPath = filepath.Join(root, name+".serve.yaml")
+			writeReleaseFile(t, spec.ConfigPath, goldenRuntimeConfig(store))
+		}
+		process := startReleaseServe(t, spec)
 		ctx, cancel := context.WithTimeout(t.Context(), goldenStartupTimeout)
 		defer cancel()
 		if err := process.waitReady(ctx); err != nil {
@@ -113,12 +131,14 @@ func TestCommandProjectWritesTargetTheirOwnServers(t *testing.T) {
 	if err := defaultServer.killAndWait(10 * time.Second); err != nil {
 		t.Fatal(err)
 	}
-	foreign, _ := start("foreign-default", "", true, 8081)
+	foreign, foreignServer := start("foreign-default", "", true, 8081)
 	foreignRun := publish(foreign, "keep-default")
-	writeReleaseFile(t, filepath.Join(plain, "payload.json"), `{"item_id":"must-not-start"}`)
+	payload := filepath.Join(root, "run-start-payload.json")
+	writeReleaseFile(t, payload, `{"item_id":"must-not-start"}`)
 	blocked := runReleaseCommand(t, goldenStartupTimeout, plain, env, "", binary,
-		"run", "start", "--event", "item.received", "--payload", "payload.json", "--no-follow")
-	if blocked.err == nil || !strings.Contains(blocked.output, "The command wasn't sent.") ||
+		"run", "start", "--event", "item.received", "--payload", payload, "--no-follow")
+	if blocked.err == nil || !strings.Contains(blocked.output, fmt.Sprintf("project in %q", plain)) ||
+		!strings.Contains(blocked.output, foreignServer.apiBase) || !strings.Contains(blocked.output, "The command wasn't sent.") ||
 		!strings.Contains(blocked.output, "--connect or --api-port") || strings.Contains(blocked.output, "--context") {
 		t.Fatalf("implicit run start did not refuse with its own flags: %v\n%s", blocked.err, blocked.output)
 	}
