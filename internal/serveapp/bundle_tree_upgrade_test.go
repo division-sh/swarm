@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -23,7 +25,7 @@ const treeUpgradeManifest = "version: 1.0.0\nplatform_version: '*'\n"
 func TestLifecycleBundleTreeUpgradeAdmissionBothStores(t *testing.T) {
 	for _, backend := range servedparity.RequiredBackends {
 		t.Run(string(backend), func(t *testing.T) {
-			for _, name := range []string{"root_add", "pack_layout", "paused_root_add", "paused_unrelated_edit", "root_remove", "keyed_descendant_remove", "keyed_parent_add", "keyed_child_add", "unrelated_edit", "unused_keyed_remove", "fork_root_add"} {
+			for _, name := range []string{"root_add", "pack_import", "paused_root_add", "paused_unrelated_edit", "root_remove", "keyed_descendant_remove", "keyed_parent_add", "keyed_child_add", "unrelated_edit", "unused_keyed_remove", "fork_root_add"} {
 				t.Run(name, func(t *testing.T) { proveBundleTreeUpgrade(t, backend, name) })
 			}
 		})
@@ -153,10 +155,10 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 	case "root_add", "paused_root_add":
 		added = "extra"
 		makeRootChild(added, false)
-	case "pack_layout":
+	case "pack_import":
 		added = "pack-example"
-		makeRootChild(added, false)
-		put(added+"/README.md", "Connect upgrade.input from the receiving root to pack-example.\n")
+		importTreeUpgradePack(t, root)
+		put("schema.yaml", treeUpgradeRootSchema+"connect:\n  - {event: upgrade.input, from: ., to: "+added+"}\n")
 	case "root_remove", "keyed_descendant_remove", "unused_keyed_remove":
 		backup = filepath.Join(t.TempDir(), "removed")
 		if err := os.Rename(filepath.Join(root, removed), backup); err != nil {
@@ -241,6 +243,33 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 	}
 	if code := p.stop(); code != 0 {
 		t.Fatalf("restored stop=%d: %s", code, p.outputString())
+	}
+}
+
+func importTreeUpgradePack(t *testing.T, root string) {
+	t.Helper()
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	const raw = "https://raw.githubusercontent.com/division-sh/hive/" + commit + "/"
+	ref := commit + " refs/heads/main\n"
+	responses := map[string]string{
+		"https://github.com/division-sh/hive.git/info/refs?service=git-upload-pack": fmt.Sprintf("001e# service=git-upload-pack\n0000%04x%s0000", len(ref)+4, ref),
+		raw + "index.yaml": "entries:\n- name: pack-example\n  type: flow\n  category: automation\n  version: 1.0.0\n  description: Test flow\n  path: automation/pack-example\n  files: [manifest.yaml, nodes.yaml, schema.yaml]\n",
+		raw + "automation/pack-example/manifest.yaml": treeUpgradeManifest,
+		raw + "automation/pack-example/schema.yaml":   treeUpgradeRootSchema,
+		raw + "automation/pack-example/nodes.yaml":    "receiver:\n  upgrade.input: {}\n",
+	}
+	old := http.DefaultTransport
+	defer func() { http.DefaultTransport = old }()
+	http.DefaultTransport = servePublicIngressRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if body, ok := responses[req.URL.String()]; ok && req.Method == http.MethodGet {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		return nil, fmt.Errorf("unexpected Hive fixture request: %s %s", req.Method, req.URL)
+	})
+	var out, diag lockedBuffer
+	if code := executeCLIFrom(t.Context(), root, []string{"import", "pack-example"}, &out, &diag, nil); code != 0 ||
+		!strings.Contains(out.String(), "Imported pack-example") {
+		t.Fatalf("swarm import exit=%d: %s%s", code, out.String(), diag.String())
 	}
 }
 
