@@ -59,6 +59,9 @@ func TestFanOutServingM06GenerationRetirementOnBothBackends(t *testing.T) {
 					if f.runtimes[0].workOwner.ActiveCount() == 0 {
 						t.Fatal("retirement recycled the held turn's exact runtime lease")
 					}
+					if backend == "sqlite" && stage.phase == servingMatrixEvaluation {
+						defer observeRetirementSibling(t, f.runtimes[1], sibling, siblingRun)()
+					}
 					f.submit(t, 1, siblingRun, "unrelated-generation")
 					if backend == "postgres" {
 						proof := waitServingMatrixReceipt(t, sibling, time.Now().Add(5*time.Second))
@@ -99,6 +102,36 @@ func TestFanOutServingM06GenerationRetirementOnBothBackends(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// Observe without requesting a scan: a wake here would change the retirement cut.
+func observeRetirementSibling(t *testing.T, rt notifyAllChildrenRuntime, sibling *servingMatrixProbe, runID string) func() {
+	t.Helper()
+	scans := make(chan servingMatrixScan, 64)
+	rt.fanOutServing.SetTestScanObserver(func(candidate startupownership.FanOutCandidate, found bool, err error) {
+		select {
+		case scans <- servingMatrixScan{candidate: candidate, found: found, err: err, at: time.Now()}:
+		default:
+		}
+	})
+	return func() {
+		rt.fanOutServing.SetTestScanObserver(nil)
+		if !t.Failed() {
+			return
+		}
+		sibling.mu.Lock()
+		turns, failures := len(sibling.turns), append([]error(nil), sibling.errors...)
+		sibling.mu.Unlock()
+		t.Logf("sibling %s: observed selector returns=%d turns=%d claim entries=%d serving errors=%v", runID, len(scans), turns, len(sibling.attempts), failures)
+		for len(scans) > 0 {
+			scan := <-scans
+			t.Logf("selector at %s: found=%t grant=%s run=%s err=%v", scan.at.Format(time.RFC3339Nano), scan.found, scan.candidate.GrantID, scan.candidate.Key.RunID, scan.err)
+		}
+		for len(sibling.attempts) > 0 {
+			attempt := <-sibling.attempts
+			t.Logf("claim entered at %s: run=%s", attempt.at.Format(time.RFC3339Nano), attempt.key.RunID)
+		}
 	}
 }
 
