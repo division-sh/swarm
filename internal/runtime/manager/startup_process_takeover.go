@@ -80,6 +80,11 @@ func (am *AgentManager) RebindLifecycleExecutionForStartup(ctx context.Context) 
 		if current.Equal(target) {
 			continue
 		}
+		// The ordinary startup grant cannot restamp a selected declaration.
+		// Its admitted readiness successor owns the handoff under the row lock.
+		if state.Topology.Authority.Kind == agenttopology.AuthoritySelectedForkDeclarationPlan {
+			continue
+		}
 		deferToReadiness, err := am.startupPlanNamesOtherSource(ctx, state, target)
 		if err != nil {
 			return fmt.Errorf("inspect stored readiness for %s: %w", identity.Description(), err)
