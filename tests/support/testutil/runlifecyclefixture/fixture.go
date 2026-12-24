@@ -15,6 +15,12 @@ import (
 
 func WithUncappedSource(t testing.TB, ctx context.Context, flow string) context.Context {
 	t.Helper()
+	return runtimerunlifecycle.WithSourcePrices(ctx, UncappedSourcePrices(t, ctx, flow))
+}
+
+// UncappedSourcePrices models an uncapped fixture without bypassing admission.
+func UncappedSourcePrices(t testing.TB, ctx context.Context, flow string) *runtimerunlifecycle.SourcePriceFact {
+	t.Helper()
 	root, found, err := correlation.RootAdmissionFromContext(ctx)
 	if err != nil || !found {
 		t.Fatalf("uncapped fixture requires an admitted source: found=%t err=%v", found, err)
@@ -23,7 +29,7 @@ func WithUncappedSource(t testing.TB, ctx context.Context, flow string) context.
 	if err != nil {
 		t.Fatal(err)
 	}
-	return runtimerunlifecycle.WithSourcePrices(ctx, fact)
+	return fact
 }
 
 func ScenarioSetupOrigin() runtimerunlifecycle.RunOrigin {

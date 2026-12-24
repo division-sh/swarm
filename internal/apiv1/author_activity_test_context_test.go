@@ -31,6 +31,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/division-sh/swarm/tests/support/store/testutil/agentfixture"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"github.com/division-sh/swarm/tests/support/testutil/sourceartifactfixture"
 )
 
@@ -335,6 +336,14 @@ func newScopedAPITestEventBusWithDataCatalog(t *testing.T, eventStore runtimebus
 		if bundle, ok := semanticview.Bundle(opts.ContractBundle); ok && bundle.SourceArtifact != nil {
 			if err := retainAPITestCompiledRoot(setupCtx, eventStore, bundle); err != nil {
 				return nil, err
+			}
+			if opts.SourcePrices == nil {
+				rooted, err := bundle.RootedSource()
+				if err != nil {
+					return nil, err
+				}
+				priceCtx := runtimecorrelation.WithRootAdmission(setupCtx, rooted.Admission())
+				opts.SourcePrices = runlifecyclefixture.UncappedSourcePrices(t, priceCtx, ".")
 			}
 			if exactCatalog == nil {
 				var err error

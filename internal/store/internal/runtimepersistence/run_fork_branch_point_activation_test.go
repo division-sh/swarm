@@ -22,6 +22,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/division-sh/swarm/tests/support/store/testutil/agentfixture"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"github.com/google/uuid"
 )
 
@@ -81,6 +82,7 @@ func newBranchPointDeploymentFixture(t *testing.T, backend eventRecordContractBa
 			Data: durabledata.RunCreationDataEnvelope{Pins: []durabledata.ExplicitPin{{Declaration: ref, VersionID: imported.Candidate.VersionID}}}},
 		Idempotency: apiidempotency.Request{Method: "run.start", Actor: apiidempotency.BearerActor("operator"), Now: at, TTL: time.Hour},
 		Root:        runtimebus.FlowInstanceActivationCommand{Plan: plan},
+		RunPrice:    runlifecyclefixture.UncappedSourcePrices(t, ctx, ".").ForRun(runID, "."),
 	}
 	result, err := opened.store.(runtimebus.DeploymentRunCreationCommitOwner).CommitDeploymentRunCreation(ctx, command)
 	if err != nil || !result.Acknowledged {
