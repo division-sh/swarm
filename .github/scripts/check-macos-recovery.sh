@@ -72,7 +72,9 @@ done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg ex
     has("runner_id") and has("runner_name") and has("runner_group_id") and has("runner_group_name") and
     ([.runner_id, .runner_name, .runner_group_id, .runner_group_name] | all(. == null)) and
     .steps == [] and (.started_at | timestamp) and .started_at == .completed_at;
-  def absent_producer_skip: skipped_without_execution and .completed_at >= .started_at and
+  # GitHub can stamp completion before the start of a skipped job. Neither
+  # timestamp represents execution when there was no runner or step.
+  def unstarted_pr_skip: skipped_without_execution and
     ([.runner_name, .runner_group_id, .runner_group_name] | all(. == null));
   def execution:
     if .status == "completed" and (.conclusion | type == "string" and length > 0) and
@@ -103,9 +105,11 @@ done | jq -ser --slurpfile plan "$plan" --arg head "$WORKFLOW_HEAD_SHA" --arg ex
   [$jobs[] | select(.run_attempt > $producer and .name != $mac and .name != "Required test summary" and .name != $check) |
    .name as $name | $original[$name] as $prior |
    select(if $prior == null and ($pr_only_skips | index($name)) != null
-          then absent_producer_skip | not
+          then unstarted_pr_skip | not
+          elif ($prior | cancelled_nightly_without_execution)
+          then unstarted_pr_skip | not
           elif ($nonexecution_names | index($name)) != null and (.conclusion == "skipped" or $prior.conclusion == "skipped")
-          then (skipped_without_execution and ($prior | skipped_without_execution or cancelled_nightly_without_execution)) | not
+          then (skipped_without_execution and ($prior | skipped_without_execution)) | not
           else execution as $observed | $observed == null or ($prior | execution) != $observed end)] as $rerun |
   if ($rerun|length) != 0 then blocker("not a successful macOS-only retry; jobs without matching producer execution: \($rerun | job_refs)") else . end |
   if ([$now[] | select(.name == $mac and complete("success") and .runner_id > 0 and

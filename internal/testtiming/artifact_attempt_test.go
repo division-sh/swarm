@@ -266,6 +266,9 @@ func TestMacOSRecoveryRequiresExactUnstartedJobAndUpstreamEvidence(t *testing.T)
 					for i, name := range []string{"Publish generated timing model", "Publish protected-master immutable debt analysis", "Master nightly proof"} {
 						skipped := job(100*n+30+i, n, name, "skipped")
 						skipped["runner_id"], skipped["steps"] = nil, []any{}
+						if n == 4 && i < 2 {
+							skipped["started_at"], skipped["completed_at"] = "2026-12-13T10:39:49Z", "2026-12-13T10:39:48Z"
+						}
 						if fault == "absent_producer_runner" && n == 3 && i == 0 {
 							skipped["runner_name"] = "unexpected runner"
 						}
