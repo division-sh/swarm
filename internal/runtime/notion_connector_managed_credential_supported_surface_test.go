@@ -192,7 +192,7 @@ func assertNotionManagedConnectorTerminal401(t *testing.T, backend slackManagedC
 	requireSlackManagedConnectorResultEventEventually(t, backend, attempt.ResultEventID, attempt.ResultEventType)
 	waitForInboundBusQuiescence(t, bus)
 	fake.requireNoSideEffectCall(t, backend.name, "second 401")
-	if got := countSlackManagedConnectorActivityAttemptsForSource(t, backend, source); got != 1 {
+	if got := countNotionManagedConnectorActivityAttemptsForSource(t, backend, source); got != 1 {
 		t.Fatalf("second 401 journal rows = %d, want 1", got)
 	}
 	if requests, refreshes := fake.providerHTTPRequestCount()-beforeCalls, fake.refreshCount()-beforeRefreshes; requests != 2 || refreshes != 1 || len(fake.RefusedAuth) != 2 {
