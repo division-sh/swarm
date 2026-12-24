@@ -813,7 +813,7 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	cutBinary := sync.OnceValue(func() string { return buildOwnedMockLifecycleBinary(t, root) })
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "timeout_stop", "stop_call", "stop_result",
-			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "removed_handler", "result_schema_changed"} {
+			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "removed_handler", "result_schema_changed", "replaced_activity", "unstarted"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut, false)
 			})
@@ -825,7 +825,7 @@ func TestApprovedHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	binary := buildReleaseBinary(t, goldenReleaseRoot(t))
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, cut := range []string{"kill", "shutdown", "unpublished_result", "foreign_decision",
-			"changed_kill", "changed_unpublished_result", "changed_paused_kill"} {
+			"changed_kill", "changed_unpublished_result", "changed_paused_kill", "unstarted"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveHTTPActivityStartupRecovery(t, binary, nil, backend, cut, true)
 			})
@@ -1032,6 +1032,11 @@ event_name: {literal: raw}
 		}
 	}
 	var approvedCardID string
+	if cut == "unstarted" {
+		if err := storetest.SetServedActivityStartFault(ctx, backend, location, run, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	startCall := func(key string) string {
 		t.Helper()
 		parent := publish(p, run, "activity.requested", "activity-"+key, map[string]string{"case_id": key, "message": "exact-provider-input"})
@@ -1048,10 +1053,16 @@ event_name: {literal: raw}
 			}()
 			t.Cleanup(func() { <-done })
 		}
-		select {
-		case <-entered:
-		case <-ctx.Done():
-			t.Fatal("the actual provider did not enter")
+		if cut == "unstarted" {
+			await("durable request before its first attempt", func() (bool, error) {
+				return len(eventsOf(p, run, "platform.activity_requested")) == 1, nil
+			})
+		} else {
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("the actual provider did not enter")
+			}
 		}
 		if approved {
 			for _, event := range eventsOf(p, run, "mailbox.card_decided") {
@@ -1226,6 +1237,42 @@ event_name: {literal: raw}
 	}
 	readAttempt := bindActivityRecoverySnapshot(inspection, request.EventID, storetest.ReadServedActivityAttempt)
 	started, found, err := readAttempt(ctx)
+	if cut == "unstarted" {
+		if err != nil || found || calls.Load() != 0 {
+			t.Fatalf("unstarted request acquired an attempt or called the provider: found=%t err=%v calls=%d", found, err, calls.Load())
+		}
+		if err := p.killAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if err := storetest.SetServedActivityStartFault(ctx, backend, location, run, false); err != nil {
+			t.Fatal(err)
+		}
+		readme := filepath.Join(source, "README.md")
+		if approved {
+			writeReleaseFile(t, readme, "Unrelated change after approval.\n")
+			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, started, readAttempt, false, approvedCardID, "restore the old files")
+			if err := os.Remove(readme); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			restore := replaceActivityUpgradeFixture(t, source)
+			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, started, readAttempt, false, "send.failed", "send.succeeded")
+			restore()
+			writeReleaseFile(t, readme, "Unrelated change before the first call.\n")
+		}
+		if calls.Load() != 0 {
+			t.Fatalf("refused upgrade started the held call %d times", calls.Load())
+		}
+		unblock()
+		p = start()
+		await("one newly admitted result", func() (bool, error) {
+			return calls.Load() == 1 && len(eventsOf(p, run, "send.succeeded")) == 1, nil
+		})
+		if err := p.stopAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	if err != nil || !found || started.Status != "started" || started.ExecutionBinding.IsZero() || started.ResultEventID != "" || calls.Load() != wantCalls {
 		t.Fatalf("original journal not at its open cut: %+v found=%t err=%v", started, found, err)
 	}
@@ -1423,7 +1470,7 @@ event_name: {literal: raw}
 	if changedSource {
 		writeReleaseFile(t, filepath.Join(source, "README.md"), "Unrelated source edit after the exact activity cut.\n")
 	}
-	if cut == "removed_handler" || cut == "result_schema_changed" {
+	if cut == "removed_handler" || cut == "result_schema_changed" || cut == "replaced_activity" {
 		proveStrandedActivityOutcomeRefusesUpgrade(t, ctx, options, inspection, run, hash, prior, readAttempt, cut)
 	}
 	var recovered fullLifecycleEvent
@@ -1519,6 +1566,11 @@ func isPausedStepStillWorking(err error, runID string) bool {
 
 func proveStrandedActivityOutcomeRefusesUpgrade[T any](t *testing.T, ctx context.Context, options releaseProcessSpec, inspection storetest.ReleaseProcessReadOnlyInspection, run, hash string, prior T, readAttempt func(context.Context) (T, bool, error), cut string) {
 	t.Helper()
+	if cut == "replaced_activity" {
+		defer replaceActivityUpgradeFixture(t, options.Source)()
+		proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, "send.failed")
+		return
+	}
 	file, from, to, result := "nodes.yaml", "  send.failed:\n    guard: payload.activity_id == 'send'\n    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n", "", "send.failed"
 	if cut == "result_schema_changed" {
 		file, from, to, result = "tools.yaml", "properties: {delivered: {type: boolean}}", "properties: {delivered: {type: boolean}, receipt: {type: string}}", "send.succeeded"
@@ -1540,6 +1592,31 @@ func proveStrandedActivityOutcomeRefusesUpgrade[T any](t *testing.T, ctx context
 		writeReleaseFile(t, eventPath, withoutMarker)
 		defer writeReleaseFile(t, eventPath, string(events))
 	}
+	proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, result)
+}
+
+func replaceActivityUpgradeFixture(t *testing.T, source string) func() {
+	t.Helper()
+	var restore []func()
+	for _, file := range []string{"nodes.yaml", "schema.yaml", "sink/nodes.yaml", "sink/schema.yaml"} {
+		path := filepath.Join(source, file)
+		old, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rewrite := strings.NewReplacer("id: send\n", "id: replacement\n", "'send'", "'replacement'", "  send.", "  replacement.", "event: send.", "event: replacement.", "- send.", "- replacement.")
+		writeReleaseFile(t, path, rewrite.Replace(string(old)))
+		restore = append(restore, func() { writeReleaseFile(t, path, string(old)) })
+	}
+	return func() {
+		for _, reset := range restore {
+			reset()
+		}
+	}
+}
+
+func proveActivityUpgradeRefusal[T any](t *testing.T, ctx context.Context, options releaseProcessSpec, inspection storetest.ReleaseProcessReadOnlyInspection, run, hash string, prior T, readAttempt func(context.Context) (T, bool, error), wantAttempt bool, want ...string) {
+	t.Helper()
 	verify := func(args ...string) releaseCommandResult {
 		cmd := append([]string{"verify", options.Source, "--config", options.ConfigPath}, args...)
 		return runReleaseCommand(t, goldenStartupTimeout, options.WorkingDir, options.Env, "", options.BinaryPath, cmd...)
@@ -1548,16 +1625,20 @@ func proveStrandedActivityOutcomeRefusesUpgrade[T any](t *testing.T, ctx context
 		t.Fatalf("candidate is not independently valid: %v\n%s", portable.err, portable.output)
 	}
 	requireRefusal := func(err error, output string) {
-		if err == nil || !strings.Contains(output, "run "+run) || !strings.Contains(output, "activity send") ||
-			!strings.Contains(output, result) || !strings.Contains(output, ".yaml:") {
+		if err == nil || !strings.Contains(output, "run "+run) || !strings.Contains(output, "activity send") || !strings.Contains(output, ".yaml:") {
 			t.Fatalf("expected the exact stranded outcome and location: %v\n%s", err, output)
+		}
+		for _, fact := range want {
+			if !strings.Contains(output, fact) {
+				t.Fatalf("upgrade refusal omitted %q: %s", fact, output)
+			}
 		}
 	}
 	report := verify()
 	requireRefusal(report.err, report.output)
 	refused := startReleaseServe(t, options)
 	requireRefusal(refused.waitReady(ctx), refused.output.String())
-	if actual, found, err := readAttempt(ctx); err != nil || !found || !reflect.DeepEqual(prior, actual) {
+	if actual, found, err := readAttempt(ctx); err != nil || found != wantAttempt || !reflect.DeepEqual(prior, actual) {
 		t.Fatalf("upgrade refusal changed the original attempt: found=%t, err=%v", found, err)
 	}
 	rows, err := storetest.DecodeSelectedForkSnapshotRows(providerCrashFullRows(t, inspection)["runs"])
