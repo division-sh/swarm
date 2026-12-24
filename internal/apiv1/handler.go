@@ -332,18 +332,21 @@ func (h *Handler) dispatchPrepared(ctx context.Context, req Request) rpcResponse
 
 func (h *Handler) responseFromResult(req Request, result any, err error) rpcResponse {
 	if err != nil {
-		var appErr *ApplicationError
-		if errors.As(err, &appErr) && appErr != nil {
-			return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: h.applicationError(appErr.Code, req.CorrelationID, appErr.Retryable, appErr.Details)}
-		}
-		var paramsErr *InvalidParamsError
-		if errors.As(err, &paramsErr) && paramsErr != nil {
-			return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: invalidParams(req.CorrelationID, paramsErr.Details)}
+		notice, _ := err.(*runForkReportedRefusal)
+		if notice == nil {
+			var appErr *ApplicationError
+			if errors.As(err, &appErr) && appErr != nil {
+				return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: h.applicationError(appErr.Code, req.CorrelationID, appErr.Retryable, appErr.Details)}
+			}
+			var paramsErr *InvalidParamsError
+			if errors.As(err, &paramsErr) && paramsErr != nil {
+				return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: invalidParams(req.CorrelationID, paramsErr.Details)}
+			}
 		}
 		failure := runtimefailures.Normalize(err, "api", strings.TrimSpace(req.Method))
 		h.logInternalFallback(req, failure, err)
 		details := map[string]any{"failure": failure}
-		if notice, ok := err.(*runForkReportedRefusal); ok {
+		if notice != nil && notice.remediation != "" {
 			details["remediation"] = notice.remediation
 			details["reasons"] = notice.reasons
 		}

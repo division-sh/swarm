@@ -92,15 +92,39 @@ func (o SelectedContractExecutionOwner) materializePreparedWithSourceStatus(ctx 
 	if err != nil {
 		committed, ok := isolatedSelectedForkMaterializationCommit(err)
 		if !ok {
-			return runfork.RunForkMaterialization{}, false, err
+			if p.forkOperation == nil || isolatedSelectedForkOperationReplay(err) != nil {
+				return runfork.RunForkMaterialization{}, false, err
+			}
+			return o.readBackUnacknowledgedMaterialization(context.WithoutCancel(ctx), p, entry, err)
 		}
 		result = committed
 	}
 	if bindingErr := requireExactSelectedForkMaterialization(req, result); bindingErr != nil {
-		return runfork.RunForkMaterialization{}, false, errors.Join(err, bindingErr)
+		return o.readBackUnacknowledgedMaterialization(context.WithoutCancel(ctx), p, entry, errors.Join(err, bindingErr))
 	}
 	entry.binding = *result.SelectedContractBinding
 	return result, true, err
+}
+
+// The admission lock remains held until this exact child is registered. An
+// unknown materialization ACK must not let same-key replay take its custody.
+func (o SelectedContractExecutionOwner) readBackUnacknowledgedMaterialization(ctx context.Context, p *PreparedSelectedFork, entry *selectedForkContext, cause error) (runfork.RunForkMaterialization, bool, error) {
+	if p.forkOperation == nil {
+		return runfork.RunForkMaterialization{}, false, cause
+	}
+	record, found, err := o.ports.fork.LoadForkOperationByID(ctx, p.forkOperation.OperationID)
+	if !found || err != nil || record.Status != runfork.ForkOperationMaterialized {
+		return runfork.RunForkMaterialization{}, false, errors.Join(cause, err)
+	}
+	if err := validateObservedSelectedForkOperation(record, *p.forkOperation); err != nil {
+		return runfork.RunForkMaterialization{}, false, errors.Join(cause, err)
+	}
+	binding, err := o.ports.fork.RequireRunForkSelectedContractBinding(ctx, record.ForkRunID)
+	if err != nil || binding.BindingID != record.BindingID {
+		return runfork.RunForkMaterialization{}, false, errors.Join(cause, err, errors.New("unacknowledged fork lacks its exact materialized binding"))
+	}
+	entry.binding = binding
+	return runfork.RunForkMaterialization{ForkRunID: record.ForkRunID, SelectedContractBinding: &binding}, false, cause
 }
 
 func (o SelectedContractExecutionOwner) requirePreparationProcess(ctx context.Context, supplied startupownership.ProcessCapability) error {

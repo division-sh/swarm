@@ -263,3 +263,24 @@ func TestForkRefusalKeepsUnderlyingReasonsThroughAPIMapping(t *testing.T) {
 		t.Fatalf("refusal details = %#v, want %q", details, want)
 	}
 }
+
+func TestForkEndReadbackControlsRefusalInsteadOfAnInnerError(t *testing.T) {
+	req := Request{Method: "run.fork", Params: map[string]any{"source_run_id": runForkTestSourceRunID}}
+	cause := errors.Join(context.DeadlineExceeded, NewApplicationError(BundleUnavailableCode, false, nil))
+	failure := runfork.NewPreactivationFailure(cause)
+	for _, status := range []runfork.ForkOperationStatus{runfork.ForkOperationFailed, runfork.ForkOperationMaterialized} {
+		t.Run(string(status), func(t *testing.T) {
+			got := reportEndedFork(t.Context(), req, RunForkHandlerOptions{}, runfork.ForkOperationRecord{Status: status, Failure: &failure}, cause)
+			if status == runfork.ForkOperationMaterialized {
+				if got != nil {
+					t.Fatal("materialization alone is not a recorded failure")
+				}
+				got = unconfirmedMaterializedFork(runForkParams{SourceRunID: runForkTestSourceRunID}, cause)
+			}
+			reply := (&Handler{}).responseFromResult(req, nil, got)
+			if reply.Error == nil || reply.Error.Code != codeInternalError {
+				t.Fatalf("inner application error overrode fork disposition: %+v", reply.Error)
+			}
+		})
+	}
+}
