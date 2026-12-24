@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -156,6 +157,11 @@ func proveStaleDelivery(t *testing.T, backend servedparity.Backend, kind string)
 	hold.Store(true)
 	done := make(chan publicationAuditHTTPResult, 1)
 	go func() { done <- publicationAuditHTTP(t.Context(), h.rpcEndpoint(), params("evidence.old", "a", 2)) }()
+	release := sync.OnceValue(func() publicationAuditHTTPResult {
+		audit.releaseOnce.Do(func() { close(audit.release) })
+		return <-done
+	})
+	defer release()
 	select {
 	case <-audit.entered:
 	case <-time.After(serveRuntimeReadyTimeout):
@@ -163,8 +169,7 @@ func proveStaleDelivery(t *testing.T, backend servedparity.Backend, kind string)
 	}
 	waitProviderResumeSeedDelivery(t, h.rpcEndpoint(), send("evidence.close", "a", 3))
 	waitProviderResumeSeedDelivery(t, h.rpcEndpoint(), send("evidence.open", "a", 6))
-	audit.releaseOnce.Do(func() { close(audit.release) })
-	result := <-done
+	result := release()
 	var published servedEventPublishRPCResult
 	if result.err != nil || result.rpcError != nil || json.Unmarshal(result.result, &published) != nil || published.EventID == "" {
 		t.Fatalf("old publication: %v %s", result.err, result.rpcError)

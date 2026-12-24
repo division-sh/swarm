@@ -20,7 +20,7 @@ import (
 
 func TestCreatingPredecessorAdmissionBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, scenario := range []string{"pending", "claimed", "retry", "delivered", "dead_letter", "no_delivery", "different_sender", "missing_receipt", "stale_life"} {
+		for _, scenario := range []string{"pending", "claimed", "retry", "delivered", "dead_letter", "no_delivery", "different_sender", "missing_receipt", "stale_life", "future_life"} {
 			t.Run(backend+"/"+scenario, func(t *testing.T) {
 				f := newReceiverConfigActivationFixtureWithAgents(t, backend, false)
 				f.constructKeylessRoot(t)
@@ -79,11 +79,17 @@ func TestCreatingPredecessorAdmissionBothStores(t *testing.T) {
 				if err := insertCanonicalEventRecordFixture(ctx, f.store, follower); err != nil {
 					t.Fatal(err)
 				}
+				if scenario == "future_life" {
+					route.Target, err = route.Target.WithLife(2)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
 				if err := commitDeliveryObligationFixture(ctx, store, follower, route); err != nil {
 					t.Fatal(err)
 				}
 				before := loadDeliverySnapshotFixture(t, ctx, store, follower.ID(), route)
-				if scenario == "missing_receipt" || scenario == "stale_life" {
+				if scenario == "missing_receipt" || scenario == "stale_life" || scenario == "future_life" {
 					if scenario == "stale_life" {
 						if _, err := f.db.ExecContext(ctx, `UPDATE flow_instances SET life=2 WHERE run_id=$1 AND instance_path=$2`, creator.RunID(), plan.Identity.InstancePath); err != nil {
 							t.Fatal(err)
@@ -97,7 +103,7 @@ func TestCreatingPredecessorAdmissionBothStores(t *testing.T) {
 						if err := adapter.CommitPipelineHandoff(txctx, attempt, follower.ID()); err != nil {
 							return err
 						}
-						if scenario == "stale_life" {
+						if scenario != "missing_receipt" {
 							return nil
 						}
 						return pipelinepersistence.RemoveReceiverConstructionReceiptForTest(txctx, attempt, flowidentity.RunScopedFlowInstance{RunID: creator.RunID(), Route: plan.Identity.Route()}, plan.Identity.EntityID)
@@ -106,6 +112,8 @@ func TestCreatingPredecessorAdmissionBothStores(t *testing.T) {
 						t.Fatal(err)
 					}
 					before = loadDeliverySnapshotFixture(t, ctx, store, follower.ID(), route)
+				}
+				if scenario == "missing_receipt" || scenario == "future_life" {
 					batch, err := store.ObserveDeliveryContinuations(ctx, before.Authority, []string{before.DeliveryID})
 					if err != nil || len(batch) != 1 || batch[0].Disposition != deliverylifecycle.ClaimInvariantInvalid || batch[0].Invariant == nil {
 						t.Fatalf("missing native receipt was admitted by batch: %+v err=%v", batch, err)
@@ -118,7 +126,7 @@ func TestCreatingPredecessorAdmissionBothStores(t *testing.T) {
 					if err != nil || claim.Disposition != deliverylifecycle.ClaimInvariantInvalid || claim.Invariant == nil {
 						t.Fatalf("missing native receipt was admitted by direct claim: %+v err=%v", claim, err)
 					}
-					if scenario == "stale_life" {
+					if scenario == "future_life" {
 						for _, refusal := range []error{batch[0].Invariant, observation.Invariant, claim.Invariant} {
 							if envelope, typed := failures.EnvelopeFromError(refusal); !typed || envelope.Class != failures.ClassStaleArrival || envelope.Detail.Code != "instance_restarted" {
 								t.Fatalf("predecessor read lost captured-life refusal: %v", refusal)
@@ -159,6 +167,22 @@ func TestCreatingPredecessorAdmissionBothStores(t *testing.T) {
 					observation, err := store.ObserveDeliveryContinuation(ctx, before.Authority, before.DeliveryID)
 					if err != nil || observation.Disposition != want {
 						t.Fatalf("durable %s observation: %+v err=%v", scenario, observation, err)
+					}
+				}
+				if scenario == "stale_life" {
+					page, err := store.ScanDeliveryContinuations(ctx, before.Authority, deliverylifecycle.ContinuationCursor{}, 64)
+					if err != nil {
+						t.Fatal(err)
+					}
+					found := false
+					for _, item := range page.Items {
+						if item.DeliveryID == before.DeliveryID {
+							found = item.Disposition == deliverylifecycle.ClaimAcquired && item.Invariant == nil
+						}
+					}
+					after, err := store.Snapshot(ctx, before.DeliveryID)
+					if !found || err != nil || !reflect.DeepEqual(before, after) {
+						t.Fatalf("older life was not eligible or observation mutated it: %+v err=%v", page, err)
 					}
 				}
 				claim, err := store.ClaimDelivery(ctx, before.Authority, follower, route)
@@ -217,8 +241,10 @@ func TestCreatingPredecessorAdmissionBothStores(t *testing.T) {
 				if !ok || acquired.Claim.Version() != 1 {
 					t.Fatalf("released follower did not get its own first claim: %+v", claim)
 				}
-				if _, err := store.SettleSuccess(ctx, acquired.Claim, nil, 0, deliverylifecycle.NotApplicableHandlerRuleSelection()); err != nil {
-					t.Fatal(err)
+				if scenario != "stale_life" {
+					if _, err := store.SettleSuccess(ctx, acquired.Claim, nil, 0, deliverylifecycle.NotApplicableHandlerRuleSelection()); err != nil {
+						t.Fatal(err)
+					}
 				}
 			})
 		}
