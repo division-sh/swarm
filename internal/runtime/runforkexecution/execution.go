@@ -165,7 +165,7 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 	fresh := req.Recovery == nil && forkOperation != nil
 	cleanup := func(err error) error {
 		if fresh {
-			return err
+			return runfork.MarkForkFailureSeat(err, runfork.ForkPrepareChild)
 		}
 		return prepared.cleanupExecutionFailure(ctx, ports.fork, materialization.ForkRunID, forkOperation, err)
 	}
@@ -242,7 +242,7 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 	}
 	if err := container.PrepareAttachment(ctx); err != nil {
 		if fresh {
-			return result, err
+			return result, runfork.MarkForkFailureSeat(err, runfork.ForkAttachChild)
 		}
 		acknowledged, authorityErr := container.Fail(ctx, err)
 		err = errors.Join(err, authorityErr)

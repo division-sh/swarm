@@ -45,42 +45,33 @@ func WithForkPublicationFailureForTest(ctx context.Context, selected any, claimR
 		invoke()
 		return nil
 	case *PostgresStore:
-		if claimRefused {
-			return withPostgresForkClaimRefusal(ctx, owner, invoke)
-		}
-		return withPostgresForkPublicationClash(ctx, owner, invoke)
+		return withPostgresForkWriteFault(ctx, owner, claimRefused, invoke)
 	default:
 		return fmt.Errorf("selected publication fault requires a disposable runtime store")
 	}
 }
 
-func withPostgresForkClaimRefusal(ctx context.Context, owner *PostgresStore, invoke func()) (finalErr error) {
-	if _, err := owner.backend.ExecContext(ctx, `CREATE FUNCTION test_selected_claim() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN RAISE EXCEPTION 'test selected fork write refused'; END $$;
-		CREATE TRIGGER test_selected_claim BEFORE UPDATE OF state ON run_fork_selected_contract_runtime_executions FOR EACH ROW
-		WHEN (OLD.state='prepared' AND NEW.state='running') EXECUTE FUNCTION test_selected_claim()`); err != nil {
-		return err
-	}
-	defer func() {
-		_, err := owner.backend.ExecContext(context.WithoutCancel(ctx), `DROP TRIGGER test_selected_claim ON run_fork_selected_contract_runtime_executions; DROP FUNCTION test_selected_claim()`)
-		finalErr = errors.Join(finalErr, err)
-	}()
-	invoke()
-	return nil
-}
-
-func withPostgresForkPublicationClash(ctx context.Context, owner *PostgresStore, invoke func()) (finalErr error) {
+func withPostgresForkWriteFault(ctx context.Context, owner *PostgresStore, claimRefused bool, invoke func()) (finalErr error) {
 	backend := owner.backend
-	if _, err := backend.ExecContext(ctx, `CREATE FUNCTION test_selected_replay() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN PERFORM pg_advisory_xact_lock(31410051); RETURN NEW; END $$;
-		CREATE TRIGGER test_selected_replay BEFORE INSERT ON events FOR EACH ROW
-		WHEN (NEW.event_class='selected_fork_replay') EXECUTE FUNCTION test_selected_replay()`); err != nil {
+	table, action, when := "events", "INSERT", "NEW.event_class='selected_fork_replay'"
+	body := "PERFORM pg_advisory_xact_lock(31410051); RETURN NEW;"
+	if claimRefused {
+		table, action, when = "run_fork_selected_contract_runtime_executions", "UPDATE OF state", "OLD.state='prepared' AND NEW.state='running'"
+		body = "RAISE EXCEPTION 'test selected fork write refused';"
+	}
+	if _, err := backend.ExecContext(ctx, fmt.Sprintf(`CREATE FUNCTION test_selected_replay() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN %s END $$; CREATE TRIGGER test_selected_replay BEFORE %s ON %s FOR EACH ROW
+		WHEN (%s) EXECUTE FUNCTION test_selected_replay()`, body, action, table, when)); err != nil {
 		return err
 	}
 	defer func() {
-		_, err := backend.ExecContext(context.WithoutCancel(ctx), `DROP TRIGGER test_selected_replay ON events; DROP FUNCTION test_selected_replay()`)
+		_, err := backend.ExecContext(context.WithoutCancel(ctx), `DROP TRIGGER test_selected_replay ON `+table+`; DROP FUNCTION test_selected_replay()`)
 		finalErr = errors.Join(finalErr, err)
 	}()
+	if claimRefused {
+		invoke()
+		return nil
+	}
 	holder, err := backend.BeginTx(ctx, nil)
 	if err != nil {
 		return err
