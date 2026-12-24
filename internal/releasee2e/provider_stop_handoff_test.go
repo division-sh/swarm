@@ -31,6 +31,22 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// The process journeys share the same OpenAI-compatible HTTP stand-in.
+type releaseModelRequest = llmapi.Request
+type releaseModelReply = llmapi.Reply
+type releaseModelToolCall = llmapi.ToolCall
+
+func startReleaseModel(t *testing.T, key string, respond func(releaseModelRequest) (releaseModelReply, error)) *llmapi.Server {
+	t.Helper()
+	return llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", key, respond)
+}
+
+type releaseTurnDetail struct {
+	Turn struct {
+		AssistantVisibleOutput string `json:"assistant_visible_output"`
+	} `json:"turn"`
+}
+
 func startHandedOffRestartModel(t *testing.T, holdFirstRequest func()) (string, func(string) int) {
 	t.Helper()
 	model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "restart-model-key", func(req llmapi.Request) (llmapi.Reply, error) {
@@ -748,6 +764,28 @@ func openProviderCrashInspection(t *testing.T, backend, base string, document ma
 		location = selection.String()
 	}
 	return storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
+}
+
+func retainedSessionMessages(t *testing.T, store goldenStoreSelection) []struct{ Role, Content string } {
+	t.Helper()
+	inspection, err := storetest.OpenReleaseProcessReadOnlyInspection(store.name, store.inspectionPostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inspection.Close()
+	rows, err := storetest.DecodeSelectedForkSnapshotRows(providerCrashFullRows(t, inspection)["agent_sessions"])
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("retained sessions: %d, %v", len(rows), err)
+	}
+	conversation, err := rows[0]["conversation"].Text()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []struct{ Role, Content string }
+	if err := json.Unmarshal([]byte(conversation), &messages); err != nil {
+		t.Fatal(err)
+	}
+	return messages
 }
 
 func providerCrashFullRows(t *testing.T, selected storetest.ReleaseProcessReadOnlyInspection) map[string]storetest.SelectedForkStorageTableSnapshot {

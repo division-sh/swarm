@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -81,6 +82,9 @@ func startMemory(ctx context.Context, acquirer LiveSessionAcquirer, agentID, loc
 		return nil, ConversationRecord{}, resolved, err
 	}
 	lease, hydrated, err := acquireLiveSessionAndConversation(ctx, acquirer, resolved.Identity, lockOwner)
+	if errors.Is(err, sessions.ErrSessionLeased) {
+		err = sessionAcquireFailure(err, agentID)
+	}
 	return lease, hydrated, resolved, err
 }
 

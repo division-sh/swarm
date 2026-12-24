@@ -21,6 +21,7 @@ import (
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/diaglog"
 	"github.com/division-sh/swarm/internal/runtime/executionmode"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/sessions"
 	"github.com/division-sh/swarm/tests/support/runtime/effects/effecttest"
@@ -161,6 +162,13 @@ func TestProviderRuntimesFailBeforeAgentStartedWhenExactAcquireHydrateFails(t *t
 			})
 			if _, err := runtime.StartSession(ctx, "agent-1", "system", nil); !errors.Is(err, wantErr) {
 				t.Fatalf("StartSession error = %v, want exact acquire-hydrate failure", err)
+			}
+			registry.err = sessions.ErrSessionLeased
+			runtime = construct(registry, registry, publisher)
+			_, err := runtime.StartSession(ctx, "agent-1", "system", nil)
+			failure, ok := failures.EnvelopeFromError(err)
+			if !errors.Is(err, sessions.ErrSessionLeased) || !ok || failure.Class != failures.ClassDependencyUnavailable || failure.Detail.Code != "session_currently_leased" {
+				t.Fatalf("session contention at start: %v (%+v)", err, failure)
 			}
 			if len(publisher.events) != 0 || len(publisher.marks) != 0 {
 				t.Fatalf("failed acquire published startup surface: events=%d marks=%d", len(publisher.events), len(publisher.marks))

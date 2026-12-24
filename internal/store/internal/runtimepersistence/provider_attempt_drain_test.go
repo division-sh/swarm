@@ -2,6 +2,7 @@ package runtimepersistence
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -19,9 +20,11 @@ import (
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	runtimellm "github.com/division-sh/swarm/internal/runtime/llm"
 	runtimemanager "github.com/division-sh/swarm/internal/runtime/manager"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	runtimerunquiescence "github.com/division-sh/swarm/internal/runtime/runquiescence"
+	"github.com/division-sh/swarm/internal/runtime/sessions"
 	runtimestartupownership "github.com/division-sh/swarm/internal/runtime/startupownership"
 	agentfixture "github.com/division-sh/swarm/tests/support/store/testutil/agentfixture"
 	"github.com/division-sh/swarm/tests/support/testutil"
@@ -218,6 +221,7 @@ func TestProviderAttemptDrainLifecycleTransitionRollbackParity(t *testing.T) {
 				requireDeliveryClaimPending(t, fixture, fixture.origin)
 				requireAgentLifecycleState(t, fixture, runtimemanager.AgentLifecycleRunning, fixture.authority.Normal.Generation)
 				if candidate.takeover {
+					requireTakeoverSessionGrant(t, fixture, fixture.grantID)
 					statement := `DROP TRIGGER provider_drain_rollback_proof`
 					if !fixture.sqlite {
 						statement += ` ON agent_turns`
@@ -237,6 +241,13 @@ func TestProviderAttemptDrainLifecycleTransitionRollbackParity(t *testing.T) {
 						requireProviderDrainCount(t, fixture, handle.Attempt().AttemptID, 0)
 						requireExternalAttemptState(t, fixture.db, fixture.sqlite, handle.Attempt().AttemptID, candidate.wantState)
 						requireAgentLifecycleState(t, fixture, runtimemanager.AgentLifecycleRunning, fixture.authority.Normal.Generation)
+						requireTakeoverSessionGrant(t, fixture, fixture.grantID)
+					}
+					registry := fixture.store.(sessions.Registry)
+					predecessor := runtimeeffects.WithLifecycleToken(fixture.context, fixture.authority.Normal)
+					old, err := registry.Renew(predecessor, &sessions.Lease{Identity: request.Identity, SessionID: fixture.sessionID, GrantID: fixture.grantID, LockOwner: fixture.leaseHolder, ExpiresAt: request.Now.Add(time.Minute)})
+					if err != nil || old.SessionID != fixture.sessionID || old.GrantID != fixture.grantID {
+						t.Fatalf("predecessor renewal before takeover: %+v %v", old, err)
 					}
 					result, err := takeover.CommitAgentLifecycleTransition(takeoverCtx, request)
 					if err != nil || result.Generation != request.TargetGeneration || result.ProviderDrainCount != 1 {
@@ -246,15 +257,58 @@ func TestProviderAttemptDrainLifecycleTransitionRollbackParity(t *testing.T) {
 					requireProviderDrainState(t, fixture, handle.Attempt().AttemptID, "settled")
 					requireCompletionRecoveryRows(t, fixture, handle.Attempt().AttemptID, 1, 1, 0)
 					requireOriginDeliveryOutcome(t, fixture, "dead_letter", "effect_recovery_outcome_unconfirmed")
+					requireTakeoverSessionGrant(t, fixture, "")
+					_, err = registry.Renew(predecessor, old)
+					if failure, ok := runtimefailures.As(err); !ok || failure.Failure.Class != runtimefailures.ClassLifecycleConflict || failure.Failure.Detail.Code != "lifecycle_generation_not_current" {
+						t.Fatalf("predecessor renewal after takeover: %v", err)
+					}
+					next := runtimeeffects.WithLifecycleToken(fixture.original, runtimeeffects.LifecycleToken{
+						Identity: request.Identity, AgentID: request.AgentID, RuntimeEpoch: result.RuntimeEpoch, Generation: result.Generation,
+					})
+					lease, err := registry.Acquire(next, request.Identity, "new-server")
+					if err != nil || lease.SessionID != fixture.sessionID || lease.GrantID == fixture.grantID {
+						t.Fatalf("successor did not acquire the original session: %+v %v", lease, err)
+					}
+					memory := fixture.store.(interface {
+						UpsertConversation(context.Context, *sessions.Lease, runtimellm.ConversationRecord) error
+						LoadActiveConversation(context.Context, agentmemory.Identity) (runtimellm.ConversationRecord, bool, error)
+					})
+					record := runtimellm.ConversationRecord{
+						SessionID: lease.SessionID, AgentID: request.AgentID, Identity: request.Identity, Memory: agentmemory.Plan{Enabled: true},
+						Messages: []runtimellm.Message{{Role: "assistant", Content: "successor"}}, TurnCount: 1, Status: "active",
+					}
+					if err := memory.UpsertConversation(next, lease, record); err != nil {
+						t.Fatal(err)
+					}
+					record.Messages = []runtimellm.Message{{Role: "assistant", Content: "late predecessor"}}
+					err = memory.UpsertConversation(predecessor, old, record)
+					if failure, ok := runtimefailures.As(err); !ok || failure.Failure.Class != runtimefailures.ClassLifecycleConflict || failure.Failure.Detail.Code != "lifecycle_generation_not_current" {
+						t.Fatalf("late predecessor answer: %v", err)
+					}
+					stored, found, err := memory.LoadActiveConversation(next, request.Identity)
+					if err != nil || !found || len(stored.Messages) != 1 || stored.Messages[0].Content != "successor" {
+						t.Fatalf("predecessor changed successor memory: %+v %v", stored, err)
+					}
 					again, err := takeover.CommitAgentLifecycleTransition(takeoverCtx, request)
 					if err != nil || !again.Replayed || again.TransitionID != result.TransitionID {
 						t.Fatalf("takeover replay changed the committed result: result=%+v err=%v", again, err)
 					}
 					requireCompletionRecoveryRows(t, fixture, handle.Attempt().AttemptID, 1, 1, 0)
+					requireTakeoverSessionGrant(t, fixture, lease.GrantID)
 				}
 			})
 		}
 	})
+}
+
+func requireTakeoverSessionGrant(t *testing.T, fixture completionSettlementFixture, want string) {
+	t.Helper()
+	var grant, holder sql.NullString
+	var expires any
+	err := fixture.db.QueryRow(`SELECT lease_grant_id, lease_holder, lease_expires_at FROM agent_sessions WHERE session_id=$1`, fixture.sessionID).Scan(&grant, &holder, &expires)
+	if err != nil || grant.String != want || grant.Valid != (want != "") || holder.Valid != grant.Valid || (expires != nil) != grant.Valid {
+		t.Fatalf("wrong session lease after takeover: grant=%+v holder=%+v expiry=%v err=%v", grant, holder, expires, err)
+	}
 }
 
 func providerDrainStartupTakeover(t *testing.T, fixture completionSettlementFixture) (runtimemanager.AgentLifecyclePersistence, runtimemanager.AgentLifecycleTransition) {
