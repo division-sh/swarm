@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
@@ -48,10 +49,6 @@ func InspectSelectedForkRecoveries(ctx context.Context, reader SelectedForkRecov
 		if err != nil {
 			return nil, fmt.Errorf("inspect selected fork %s: %w", entry.Binding.ForkRunID, err)
 		}
-		action, err := selectedRecoveryActionFor(evidence.Plan, entry)
-		if err != nil {
-			return nil, err
-		}
 		selected, err := loader.InspectRunForkSelectedContractSourceForRequest(ctx, SelectedContractSourceLoadRequest{
 			Responsibility: RetainedForkSource(entry.Binding.ForkRunID), BundleHash: entry.BundleHash,
 			SourceArtifactFact: fact, Selection: entry.Binding.ContractSelection,
@@ -59,20 +56,20 @@ func InspectSelectedForkRecoveries(ctx context.Context, reader SelectedForkRecov
 		if err != nil {
 			return nil, err
 		}
+		if mutationlog.StartupHeld(ctx, entry.Binding.ForkRunID) {
+			if err := validateSelectedRecoveryIdentity(evidence.Plan, entry); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		action, err := selectedRecoveryActionFor(evidence.Plan, entry)
+		if err != nil {
+			return nil, err
+		}
 		inspection := InspectedSelectedForkRecovery{Entry: entry, Evidence: evidence, SelectedSource: selected}
 		if action == selectedRecoveryResume || action == selectedRecoveryActivate {
-			original, err := loader.InspectRunForkSelectedContractSourceForRequest(ctx, SelectedContractSourceLoadRequest{
-				Responsibility: OriginalRunSource(entry.Binding.SourceRunID),
-				Selection:      runfork.RunForkContractSelection{Mode: runfork.RunForkContractSelectionModeSelectedContracts},
-			})
+			original, err := inspectRecoveryOriginalSource(ctx, loader, entry.Binding.SourceRunID)
 			if err != nil {
-				return nil, err
-			}
-			carriage, err := semanticview.CompileOriginalLoopCarriage(original.Source)
-			if err != nil {
-				return nil, err
-			}
-			if err := carriage.RequireSource(original.SourceArtifactFact.BundleHash()); err != nil {
 				return nil, err
 			}
 			inspection.OriginalSource = &original
@@ -80,4 +77,19 @@ func InspectSelectedForkRecoveries(ctx context.Context, reader SelectedForkRecov
 		inspections = append(inspections, inspection)
 	}
 	return inspections, ctx.Err()
+}
+
+func inspectRecoveryOriginalSource(ctx context.Context, loader SourceArtifactSelectedContractSourceLoader, runID string) (LoadedSelectedContractSource, error) {
+	original, err := loader.InspectRunForkSelectedContractSourceForRequest(ctx, SelectedContractSourceLoadRequest{
+		Responsibility: OriginalRunSource(runID),
+		Selection:      runfork.RunForkContractSelection{Mode: runfork.RunForkContractSelectionModeSelectedContracts},
+	})
+	if err != nil {
+		return LoadedSelectedContractSource{}, err
+	}
+	carriage, err := semanticview.CompileOriginalLoopCarriage(original.Source)
+	if err != nil {
+		return LoadedSelectedContractSource{}, err
+	}
+	return original, carriage.RequireSource(original.SourceArtifactFact.BundleHash())
 }

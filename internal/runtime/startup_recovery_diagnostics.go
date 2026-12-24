@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/diaglog"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	runtimemanager "github.com/division-sh/swarm/internal/runtime/manager"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimestanding "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	runtimetimerobligation "github.com/division-sh/swarm/internal/runtime/timerobligation"
 )
@@ -300,6 +302,22 @@ func InspectStartupRecoveryAdmission(ctx context.Context, request StartupRecover
 	return decision.detail(), decision.denialError()
 }
 
+// InspectSurvivingTimerRecoveryAdmission applies the existing recovery policy
+// after the reset owner has proved that no run-scoped executable work survives.
+// It reports no invented delivery or manager reads and grants no recovery right.
+func InspectSurvivingTimerRecoveryAdmission(ctx context.Context, obligations runtimetimerobligation.Snapshot, recoveryOnStartup bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if obligations.ObservedAt.IsZero() || len(obligations.Runs) != 0 {
+		return errors.New("reset timer admission requires a complete observation with no surviving runs")
+	}
+	return newStartupRecoveryDecisionReport(startupRecoverySnapshot{
+		RecoveryOnStartup: recoveryOnStartup, TimerObligations: obligations,
+		StartupBlockingTimers: obligations.GlobalTotals().RecoverableCount,
+	}).denialError()
+}
+
 func (rt *Runtime) inspectStartupRecoverySnapshot(ctx context.Context, observedAt time.Time) (startupRecoverySnapshot, error) {
 	if rt == nil || rt.Config == nil {
 		return startupRecoverySnapshot{}, errors.New("startup recovery inspection requires resolved runtime config")
@@ -342,6 +360,9 @@ func inspectStartupRecoverySnapshot(ctx context.Context, request StartupRecovery
 	if err != nil {
 		return snapshot, fmt.Errorf("inspect timer obligations: %w", err)
 	}
+	obligations.Runs = slices.DeleteFunc(slices.Clone(obligations.Runs), func(run runtimetimerobligation.RunObligations) bool {
+		return mutationlog.StartupHeld(ctx, run.RunID)
+	})
 	snapshot.TimerObligations = obligations
 	snapshot.StartupBlockingTimers += obligations.GlobalTotals().RecoverableCount
 	for _, run := range obligations.Runs {
@@ -421,6 +442,9 @@ func partitionDeliveryRecoveryInventory(
 		scope, err := flows.LoadRunLiveScope(ctx, run.RunID)
 		if err != nil {
 			return runtimedelivery.RecoveryInventory{}, 0, fmt.Errorf("classify flow delivery obligations for run %s: %w", run.RunID, err)
+		}
+		if mutationlog.StartupHeld(ctx, run.RunID) {
+			continue
 		}
 		if scope.Empty() {
 			blocking.Runs = append(blocking.Runs, run)

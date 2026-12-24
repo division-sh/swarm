@@ -448,6 +448,19 @@ func TestRoleScopedEntityTools_CurrentEntityEligibilityFiltersTurnSurface(t *tes
 	}}
 	bundle := loadRoleScopedEntityToolBundle(t, actor)
 	ctx, exec, _ := newEntityToolTestHarnessWithBundleAndLegacyAccess(t, actor, bundle, false)
+	source := semanticview.Wrap(bundle)
+	native := runtimetools.NativeToolAdmissionOptions{ProviderContract: llm.ClaudeCLIProviderContract()}
+	local, localCaps, admissionErr := runtimetools.PrepareActorToolAdmission(ctx, source, actor, nil, native)
+	if _, ok := localCaps.Capability("read_state"); admissionErr != nil || !ok || roleScopedToolDefinitionMap(local)["read_state"].Name != "read_state" {
+		t.Fatalf("local checks lost the entity reader: %v", admissionErr)
+	}
+	start, startCaps, admissionErr := runtimetools.PrepareActorStartupToolAdmission(ctx, source, actor, nil, native)
+	if admissionErr != nil || !reflect.DeepEqual(roleScopedToolDefinitionMap(start), roleScopedToolDefinitionMap(exec.ToolDefinitionsForActorInContext(ctx, actor))) {
+		t.Fatalf("checked tool list differs from no-entity native start: %v", admissionErr)
+	}
+	if _, visible := startCaps.Capability("read_state"); visible {
+		t.Fatal("startup advertised the entity reader without an inbound entity")
+	}
 	currentID := uuid.NewString()
 	foreignID := uuid.NewString()
 	seedEntityStateRow(t, ctx, currentID, "validation/inst-1", "state", map[string]any{

@@ -20,6 +20,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
@@ -186,10 +187,14 @@ type selectedCancellationCommitResponseCut struct {
 	cut     string
 	err     error
 	commits int
+	page    int
 }
 
 func (p *selectedCancellationCommitResponseCut) RecoverSelectedFork(ctx context.Context, request runcontrol.SelectedForkRecoveryRequest) (runfork.SelectedForkRecoveryResult, error) {
 	result, err := p.SelectedContractForkLifecycle.RecoverSelectedFork(ctx, request)
+	if p.page > 0 && len(result.PendingCancellations) > p.page {
+		result.PendingCancellations = result.PendingCancellations[:p.page]
+	}
 	if len(request.Cancellations) == 0 || len(result.CanceledTurns) == 0 || err != nil {
 		return result, err
 	}
@@ -205,9 +210,12 @@ func (p *selectedCancellationCommitResponseCut) RecoverSelectedFork(ctx context.
 }
 
 func TestSelectedCanceledOriginStartupReactionBothStores(t *testing.T) {
-	for _, backend := range []string{"sqlite", "postgres"} {
-		t.Run(backend, func(t *testing.T) {
-			selected, db, sqlite := selectedForkDiscardTestStore(t, backend)
+	for _, cell := range []struct {
+		name, backend string
+		held          bool
+	}{{"sqlite", "sqlite", false}, {"postgres", "postgres", false}, {"sqlite_held", "sqlite", true}, {"postgres_held", "postgres", true}} {
+		t.Run(cell.name, func(t *testing.T) {
+			selected, db, sqlite := selectedForkDiscardTestStore(t, cell.backend)
 			base := selectedProviderCompletionSourceForTest(t)
 			baseBundle, _ := semanticview.Bundle(base)
 			files := make(map[string]string)
@@ -215,6 +223,9 @@ func TestSelectedCanceledOriginStartupReactionBothStores(t *testing.T) {
 				files[entry.Label()] = string(entry.Bytes())
 			}
 			files["global/events.yaml"] = "test.grant_receiver:\n"
+			if cell.held {
+				files["global/nodes.yaml"] = "timeout_watch:\n  test.grant_receiver:\n    advances_to: done\n"
+			}
 			bundle := loadLifecyclePersistenceFixtureForTest(t, files)
 			source := semanticview.Wrap(bundle)
 			rooted, err := bundle.RootedSource()
@@ -285,6 +296,21 @@ func TestSelectedCanceledOriginStartupReactionBothStores(t *testing.T) {
 			}
 			if _, err := selected.(effects.TurnLifetimeStore).RequestTurnTimeout(ctx, handle.Attempt(), clock.DeadlineAt); err != nil {
 				t.Fatal(err)
+			}
+			if cell.held {
+				otherAuthority := authority
+				otherAuthority.Target = selectedProviderTarget(f)
+				other := selectedProviderClaimContext(t, effects.WithAuthority(ctx, otherAuthority), f, otherAuthority)
+				second := beginObservedCompletionForSettlementTest(t, other, "anthropic_api", "second-startup-timeout")
+				otherClock, found := second.LogicalTurnClock()
+				if !found || otherClock.TimeoutEvent == clock.TimeoutEvent {
+					t.Fatal("second timeout lacks its own admitted identity")
+				}
+				if _, err := selected.(effects.TurnLifetimeStore).RequestTurnTimeout(other, second.Attempt(), otherClock.DeadlineAt); err != nil {
+					t.Fatal(err)
+				}
+				proveHeldSelectedTimeoutRecovery(t, ctx, f, authority, map[string]*effects.Handle{clock.TimeoutEvent: handle, otherClock.TimeoutEvent: second})
+				return
 			}
 			if err := f.process.Release(ctx); err != nil {
 				t.Fatal(err)
@@ -416,6 +442,109 @@ func TestSelectedCanceledOriginStartupReactionBothStores(t *testing.T) {
 				t.Fatalf("startup restored executable predecessor: %v %v", current, err)
 			}
 		})
+	}
+}
+
+func proveHeldSelectedTimeoutRecovery(t *testing.T, predecessor context.Context, f selectedCompletionFixture, authority effects.Authority, owed map[string]*effects.Handle) {
+	t.Helper()
+	if err := f.process.Release(predecessor); err != nil {
+		t.Fatal(err)
+	}
+	process := worklifetime.NewProcess()
+	holdCtx := mutationlog.WithStartupHeldRuns(testAuthorActivityContextForBundle(f.request.DeclarationPlan.BundleHash), mutationlog.NewStartupRunHolds([]string{f.forkRun}))
+	ctx := worklifetime.WithProcess(holdCtx, process)
+	capability := selectedPreparationProcessForTest(t, f.store)
+	firstStamp, err := capability.Evidence()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loader := runforkexecution.SourceArtifactSelectedContractSourceLoader{RepoRoot: canonicalrouting.RepoRoot(t), Store: f.store.(runforkexecution.SourceArtifactSelectedContractSourceStore)}
+	environment := runforkexecution.SelectedForkRecoveryEnvironment{SourceInspector: loader, AgentRuntime: runforkexecution.SelectedContractAgentRuntimeOptions{ExecutionPosture: executionposture.Live}}
+	request := effects.NewRecoveryRequest(time.Now().UTC(), executionposture.Live)
+	fork := &selectedCancellationCommitResponseCut{SelectedContractForkLifecycle: f.store.(runforkexecution.SelectedContractForkLifecycle), page: 1}
+	owner := selectedStorePreparationOwnerWithForkForTest(t, f.store, fork)
+	if err := owner.BindSelectedProcess(ctx, process, capability); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := owner.RetireSelectedContexts(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
+	results, err := owner.RecoverSelectedForkContexts(ctx, request, environment)
+	if err != nil || len(results) != 1 || results[0].Disposition != runfork.SelectedForkRecoveryControlOnly || results[0].Continuation != nil || len(results[0].CanceledTurns) != len(owed) || len(results[0].PendingCancellations) != 0 || fork.commits != len(owed) {
+		t.Fatalf("held recovery did not drain every acknowledged page: %+v %v", results, err)
+	}
+	inspection := completionSettlementFixture{store: f.store.(completionSettlementTestStore), db: f.db, sqlite: f.sqlite, authority: authority}
+	var reactions []string
+	for _, commit := range results[0].CanceledTurns {
+		if commit.Publication == nil || commit.Validate() != nil {
+			t.Fatalf("held recovery lacks a durable reaction: %+v", commit)
+		}
+		id := commit.Publication.CommittedDurablePublicationEventID()
+		if handle := owed[id]; handle == nil || !commit.Origin.Same(handle.Attempt().Origin) {
+			t.Fatalf("held recovery substituted its timeout origin: %+v", commit)
+		} else {
+			requireExternalAttemptState(t, f.db, f.sqlite, handle.Attempt().AttemptID, effects.StateOutcomeUncertain)
+		}
+		assertCanceledReactionCount(t, ctx, inspection, id, 1)
+		assertHeldTimeoutQueue(t, ctx, f.store, id, deliverylifecycle.StatusPending)
+		reactions = append(reactions, id)
+		delete(owed, id)
+	}
+	if err := owner.RetireSelectedContexts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	process.Retire()
+	if _, err := process.Join(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := capability.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	process = worklifetime.NewProcess()
+	defer process.Retire()
+	ctx = worklifetime.WithProcess(holdCtx, process)
+	capability = selectedPreparationProcessForTest(t, f.store)
+	if stamp, err := capability.Evidence(); err != nil || stamp.AuthorityGeneration <= firstStamp.AuthorityGeneration {
+		t.Fatalf("second recovery lacks fresh native possession: %+v %v", stamp, err)
+	}
+	before := snapshotForkHistoricalExecutionTables(t, f.db, !f.sqlite)
+	second := selectedStorePreparationOwnerForTest(t, f.store)
+	if err := second.BindSelectedProcess(ctx, process, capability); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := second.RetireSelectedContexts(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
+	results, err = second.RecoverSelectedForkContexts(ctx, request, environment)
+	if err != nil || len(results) != 1 || results[0].Disposition != runfork.SelectedForkRecoveryControlOnly || len(results[0].CanceledTurns) != 0 {
+		t.Fatalf("second recovery was not a control-only no-op: %+v %v", results, err)
+	}
+	if after := snapshotForkHistoricalExecutionTables(t, f.db, !f.sqlite); !reflect.DeepEqual(before, after) {
+		t.Fatal("second recovery rewrote durable evidence")
+	}
+	result, selected, err := second.StopSelectedFork(ctx, runcontrol.TransitionRequest{RunID: f.forkRun})
+	if err != nil || !selected || result.Status != runcontrol.StatusCancelled {
+		t.Fatalf("unchanged selected stop cannot cancel held run: %+v %t %v", result, selected, err)
+	}
+	for _, id := range reactions {
+		assertHeldTimeoutQueue(t, ctx, f.store, id, deliverylifecycle.StatusDeadLetter)
+	}
+}
+
+func assertHeldTimeoutQueue(t *testing.T, ctx context.Context, selected any, event string, status deliverylifecycle.Status) {
+	t.Helper()
+	rows, err := ReadEventDeliveryDiagnosticRowsForTest(ctx, selected, event)
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("held timeout lost its delivery manifest: %+v %v", rows, err)
+	}
+	for _, row := range rows {
+		if row.Status != string(status) {
+			t.Fatalf("held timeout delivery = %s, want %s", row.Status, status)
+		}
 	}
 }
 

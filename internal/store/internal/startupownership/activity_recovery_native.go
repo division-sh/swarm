@@ -9,7 +9,9 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/store/internal/backend/activityjournal"
 	postgresevents "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/postgres"
 	sqliteevents "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/sqlite"
@@ -72,7 +74,7 @@ func recoverActivityEvidence(ctx context.Context, tx *sql.Tx, attempt *mutationp
 		}
 	}
 	grant, displaced, err := cut.proveDisplacedGrantTx(ctx, attempt, record.ExecutionBinding)
-	if err != nil || !displaced {
+	if err != nil || !displaced || mutationlog.StartupHeld(ctx, record.RunID) {
 		return absent, err
 	}
 	return reconcileDisplacedHTTPActivity(ctx, tx, attempt, dialect, record, grant.BundleHash)
@@ -108,6 +110,10 @@ func reconcileDisplacedHTTPActivity(ctx context.Context, tx *sql.Tx, attempt *mu
 	} else {
 		source, sourceErr := sourceadmission.LoadPostgresTx(ctx, tx, record.RunID, true, false)
 		bundle, err = source.BundleHash(), sourceErr
+	}
+	// This native read distinguishes an existing ended run from a failed read.
+	if inactive, ok := err.(*runlifecycle.RunNotActiveError); ok && inactive.RunID == record.RunID && inactive.State.Terminal() {
+		return absent, nil
 	}
 	if err != nil {
 		return absent, err

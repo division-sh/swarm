@@ -15,6 +15,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
@@ -32,6 +33,7 @@ import (
 type selectedRecoveryTxOwner interface {
 	MarkTerminalTx(context.Context, *mutationprotocol.Attempt, runlifecycle.TerminalRequest, *privaterunlifecycle.ChannelCardChanges) (runlifecycle.Snapshot, runlifecycle.MutationDisposition, error)
 	RecoverSelectedForkEffectsTx(context.Context, *mutationprotocol.Attempt, string, runtimeeffects.RecoveryRequest) (runtimeeffects.RecoverySummary, error)
+	QuiesceSelectedForkEffectsTx(context.Context, *mutationprotocol.Attempt, string, runtimeeffects.RecoveryRequest) (runtimeeffects.RecoverySummary, error)
 	CanResumeSelectedProviderEffectsTx(context.Context, *mutationprotocol.Attempt, string, runtimeeffects.RecoveryRequest) (bool, error)
 	HasSelectedCanceledOriginsTx(context.Context, *mutationprotocol.Attempt, string) (bool, error)
 	ListSelectedCanceledTurnRecoveriesTx(context.Context, *mutationprotocol.Attempt, string, runtimeeffects.RecoveryRequest) ([]runtimeeffects.TurnExecutionResult, error)
@@ -182,6 +184,9 @@ func (s *RunForkSQLiteOwner) RecoverSelectedFork(ctx context.Context, req runcon
 }
 
 func admitSelectedRecoveryTx(ctx context.Context, tx *sql.Tx, req runcontrol.SelectedForkRecoveryRequest, sqlite bool) error {
+	if req.ControlOnly != mutationlog.StartupHeld(ctx, req.Entry.Binding.ForkRunID) {
+		return errors.New("selected recovery does not match the boot hold")
+	}
 	if _, err := authoractivity.BundleScopeForSource(ctx, req.Entry.BundleHash); err != nil {
 		return err
 	}
@@ -376,7 +381,10 @@ func recoverSelectedForkTx(ctx context.Context, tx *sql.Tx, owner selectedRecove
 	if err != nil {
 		return result, err
 	}
-	if !record.hasExecution {
+	switch {
+	case req.ControlOnly:
+		return recoverHeldSelectedForkTx(ctx, tx, owner, attempt, req, sqlite, record)
+	case !record.hasExecution:
 		if len(req.Cancellations) != 0 {
 			return result, fmt.Errorf("selected cancellation recovery lacks predecessor execution")
 		}
@@ -451,6 +459,47 @@ func planUnexecutedSelectedRecoveryTx(ctx context.Context, tx *sql.Tx, snapshot 
 		return plan.SelectedForkRecoveryResult, err
 	}
 	return record.SelectedForkRecoveryResult, nil
+}
+
+func recoverHeldSelectedForkTx(ctx context.Context, tx *sql.Tx, owner selectedRecoveryTxOwner, attempt *mutationprotocol.Attempt, req runcontrol.SelectedForkRecoveryRequest, sqlite bool, record selectedRecoveryRecord) (runfork.SelectedForkRecoveryResult, error) {
+	result := record.SelectedForkRecoveryResult
+	result.Disposition, result.Continuation = runfork.SelectedForkRecoveryControlOnly, nil
+	if !record.hasExecution {
+		if len(req.Cancellations) != 0 {
+			return result, errors.New("held selected cancellation lacks its predecessor")
+		}
+		return result, nil
+	}
+	preparation := record.preparation
+	current, err := generationauthority.PreparedProcessCurrent(ctx, tx, preparation.Coordinates, preparation.ProcessGeneration, sqlite, false)
+	if err != nil {
+		return result, err
+	}
+	if current || preparation.ProcessGeneration >= req.Process.Generation || preparation.Coordinates.ProcessAuthorityID == req.Process.LeaseID {
+		return result, errors.New("held selected recovery requires an abandoned predecessor")
+	}
+	if err := retireSelectedRecoveryPredecessorTx(ctx, tx, result, record.state, req.Effects.Now()); err != nil {
+		return result, err
+	}
+	result.Effects, err = owner.QuiesceSelectedForkEffectsTx(ctx, attempt, result.ExecutionID, req.Effects)
+	if err != nil {
+		return result, err
+	}
+	for _, command := range req.Cancellations {
+		committed, err := owner.CommitSelectedCanceledTurnRecoveryTx(ctx, attempt, result.ExecutionID, command)
+		if err != nil {
+			return result, err
+		}
+		result.CanceledTurns = append(result.CanceledTurns, committed)
+	}
+	result.PendingCancellations, err = owner.ListSelectedCanceledTurnRecoveriesTx(ctx, attempt, result.ExecutionID, req.Effects)
+	if err != nil || len(result.PendingCancellations) != 0 {
+		return result, err
+	}
+	if pending, err := owner.HasSelectedCanceledOriginsTx(ctx, attempt, result.ExecutionID); err != nil || pending {
+		return result, errors.Join(err, errors.New("held selected recovery still owes an unread cancellation"))
+	}
+	return result, nil
 }
 
 func resumeSelectedProviderForkTx(ctx context.Context, tx *sql.Tx, owner selectedRecoveryTxOwner, attempt *mutationprotocol.Attempt, snapshot runlifecycle.Snapshot, req runcontrol.SelectedForkRecoveryRequest, sqlite bool, record selectedRecoveryRecord, pending bool) (runfork.SelectedForkRecoveryResult, bool, error) {

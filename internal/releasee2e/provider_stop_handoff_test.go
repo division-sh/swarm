@@ -28,17 +28,21 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func startHandedOffRestartModel(t *testing.T, holdFirstRequest func()) (string, func(string) int) {
+func startHandedOffRestartModel(t *testing.T, holdFirstActorRequest func()) (string, func(string) int) {
 	t.Helper()
+	var held atomic.Bool
 	model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "restart-model-key", func(req llmapi.Request) (llmapi.Reply, error) {
-		if req.Number == 1 {
-			holdFirstRequest()
+		if reply, boot := llmapi.StartupAnswer(req); boot {
+			return reply, nil
+		}
+		if held.CompareAndSwap(false, true) {
+			holdFirstActorRequest()
 		}
 		return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "fixture", Text: "restart fixture reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1}, nil
 	})
 	return model.URL, func(marker string) int {
 		calls := 0
-		for _, req := range model.Requests() {
+		for _, req := range llmapi.ActorRequests(model.Requests()) {
 			if strings.Contains(string(req.Body), marker) {
 				calls++
 			}
@@ -64,8 +68,12 @@ func TestProviderGracefulStopAndStandbyHandoffBothStores(t *testing.T) {
 				if cut.selected {
 					wantCalls++
 				}
+				var businessCalls atomic.Int32
 				provider := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "stop-test-key", func(request llmapi.Request) (llmapi.Reply, error) {
-					if request.Number == wantCalls {
+					if reply, boot := llmapi.StartupAnswer(request); boot {
+						return reply, nil
+					}
+					if int(businessCalls.Add(1)) == wantCalls {
 						entered <- struct{}{}
 						<-release
 						if expires {
@@ -326,8 +334,10 @@ func TestProviderGracefulStopAndStandbyHandoffBothStores(t *testing.T) {
 								wantTotal++
 								wantRetry++
 							}
-							if len(provider.Requests()) != wantTotal || delivery.RetryCount != wantRetry {
-								t.Fatalf("unexpected provider replay: calls=%d delivery=%+v", len(provider.Requests()), delivery)
+							requests := provider.Requests()
+							actorCalls := len(llmapi.ActorRequests(requests))
+							if actorCalls != wantTotal || len(requests)-actorCalls != 2 || delivery.RetryCount != wantRetry {
+								t.Fatalf("unexpected provider replay: actor calls=%d boot answers=%d delivery=%+v", actorCalls, len(requests)-actorCalls, delivery)
 							}
 							complete = true
 						}
@@ -386,6 +396,9 @@ func TestProviderCrashStatusMatchesNextServeBothStores(t *testing.T) {
 			var mu sync.Mutex
 			calls := make(map[string]int)
 			provider := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "crash-test-key", func(request llmapi.Request) (llmapi.Reply, error) {
+				if reply, boot := llmapi.StartupAnswer(request); boot {
+					return reply, nil
+				}
 				var input struct {
 					Model string `json:"model"`
 				}
@@ -810,7 +823,7 @@ func TestOrdinaryHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 	binary := buildReleaseBinary(t, root)
 	cutBinary := sync.OnceValue(func() string { return buildOwnedMockLifecycleBinary(t, root) })
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error"} {
+		for _, cut := range []string{"kill", "paused_shutdown", "unpublished_result", "recovery_kill", "publication_error", "held", "held_stopped"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				proveOrdinaryHTTPActivityStartupRecovery(t, binary, cutBinary, backend, cut)
 			})
@@ -837,11 +850,16 @@ func proveOrdinaryHTTPActivityStartupRecovery(t *testing.T, binary string, cutBi
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	entered, release := make(chan struct{}), make(chan struct{})
+	heldCut := cut == "held" || cut == "held_stopped"
+	wantCalls := int32(1)
+	if heldCut {
+		wantCalls = 2
+	}
+	entered, release := make(chan struct{}, wantCalls), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	var calls atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) != 1 {
+		if calls.Add(1) > wantCalls {
 			t.Error("startup recovery repeated the external request")
 			http.Error(w, "unexpected retry", http.StatusBadRequest)
 			return
@@ -852,7 +870,7 @@ func proveOrdinaryHTTPActivityStartupRecovery(t *testing.T, binary string, cutBi
 			http.Error(w, "wrong request", http.StatusBadRequest)
 			return
 		}
-		close(entered)
+		entered <- struct{}{}
 		select {
 		case <-release:
 			w.Header().Set("Content-Type", "application/json")
@@ -876,6 +894,18 @@ func proveOrdinaryHTTPActivityStartupRecovery(t *testing.T, binary string, cutBi
 		t.Fatal(err)
 	}
 	writeReleaseFile(t, events, string(declarations)+"activity.observed:\n")
+	if heldCut {
+		writeReleaseFile(t, filepath.Join(source, "state.yaml"), "verdict: text\n")
+		writeReleaseFile(t, nodes, strings.Replace(string(original), "    activity:\n", "    data_accumulation:\n      writes: [{target_field: verdict, value: '\"fitting\"'}]\n    activity:\n", 1)+
+			"    emit: {event: activity.observed}\n  activity.observed: {guard: true}\n  health.requested:\n    emit: {event: health.observed}\n")
+		writeReleaseFile(t, events, string(declarations)+"activity.observed:\nhealth.requested:\nhealth.observed:\n")
+		schema := filepath.Join(source, "schema.yaml")
+		contents, err := os.ReadFile(schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeReleaseFile(t, schema, strings.Replace(strings.Replace(string(contents), "inputs:\n", "inputs:\n  - health.requested\n", 1), "outputs:\n", "outputs:\n  - health.observed\n", 1))
+	}
 	writeReleaseFile(t, filepath.Join(source, "healthy/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
 	writeReleaseFile(t, filepath.Join(source, "healthy/schema.yaml"), "inputs: [inbound.probe.raw]\n")
 	writeReleaseFile(t, filepath.Join(source, "healthy/events.yaml"), "health.observed:\n")
@@ -957,6 +987,10 @@ event_name: {literal: raw}
 		if err := p.rpc.call(ctx, "run."+action, map[string]any{"run_id": run, "idempotency_key": action + "-3189"}, new(map[string]any)); err != nil {
 			t.Fatalf("run.%s: %v", action, err)
 		}
+	}
+	if heldCut {
+		proveHeldHTTPActivityStarts(t, ctx, backend, location, cut, p, start, run, publish, eventsOf, entered, calls.Load)
+		return
 	}
 	seed := publish(p, run, "activity.requested", "activity-seed", map[string]string{"case_id": "alpha", "message": "exact-provider-input"})
 	select {
@@ -1130,6 +1164,159 @@ event_name: {literal: raw}
 			t.Fatal(err)
 		}
 	}
+}
+
+func proveHeldHTTPActivityStarts(t *testing.T, ctx context.Context, backend, location, cut string, p *releaseServeProcess,
+	start func() *releaseServeProcess, run string,
+	publish func(*releaseServeProcess, string, string, string, map[string]string) string,
+	eventsOf func(*releaseServeProcess, string, string) []fullLifecycleEvent, entered <-chan struct{}, calls func() int32) {
+	t.Helper()
+	var fork struct {
+		RunID string `json:"fork_run_id"`
+	}
+	if err := p.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": run, "at_start": true}, &fork); err != nil || fork.RunID == "" || fork.RunID == run {
+		t.Fatalf("independent ordinary neighbor: %+v %v", fork, err)
+	}
+	inspection, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inspection.Close() })
+	open := func(id string) (fullLifecycleEvent, func(context.Context) (storetest.ServedActivityAttempt, bool, error)) {
+		seed := publish(p, id, "activity.requested", id, map[string]string{"case_id": "alpha", "message": "exact-provider-input"})
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("original activity did not reach provider")
+		}
+		requests := eventsOf(p, id, "platform.activity_requested")
+		if len(requests) != 1 || requests[0].SourceEventID != seed || requests[0].EntityID == "" {
+			t.Fatalf("missing exact request for %s: %+v", id, requests)
+		}
+		return requests[0], bindActivityRecoverySnapshot(inspection, requests[0].EventID, storetest.ReadServedActivityAttempt)
+	}
+	control := func(action, id string) {
+		if err := p.rpc.call(ctx, "run."+action, map[string]any{"run_id": id}, new(map[string]any)); err != nil {
+			t.Fatalf("run.%s %s: %v", action, id, err)
+		}
+	}
+	request, readHeld := open(fork.RunID)
+	held, found, err := readHeld(ctx)
+	if err != nil || !found || held.Status != "started" || held.ExecutionBinding.IsZero() {
+		t.Fatalf("held attempt was not open: %+v found=%t err=%v", held, found, err)
+	}
+	control("pause", fork.RunID)
+	control("continue", run)
+	_, readHealthy := open(run)
+	if err := p.killAndWait(12 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := storetest.SetStoppedReleaseRegistryVerdict(ctx, backend, location, fork.RunID, request.EntityID, "unfitting"); err != nil {
+		t.Fatal(err)
+	}
+	readRows := func() map[string][]string { return heldActivityRows(t, inspection, fork.RunID) }
+	before := readRows()
+	check := func(id string, read func(context.Context) (storetest.ServedActivityAttempt, bool, error)) storetest.ServedActivityAttempt {
+		t.Helper()
+		got, found, err := read(ctx)
+		outcomes := eventsOf(p, id, "send.failed")
+		if err != nil || !found || got.Status != "uncertain" || got.Failure == nil || got.Failure.Detail.Code != "activity_provider_outcome_uncertain" ||
+			len(outcomes) != 1 || got.ResultEventID != outcomes[0].EventID || calls() != 2 {
+			t.Fatalf("restart did not publish exactly one unknown outcome for %s: %+v outcomes=%+v found=%t err=%v calls=%d", id, got, outcomes, found, err, calls())
+		}
+		return got
+	}
+	var healthy storetest.ServedActivityAttempt
+	for boot := range 3 {
+		p = start()
+		heldAtBoot := cut == "held" || boot == 0
+		holdLine := "run " + fork.RunID + " held: stored state disagrees with run history"
+		if strings.Contains(p.output.String(), holdLine) != heldAtBoot {
+			t.Fatalf("boot %d wrong startup hold: want=%t\n%s", boot+1, heldAtBoot, p.output.String())
+		}
+		got := check(run, readHealthy)
+		if boot == 0 {
+			healthy = got
+		} else if !reflect.DeepEqual(got, healthy) {
+			t.Fatal("healthy recovery was rewritten")
+		}
+		when := fmt.Sprintf("boot-%d", boot)
+		posted := publish(p, run, "health.requested", when, map[string]string{})
+		if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
+			for _, event := range eventsOf(p, run, "health.observed") {
+				if event.SourceEventID == posted {
+					return true, nil
+				}
+			}
+			return false, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		after := readRows()
+		for table, want := range before {
+			if !reflect.DeepEqual(after[table], want) {
+				t.Fatalf("boot %d changed excluded run's %s rows", boot+1, table)
+			}
+		}
+		state := "paused"
+		if cut == "held_stopped" {
+			if boot == 0 {
+				control("stop", fork.RunID)
+				before = readRows() // Stop may change its own run and delivery rows.
+			}
+			state = "cancelled"
+		}
+		waitForFullLifecycleRunStatus(t, p.rpc, fork.RunID, state)
+		got, found, err := readHeld(ctx)
+		if err != nil || !found || !reflect.DeepEqual(got, held) || len(eventsOf(p, fork.RunID, "send.failed")) != 0 {
+			t.Fatalf("boot %d changed excluded attempt: %+v found=%t err=%v", boot+1, got, found, err)
+		}
+		if err := p.stopAndWait(12 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func heldActivityRows(t *testing.T, inspection storetest.ReleaseProcessReadOnlyInspection, id string) map[string][]string {
+	t.Helper()
+	all := providerCrashFullRows(t, inspection)
+	out := make(map[string][]string)
+	events := make(map[string]bool)
+	for _, name := range []string{"events", "runs", "run_control_state", "flow_instances", "entity_state", "entity_mutations", "run_fork_revisions", "run_fork_fact_revisions", "run_fork_revision_heads", "activity_attempts", "event_deliveries", "event_receipts"} {
+		table := all[name]
+		rows, err := storetest.DecodeSelectedForkSnapshotRows(table)
+		if err != nil {
+			t.Fatalf("observe held %s rows: %v", name, err)
+		}
+		out[name] = []string{}
+		for i, row := range rows {
+			column := "run_id"
+			if name == "event_receipts" {
+				column = "event_id"
+			}
+			if row[column].Type == "<nil>" {
+				continue
+			}
+			owner, err := row[column].Text()
+			if err != nil {
+				t.Fatalf("observe held %s owner: %v", name, err)
+			}
+			if (name == "event_receipts" && events[owner]) || (name != "event_receipts" && owner == id) {
+				out[name] = append(out[name], table.Rows[i])
+				if name == "events" {
+					event, err := row["event_id"].Text()
+					if err != nil {
+						t.Fatal(err)
+					}
+					events[event] = true
+				}
+			}
+		}
+	}
+	if len(out["runs"]) != 1 || len(out["activity_attempts"]) != 1 || len(out["entity_mutations"]) == 0 {
+		t.Fatal("held snapshot lacks its exact run, attempt or mutation history")
+	}
+	return out
 }
 
 func bindActivityRecoverySnapshot[T any](inspection storetest.ReleaseProcessReadOnlyInspection, id string, read func(context.Context, storetest.ReleaseProcessReadOnlyInspection, string) (T, bool, error)) func(context.Context) (T, bool, error) {

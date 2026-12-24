@@ -15,6 +15,7 @@ type SelectedForkRecoveryRequest struct {
 	Process       processbinding.LeaseStamp
 	Effects       effects.RecoveryRequest
 	Cancellations []effects.CanceledTurnCommand
+	ControlOnly   bool
 }
 
 func (r SelectedForkRecoveryRequest) validateCancellationCommands() error {

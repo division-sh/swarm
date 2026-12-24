@@ -16,6 +16,7 @@ import (
 	worklifetime "github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	runtimestanding "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
@@ -446,7 +447,7 @@ func (rt *Runtime) standingTargetsMutation(ctx context.Context, flowPath string,
 	if len(results) != len(selectedPlans) {
 		return nil, nil, nil, fmt.Errorf("standing target mutation returned %d results for %d plans", len(results), len(selectedPlans))
 	}
-	targets, activations := standingTargetsFromResults(fact, selectedPlans, results)
+	targets, activations := standingTargetsFromResults(ctx, fact, selectedPlans, results)
 	if prepare {
 		finish := complete
 		complete = func() error {
@@ -464,7 +465,7 @@ func (rt *Runtime) standingTargetsMutation(ctx context.Context, flowPath string,
 	return targets, activations, complete, nil
 }
 
-func standingTargetsFromResults(fact runtimecorrelation.SourceArtifactFact, selectedPlans []standingTargetPlan, results []runtimepipeline.LiveTargetMutationResult) ([]StandingTarget, []StandingActivation) {
+func standingTargetsFromResults(ctx context.Context, fact runtimecorrelation.SourceArtifactFact, selectedPlans []standingTargetPlan, results []runtimepipeline.LiveTargetMutationResult) ([]StandingTarget, []StandingActivation) {
 	targets := make([]StandingTarget, 0)
 	activations := make([]StandingActivation, 0, len(selectedPlans))
 	for i, plan := range selectedPlans {
@@ -475,11 +476,14 @@ func standingTargetsFromResults(fact runtimecorrelation.SourceArtifactFact, sele
 		if !reconciliation.Source.Matches(fact) || (reconciliation.State != runtimestanding.StateLive && reconciliation.State != runtimestanding.StatePaused) {
 			continue
 		}
-		activations = append(activations, StandingActivation{
-			BundleHash: fact.BundleHash(), FlowPath: declaration.FlowPath,
-			RunID: reconciliation.RunID, RunState: reconciliation.State, Construction: instance, Created: result.Created,
-			ParkedFork: reconciliation.RetainedForkHandoff && reconciliation.State == runtimestanding.StatePaused,
-		})
+		// Held runs retain their landing coordinates, not execution or timer work.
+		if !mutationlog.StartupHeld(ctx, reconciliation.RunID) {
+			activations = append(activations, StandingActivation{
+				BundleHash: fact.BundleHash(), FlowPath: declaration.FlowPath,
+				RunID: reconciliation.RunID, RunState: reconciliation.State, Construction: instance, Created: result.Created,
+				ParkedFork: reconciliation.RetainedForkHandoff && reconciliation.State == runtimestanding.StatePaused,
+			})
+		}
 		for _, target := range plan.targets {
 			target.BundleHash = fact.BundleHash()
 			target.RunID = reconciliation.RunID

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 )
@@ -41,8 +42,9 @@ func inspectSelectedRecoveryTx(ctx context.Context, tx *sql.Tx, snapshot runlife
 		return inspection, err
 	}
 	inspection.Plan, inspection.ExecutionState = record.SelectedForkRecoveryResult, record.state
+	held := mutationlog.StartupHeld(ctx, entry.Binding.ForkRunID)
 	if !record.hasExecution {
-		if record.Disposition == runfork.SelectedForkRecoveryResume {
+		if !held && record.Disposition == runfork.SelectedForkRecoveryResume {
 			plan, err := planSelectedRecoveryTx(ctx, tx, snapshot, record, sqlite, false)
 			inspection.Plan = plan.SelectedForkRecoveryResult
 			return inspection, err
@@ -56,6 +58,12 @@ func inspectSelectedRecoveryTx(ctx context.Context, tx *sql.Tx, snapshot runlife
 	if complete {
 		inspection.Plan = settled
 		return inspection, nil
+	}
+	if held {
+		// Check recorded recovery integrity without constructing an executable continuation.
+		plan, err := planInterruptedSelectedRecoveryTx(ctx, tx, snapshot, record)
+		inspection.Plan = plan.SelectedForkRecoveryResult
+		return inspection, err
 	}
 	// loadSelectedRecoveryRecordTx proved the original admitted preparation and
 	// its exact native binding/fingerprint. Historical observation does not gain

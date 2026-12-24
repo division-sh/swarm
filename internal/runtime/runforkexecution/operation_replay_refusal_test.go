@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	"github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/store/storetest"
@@ -34,24 +35,28 @@ func TestSelectedOperationContinuationKeepsIndependentErrors(t *testing.T) {
 
 type operationRecoveryProbe struct {
 	SelectedContractForkLifecycle
-	reads      atomic.Int32
-	recoveries atomic.Int32
-	readSecond chan struct{}
-	entered    chan struct{}
-	allow      chan struct{}
-	cause      error
-	uncertain  bool
-	readOnce   sync.Once
+	reads        atomic.Int32
+	recoveries   atomic.Int32
+	replayJoined chan struct{}
+	entered      chan struct{}
+	allow        chan struct{}
+	cause        error
+	uncertain    bool
+	readOnce     sync.Once
+	observe      func(*runfork.ForkOperationRecord)
 }
 
 func (p *operationRecoveryProbe) LoadForkOperation(ctx context.Context, actor, key, hash string) (runfork.ForkOperationRecord, bool, error) {
 	record, found, err := p.SelectedContractForkLifecycle.LoadForkOperation(ctx, actor, key, hash)
-	if p.reads.Add(1) >= 2 && p.readSecond != nil {
-		p.readOnce.Do(func() { close(p.readSecond) })
+	if p.reads.Add(1) >= 3 && p.replayJoined != nil {
+		p.readOnce.Do(func() { close(p.replayJoined) })
 	}
 	if found && err == nil && p.uncertain {
 		record.Status = runfork.ForkOperationUncertain
 		record.Failure = &runfork.ForkOperationFailure{Code: "provider_uncertain", Reason: "external outcome remains uncertain"}
+	}
+	if found && err == nil && p.observe != nil {
+		p.observe(&record)
 	}
 	return record, found, err
 }
@@ -81,7 +86,7 @@ func TestSelectedForkOwnerlessObserversShareRecoveryBothStores(t *testing.T) {
 			ctx, cancel := context.WithCancel(ctx)
 			materialized := abandonSelectedOperationPreparation(t, ctx, request)
 			probe := &operationRecoveryProbe{SelectedContractForkLifecycle: request.Owner.ports.fork,
-				readSecond: make(chan struct{}), entered: make(chan struct{}), allow: make(chan struct{})}
+				replayJoined: make(chan struct{}), entered: make(chan struct{}), allow: make(chan struct{})}
 			request.Owner.ports.fork = probe
 			type outcome struct {
 				result SelectedContractExecutionResult
@@ -117,7 +122,7 @@ func TestSelectedForkOwnerlessObserversShareRecoveryBothStores(t *testing.T) {
 			}
 			start()
 			select {
-			case <-probe.readSecond:
+			case <-probe.replayJoined:
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
@@ -130,6 +135,39 @@ func TestSelectedForkOwnerlessObserversShareRecoveryBothStores(t *testing.T) {
 			}
 			if probe.recoveries.Load() != 1 {
 				t.Fatalf("ownerless observers attached competing native recoveries: %d", probe.recoveries.Load())
+			}
+		})
+	}
+}
+
+func TestSelectedHeldReplayRefusesBeforePreparationBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx, request := ownerlessSelectedOperationFixture(t, backend)
+			child := abandonSelectedOperationPreparation(t, ctx, request)
+			contexts := request.Owner.ports.contexts
+			contexts.startupHolds = mutationlog.NewStartupRunHolds([]string{child.ForkRunID})
+			probe := &operationRecoveryProbe{SelectedContractForkLifecycle: request.Owner.ports.fork}
+			request.Owner.ports.fork = probe
+			duplicate := *request.ForkOperation
+			duplicate.OperationID = uuid.NewString()
+			request.ForkOperation = &duplicate
+			for _, cached := range []bool{false, true} {
+				probe.observe = func(record *runfork.ForkOperationRecord) {
+					if len(contexts.entries) != 0 {
+						t.Error("held replay installed preparation before immutable readback")
+					}
+					if cached {
+						point := *record.Request.ResolvedPoint
+						record.Status = runfork.ForkOperationActivated
+						record.Result = &runfork.ForkOperationResult{SourceRunID: record.Request.SourceRunID, SourceRunStatus: "paused", ForkRunID: record.ForkRunID,
+							ForkPoint: point, ForkEventID: point.EventID, ForkRunStatus: runfork.RunForkActivatedStatus, BundleHash: record.Request.TargetBundleHash}
+					}
+				}
+				replayed, err := ExecuteSelectedContractRunFork(ctx, request)
+				if !errors.Is(err, runcontrol.ErrDispatchBlocked) || replayed.Activation.Activated || probe.recoveries.Load() != 0 || len(contexts.entries) != 0 {
+					t.Fatalf("held replay cached=%t admitted: %+v %v", cached, replayed, err)
+				}
 			}
 		})
 	}

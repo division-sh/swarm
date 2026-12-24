@@ -16,6 +16,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionmode"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimepipelineobligation "github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
@@ -3145,7 +3146,7 @@ func runnablePipelinePresence(ctx context.Context,
 			}
 			for _, candidate := range page {
 				after = &candidate
-				isParked, err := parked(ctx, candidate.runID)
+				isParked, err := pipelineCandidateParked(ctx, candidate.runID, parked)
 				if err != nil {
 					return out, err
 				}
@@ -3163,6 +3164,14 @@ func runnablePipelinePresence(ctx context.Context,
 		}
 	}
 	return out, nil
+}
+
+func pipelineCandidateParked(ctx context.Context, runID string, parked func(context.Context, string) (bool, error)) (bool, error) {
+	isParked, err := parked(ctx, runID)
+	if err != nil {
+		return isParked, err
+	}
+	return isParked || mutationlog.StartupHeld(ctx, runID), nil
 }
 
 func observeRunnablePipelineCandidate(out *runtimepipelineobligation.GlobalWorkPresence, query runtimepipelineobligation.ClaimQuery, candidate pipelineCandidate) bool {

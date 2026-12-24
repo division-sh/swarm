@@ -16,6 +16,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
 	runtimemanagedcredentials "github.com/division-sh/swarm/internal/runtime/managedcredentials"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimeruncontrol "github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	runtimerunforkexecution "github.com/division-sh/swarm/internal/runtime/runforkexecution"
@@ -140,6 +141,29 @@ func constructSelectedAPICapabilities(owner *storeselected.Owner, req selectedAP
 		caps.SelectedForkProcess = family
 	}
 	return caps, nil
+}
+
+func holdDriftedStartupRuns(ctx context.Context, stores *storeselected.Owner, capability runtimestartupownership.ProcessCapability, presenter *serveLifecyclePresenter) (mutationlog.StartupRunHolds, error) {
+	drift, err := stores.InspectStartupRunDrift(ctx, capability)
+	if err != nil {
+		return mutationlog.StartupRunHolds{}, err
+	}
+	var ids []string
+	for _, item := range drift {
+		run := item.Run
+		if item.Ordinary && run.Status != runtimeruncontrol.StatusPaused {
+			state, err := stores.RuntimeDeps().RunControlStore.PauseRunControlOutcome(ctx, runtimeruncontrol.TransitionRequest{RunID: run.RunID})
+			if err != nil {
+				return mutationlog.StartupRunHolds{}, fmt.Errorf("pause drifted run %s: %w", run.RunID, err)
+			}
+			if !state.Acknowledged || state.State.RunID != run.RunID || state.State.Status != runtimeruncontrol.StatusPaused || state.State.BundleHash != run.BundleHash {
+				return mutationlog.StartupRunHolds{}, fmt.Errorf("pause of drifted run %s lacks exact commit acknowledgement", run.RunID)
+			}
+		}
+		ids = append(ids, run.RunID)
+		presenter.reportHeldRun(run.RunID)
+	}
+	return mutationlog.NewStartupRunHolds(ids), nil
 }
 
 func buildSelectedResetCoordinator(owner *storeselected.Owner, capability runtimestartupownership.ProcessCapability, supervisor *processLifecycleSupervisor, loader runtimerunforkexecution.SourceArtifactSelectedContractSourceLoader) *runtimedestructivereset.Coordinator {

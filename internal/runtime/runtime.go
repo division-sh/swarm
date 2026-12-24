@@ -56,6 +56,7 @@ import (
 	runtimemanagedcredentials "github.com/division-sh/swarm/internal/runtime/managedcredentials"
 	runtimemanager "github.com/division-sh/swarm/internal/runtime/manager"
 	runtimemcp "github.com/division-sh/swarm/internal/runtime/mcp"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	runtimepipelineobligation "github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	runtimeruncontrol "github.com/division-sh/swarm/internal/runtime/runcontrol"
@@ -87,6 +88,7 @@ type RuntimeOptions struct {
 	PublicIngressAbsent              bool
 	EnableDeclaredClockBinding       bool
 	SelfCheck                        bool
+	ProviderBootChecks               *ManagedProviderBootChecks
 	WorkspaceLifecycle               workspace.Lifecycle
 	EnableToolGateway                bool
 	ToolGatewayBinding               toolgateway.Binding
@@ -1421,6 +1423,7 @@ func newRuntime(ctx context.Context, deps RuntimeDeps) (*Runtime, error) {
 			PipelineObligations:       runtimeDeps.PipelineObligations,
 			RunBundleAvailability:     runtimeDeps.RunBundleAvailability,
 			TimerScheduler:            rt.Scheduler,
+			StartupRunHolds:           mutationlog.StartupHeldRuns(ctx),
 			GenericSchedules:          rt.GenericSchedules,
 			TimerObligationReader:     runtimeDeps.TimerObligationReader,
 			DecisionCards:             runtimeDeps.DecisionCards,
@@ -1985,7 +1988,12 @@ func (rt *Runtime) prepareStartLocked(ctx context.Context, checked *StartupSourc
 			return nil, err
 		}
 	}
-	surfaceIDs, err := ValidateManagedProviderPreflight(ctx, rt.Config, source, rt.Options.ToolGatewayBinding, rt.LLMRuntimes, rt.MCPTurns, rt.ToolExecutor, rt.Manager, preflightAuthority)
+	if checks := rt.Options.ProviderBootChecks; checks != nil {
+		if err := checks.validateWorkspace(ctx, rt.Options.WorkspaceLifecycle); err != nil {
+			return nil, err
+		}
+	}
+	surfaceIDs, err := validateManagedProviderPreflightWithChecks(ctx, rt.Config, source, rt.Options.ToolGatewayBinding, rt.LLMRuntimes, rt.MCPTurns, rt.ToolExecutor, rt.Manager, preflightAuthority, rt.Options.ProviderBootChecks, providerCredentialResolverForRuntimeOptions(rt.Options))
 	if err != nil {
 		rt.emitBootProgress(15, "mcp_tool_validation", "FAILED", err.Error())
 		return nil, fmt.Errorf("claude runtime mcp validation failed: %w", err)

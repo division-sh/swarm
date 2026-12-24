@@ -100,6 +100,14 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		if err := json.Unmarshal(request.Body, &body); err != nil {
 			return llmapi.Reply{}, err
 		}
+		if reply, boot := llmapi.StartupAnswer(request); boot {
+			switch body.Model {
+			case "memory", "retry", "dead", "unused-investigator":
+				return reply, nil
+			default:
+				return llmapi.Reply{}, fmt.Errorf("unexpected startup model %q", body.Model)
+			}
+		}
 		mu.Lock()
 		counts[body.Model]++
 		ordinal := counts[body.Model]
@@ -150,7 +158,7 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	s.spec = releaseProcessSpec{BinaryPath: binary, WorkingDir: root, ConfigPath: config, Source: source, Store: store.name,
 		TokenFile: "api-token", Token: goldenAPIToken, Env: env, DefaultExecutionSelection: true, ShutdownGrace: goldenShutdownGrace,
 		RedactValues: []string{"joined-model-key", "joined-bot-token", "joined-signing-secret"}}
-	verified := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, "verify", source, "--config", config, "--portable", "--json")
+	verified := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, "verify", source, "--config", config, "--json")
 	assertFullLifecycleVerifySuccess(t, verified)
 	s.start()
 	t.Cleanup(func() {
@@ -246,13 +254,13 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		if err := <-stopped; err != nil {
 			t.Fatalf("accepted provider work failed graceful drain: %v\n%s", err, s.process.output.String())
 		}
-		s.start()
+		s.start("memory", "retry", "dead", "unused-investigator")
 	case "kill":
 		if err := s.process.killAndWait(5 * time.Second); err != nil {
 			t.Fatal(err)
 		}
 		unblock()
-		s.start()
+		s.start("memory", "retry", "dead", "unused-investigator")
 	}
 	after, err := readNumericFeed(ctx, s.process.rpc, s.runID)
 	if err != nil || after.Key != feed.Key || after.Cursor != feed.Cursor || after.Owed != feed.Owed || after.BundleHash != feed.BundleHash || after.Status != feed.Status {
@@ -361,10 +369,24 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	return result
 }
 
-func (s *joinedRetainedScenario) start() {
+func (s *joinedRetainedScenario) start(wantModels ...string) {
+	before := len(s.model.Requests())
 	s.process = startReleaseServe(s.t, s.spec)
 	if err := s.process.waitReady(s.ctx); err != nil {
 		s.t.Fatalf("joined scenario readiness: %v\n%s", err, s.process.output.String())
+	}
+	modelCalls := map[string]int{}
+	for _, request := range s.model.Requests()[before:] {
+		if answer, startup := llmapi.StartupAnswer(request); startup {
+			modelCalls[answer.Model]++
+		}
+	}
+	want := make(map[string]int, len(wantModels))
+	for _, model := range wantModels {
+		want[model] = 1
+	}
+	if !reflect.DeepEqual(modelCalls, want) {
+		s.t.Fatalf("startup model requests = %v, want %v", modelCalls, want)
 	}
 }
 
@@ -706,7 +728,7 @@ func (s *joinedRetainedScenario) memoryTranscript() []any {
 	s.t.Helper()
 	var transcript []any
 	var recorded [][]any
-	for _, request := range s.model.Requests() {
+	for _, request := range llmapi.ActorRequests(s.model.Requests()) {
 		body := joinedDecode(s.t, request.Body).(map[string]any)
 		if body["model"] == "memory" {
 			recorded = append(recorded, body["messages"].([]any))

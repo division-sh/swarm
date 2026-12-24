@@ -3,6 +3,7 @@ package effectpersistence
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/timeridentity"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/mutationlog"
 )
 
 type canceledTurnRecoveryRow struct {
@@ -24,7 +26,7 @@ type canceledTurnRecoveryRow struct {
 }
 
 func listCanceledTurnRecoveries(ctx context.Context, tx *sql.Tx, postgres bool, delivery providerDrainDeliveryOwner, directives providerDrainDirectiveOwner, request runtimeeffects.RecoveryRequest, selectedExecutionID string) ([]runtimeeffects.TurnExecutionResult, error) {
-	pending, err := loadCanceledTurnRecoveryRowsTx(ctx, tx, selectedExecutionID)
+	pending, err := loadCanceledTurnRecoveryRowsTx(ctx, tx, postgres, selectedExecutionID)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +38,7 @@ func listCanceledTurnRecoveries(ctx context.Context, tx *sql.Tx, postgres bool, 
 	if err != nil {
 		return nil, err
 	}
-	current, err := loadCanceledTurnRecoveryRowsTx(ctx, tx, selectedExecutionID)
+	current, err := loadCanceledTurnRecoveryRowsTx(ctx, tx, postgres, selectedExecutionID)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +69,7 @@ func listCanceledTurnRecoveries(ctx context.Context, tx *sql.Tx, postgres bool, 
 	return turns, nil
 }
 
-func loadCanceledTurnRecoveryRowsTx(ctx context.Context, tx *sql.Tx, selectedExecutionID string) ([]canceledTurnRecoveryRow, error) {
+func loadCanceledTurnRecoveryRowsTx(ctx context.Context, tx *sql.Tx, postgres bool, selectedExecutionID string) ([]canceledTurnRecoveryRow, error) {
 	// The normal snapshot excludes selected possession. The selected owner alone
 	// supplies an exact execution scope after fencing its predecessor.
 	scope := `(o.authority_kind='normal_agent' OR (o.operation_id IS NULL AND
@@ -77,6 +79,18 @@ func loadCanceledTurnRecoveryRowsTx(ctx context.Context, tx *sql.Tx, selectedExe
 	if selectedExecutionID != "" {
 		scope = `t.run_id=(SELECT fork_run_id FROM run_fork_selected_contract_runtime_executions WHERE execution_id=$1)`
 		args = []any{selectedExecutionID}
+	} else if ids := mutationlog.StartupHeldRuns(ctx).IDs(); len(ids) != 0 {
+		// Exclude exact held IDs before the page limit, not after reading it.
+		encoded, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		if postgres {
+			scope += ` AND CAST(t.run_id AS TEXT) NOT IN (SELECT jsonb_array_elements_text(CAST($1 AS jsonb)))`
+		} else {
+			scope += ` AND t.run_id NOT IN (SELECT value FROM json_each($1))`
+		}
+		args = []any{string(encoded)}
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT CAST(t.turn_id AS TEXT),CAST(t.admitted_attempt_id AS TEXT),CAST(t.current_attempt_id AS TEXT),CAST(t.first_attempt_id AS TEXT),CAST(t.run_id AS TEXT),t.agent_id,t.flow_instance,
 		t.bound_ns,t.bound_emit,CAST(t.timeout_event_id AS TEXT),t.first_launched_at,t.cancel_reason,CAST(t.cancel_cause_event_id AS TEXT),t.cancel_requested_at,CAST(t.origin_evidence AS TEXT)
