@@ -12,9 +12,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/division-sh/swarm/internal/runtime/genericschedule"
-	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
 func TestPausedStartupBreakerDispatchBothStores(t *testing.T) {
@@ -40,7 +37,7 @@ func TestPausedStartupBreakerDispatchBothStores(t *testing.T) {
 					fmt.Fprint(w, `{"error":{"message":"provider refused","type":"invalid_request_error","code":"invalid_api_key"}}`)
 					return
 				}
-				_ = llmapi.WriteReply(w, llmapi.OpenAICompatible, llmapi.Reply{ID: fmt.Sprint(n), Model: "fixture", Text: "reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1})
+				writePausedModelReply(w, n)
 			}))
 			t.Cleanup(model.Close)
 			defer release()
@@ -199,7 +196,7 @@ schedules:
 				if err != nil {
 					return false, err
 				}
-				ticks, slugs := map[string]bool{}, map[string]bool{}
+				slugs := map[string]bool{}
 				for _, e := range events {
 					if e.EventName != "company.registered" && e.EventName != "poll.tick" && e.EventID != waiting {
 						continue
@@ -217,14 +214,10 @@ schedules:
 						}
 						slugs[slug] = true
 					}
-					if e.EventName == "poll.tick" {
-						ticks[e.EventID] = true
-					}
 				}
-				for due := next; !due.After(until); due = due.Add(cadence) {
-					if !ticks[genericschedule.OccurrenceEventID(fmt.Sprint(clock["activation_id"]), due)] {
-						return false, nil
-					}
+				ticks, complete, err := pausedDueTicks(events, clock, next, until, cadence, true)
+				if err != nil || !complete {
+					return false, err
 				}
 				if len(slugs) == 100 && calls.Load() == 2 && countFullLifecycleEvents(events, "platform.stage_timer") == 1 {
 					for _, e := range events {
@@ -237,7 +230,7 @@ schedules:
 							t.Logf("stage after restart: %+v", current)
 						}
 					}
-					t.Logf("restart: %d distinct delivered rows, %d delivered ticks, %d calls", len(slugs), len(ticks), calls.Load())
+					t.Logf("restart: %d distinct delivered rows, %d ticks, %d calls", len(slugs), ticks, calls.Load())
 					return true, nil
 				}
 				return false, nil
