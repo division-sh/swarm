@@ -150,7 +150,7 @@ func admitDirectoryFD(fd int, prefix string, resource bool, state *admissionStat
 				}
 				childResource = true
 			} else if err := ValidateFlowSegment(name); err != nil {
-				return fmt.Errorf("unclassified source directory %q: %w", label, err)
+				return fmt.Errorf("Swarm doesn't know the folder %q; a folder here is a flow, or one such as docs/ or tests/, so keep editor and tool folders outside this folder (unclassified source directory %q: %w)", label, label, err)
 			}
 			childFD, err := openChildDirectory(fd, name, label)
 			if err != nil {

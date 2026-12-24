@@ -638,11 +638,11 @@ func (c *checkerContext) appendInvalidExecutableNodeFindings(record runtimecontr
 func appendAgentMemoryFindings(findings []Finding, scopeLabel string, proof semanticview.AgentMemoryProof, agentID string, agent runtimecontracts.AgentRegistryEntry) []Finding {
 	agentLabel := scopedObjectLabel(scopeLabel, agentID)
 
-	if agent.MemoryPlan.Enabled && strings.TrimSpace(proof.OwningFlowID) == "" {
+	if owner := strings.TrimSpace(proof.OwningFlowID); agent.MemoryPlan.Enabled && (owner == "" || owner == ".") {
 		return append(findings, Finding{
 			CheckID:  "invalid_field_detection",
 			Severity: "error",
-			Message:  fmt.Sprintf("agent %s memory true requires a flow-scoped declaration", agentLabel),
+			Message:  fmt.Sprintf("agent %s has `memory: true`, which only works in a flow below the top of the project; move the agent into a flow in its own folder and connect it, or remove `memory: true` (memory true requires a flow-instance owner)", agentLabel),
 			Location: agentLabel,
 		})
 	}

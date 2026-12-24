@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"embed"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	swarmassets "github.com/division-sh/swarm"
@@ -112,6 +115,12 @@ func acquireScaffoldPackage(ctx context.Context, root InvocationRoot, name strin
 		return pkg, false, err
 	}
 	pkg, err := acquireHivePackage(ctx, name, version)
+	var missing *packartifact.HiveNameError
+	var unreachable *packartifact.HiveFetchError
+	if errors.As(err, &missing) || errors.As(err, &unreachable) {
+		starters := slices.Sorted(maps.Keys(admittedArchetypes))
+		err = fmt.Errorf("no starter named %q comes with this Swarm; the starters are %s\nIt was looked for in the Hive too: %w", name, strings.Join(starters, ", "), err)
+	}
 	return pkg, false, err
 }
 

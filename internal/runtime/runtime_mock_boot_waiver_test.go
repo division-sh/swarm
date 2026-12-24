@@ -49,6 +49,10 @@ func TestCommandLiveStartupRequiresCredentialDespiteSourceDoubles(t *testing.T) 
 	if !ok || failure.Failure.Class != runtimefailures.ClassAuthenticationNeeded || failure.Failure.Detail.Code != "provider_credential_missing" {
 		t.Fatalf("error = %v, want typed provider_credential_missing preserved", err)
 	}
+	shown := selectedBackendCredentialError(err).Error()
+	if !strings.HasPrefix(shown, "ANTHROPIC_API_KEY is required for ") || !strings.Contains(shown, "store it with `swarm secrets set ANTHROPIC_API_KEY`") || !strings.Contains(shown, "provider_credential_missing") {
+		t.Fatalf("startup error = %q, want the missing key and its command before the code", shown)
+	}
 }
 
 func TestValidateSelectedBackendCredentialForDeclaredAgents_UnmockedAgentWithCredentialPasses(t *testing.T) {

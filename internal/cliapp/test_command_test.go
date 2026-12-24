@@ -977,7 +977,7 @@ steps:
 	if code != scenarioTestExitValidation {
 		t.Fatalf("code = %d, want %d stdout=%s stderr=%s", code, scenarioTestExitValidation, stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stderr.String(), `unclassified source file "private.yaml"`) {
+	if !strings.Contains(stderr.String(), `Swarm doesn't know the file "private.yaml"; put notes in docs/, sample messages in tests/`) || !strings.Contains(stderr.String(), `unclassified source file "private.yaml"`) {
 		t.Fatalf("stderr = %q, want source-admission classification failure", stderr.String())
 	}
 }

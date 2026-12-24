@@ -3,6 +3,7 @@ package cliapp
 import (
 	"bytes"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -225,5 +226,14 @@ func TestScaffoldRejectsUnadmittedArchetype(t *testing.T) {
 	root := mustInvocationRootForTest(t.TempDir())
 	if err := scaffoldArchetype(root, &bytes.Buffer{}, "approval-gate@1.0.0", root.Resolve("approval")); err == nil || !strings.Contains(err.Error(), "version pins are not supported") {
 		t.Fatalf("unadmitted archetype error = %v", err)
+	}
+	originalTransport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+	http.DefaultTransport = hiveIndexTransport(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}, nil
+	})
+	err := scaffoldArchetype(root, &bytes.Buffer{}, "hello-wrold", "")
+	if err == nil || !strings.HasPrefix(err.Error(), `no starter named "hello-wrold" comes with this Swarm; the starters are webhook-responder, whatsapp-receptionist, zero-agent-automation`) || !strings.Contains(err.Error(), "Could not reach the Hive") {
+		t.Fatalf("unknown starter error = %v", err)
 	}
 }

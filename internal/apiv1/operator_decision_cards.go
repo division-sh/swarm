@@ -401,7 +401,7 @@ func pausedDecisionCardSourceError(ctx context.Context, opts DecisionCardHandler
 		return err
 	}
 	if details, ok := unavailable.Details.(map[string]any); ok {
-		details["message"] = fmt.Sprintf("run %s is paused; run `swarm run continue %s` to load its source before deciding this card", card.RunID, card.RunID)
+		details["message"] = fmt.Sprintf("run %s is paused; run `swarm control continue %s` to load its source before deciding this card", card.RunID, card.RunID)
 	}
 	return err
 }

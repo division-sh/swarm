@@ -85,7 +85,7 @@ func TestPausedAcceptedTimerAndDecisionPublicBothStores(t *testing.T) {
 							t.Fatalf("paused unloaded card refusal = %+v", response)
 						}
 						details, _ := response.Error.Data["details"].(map[string]any)
-						if details["cause"] != runtimepkg.RuntimeContextCauseUnloaded || !strings.Contains(fmt.Sprint(details["message"]), "swarm run continue "+created.RunID) {
+						if details["cause"] != runtimepkg.RuntimeContextCauseUnloaded || !strings.Contains(fmt.Sprint(details["message"]), "swarm control continue "+created.RunID) {
 							t.Fatalf("paused unloaded card guidance = %#v", details)
 						}
 						var retained struct {

@@ -110,7 +110,7 @@ func eventPublicationNoLiveRun(ctx context.Context, runs RunReadStore, scope run
 			}
 			if header.Status == "paused" {
 				details["reason"], details["run_id"] = "all_runs_paused", header.RunID
-				details["remediation"] = "swarm run continue " + header.RunID
+				details["remediation"] = "swarm control continue " + header.RunID
 			} else if details["reason"] == "no_run_yet" {
 				details["reason"] = "all_runs_ended"
 			}

@@ -96,9 +96,9 @@ func acquireHivePackage(ctx context.Context, name, version string) (packartifact
 			}
 		}
 		if best != "" {
-			return packartifact.Package{}, fmt.Errorf("no Hive entry named %q. Did you mean %q? Browse %s", name, best, packartifact.HiveAddress)
+			return packartifact.Package{}, fmt.Errorf("%w. Did you mean %q? Browse %s", missing, best, packartifact.HiveAddress)
 		}
-		return packartifact.Package{}, fmt.Errorf("no Hive entry named %q. Browse %s", name, packartifact.HiveAddress)
+		return packartifact.Package{}, fmt.Errorf("%w. Browse %s", missing, packartifact.HiveAddress)
 	}
 	return pkg, err
 }

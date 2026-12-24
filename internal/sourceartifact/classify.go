@@ -106,7 +106,7 @@ func classifyLabel(label string) (Disposition, error) {
 	if _, ok := inertDocuments[local]; ok {
 		return DispositionDocument, nil
 	}
-	return 0, fmt.Errorf("unclassified source file %q; use a finite declaration name or typed resource branch", label)
+	return 0, fmt.Errorf("Swarm doesn't know the file %q; put notes in docs/, sample messages in tests/, and anything else outside this folder, or check the spelling of a name such as agents.yaml (unclassified source file %q)", label, label)
 }
 
 func splitLabelTopology(segments []string) (flowSegments []string, local, branch string, err error) {
