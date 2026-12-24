@@ -11,6 +11,7 @@ import (
 // SelectedForkRecoveryInspection contains a prospective, read-only plan. It is
 // never an acknowledged recovery result, an execution grant, or currentness proof.
 type SelectedForkRecoveryInspection struct {
+	SourceRevised  bool
 	RunState       runlifecycle.State
 	ExecutionState string
 	Plan           SelectedForkRecoveryResult
