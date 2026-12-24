@@ -529,11 +529,11 @@ func commitWorkflowEngineMutation(
 			if err != nil {
 				return err
 			}
-			lifecycle, err := armStageEntryTimers(txctx, tx, postgres, command.Lifecycle)
+			state, lifecycle, err := armStageEntry(txctx, tx, postgres, command.State, command.Lifecycle)
 			if err != nil {
 				return err
 			}
-			if err := commitWorkflowEngineState(txctx, attempt, postgres, command.State); err != nil {
+			if err := commitWorkflowEngineState(txctx, attempt, postgres, state); err != nil {
 				return err
 			}
 			before, err = commitWorkflowEngineInitialValues(txctx, attempt, store, postgres, command.State, before, nil)
@@ -544,7 +544,7 @@ func commitWorkflowEngineMutation(
 			if err != nil {
 				return err
 			}
-			if err := commitWorkflowEngineMutationLog(txctx, attempt, store, postgres, command.State, before, nil, command.Writer); err != nil {
+			if err := commitWorkflowEngineMutationLog(txctx, attempt, store, postgres, state, before, nil, command.Writer); err != nil {
 				return err
 			}
 			for index, proposed := range command.ProposedEffects {

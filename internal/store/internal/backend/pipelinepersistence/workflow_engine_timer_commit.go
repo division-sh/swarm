@@ -20,15 +20,15 @@ import (
 
 // Keep the prepared command intact for publication and transaction retries.
 // Only the successful write supplies the clock for a new stage arm.
-func armStageEntryTimers(ctx context.Context, tx *sql.Tx, postgres bool, plan runtimepipeline.WorkflowLifecycleMutationPlan) (runtimepipeline.WorkflowLifecycleMutationPlan, error) {
-	var entered time.Time
+func armStageEntryTimers(ctx context.Context, tx *sql.Tx, postgres bool, plan runtimepipeline.WorkflowLifecycleMutationPlan, entered time.Time) (runtimepipeline.WorkflowLifecycleMutationPlan, error) {
+	var copied bool
 	for i, mutation := range plan.Timers {
 		if !mutation.ArmOnEntry {
 			continue
 		}
-		if entered.IsZero() {
+		if !copied {
 			plan.Timers = slices.Clone(plan.Timers)
-			entered = time.Now().UTC().Truncate(time.Microsecond)
+			copied = true
 		}
 		arm := mutation.Activation
 		delay := arm.FireAt.Sub(arm.CreatedAt)

@@ -81,7 +81,7 @@ func commitFlowInstanceRestart(ctx context.Context, tx *sql.Tx, attempt *mutatio
 	if err != nil {
 		return false, empty, nil, err
 	}
-	plan.Lifecycle, err = armStageEntryTimers(ctx, tx, postgres, plan.Lifecycle)
+	record.State, plan.Lifecycle, err = armStageEntry(ctx, tx, postgres, record.State, plan.Lifecycle)
 	if err != nil {
 		return false, empty, nil, err
 	}
