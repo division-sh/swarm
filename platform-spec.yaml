@@ -16149,7 +16149,8 @@ agent_directive_operation_model:
       that operation only; no cross-call exactly-once claim is made and no internal retry
       may execute BoardStep again after an uncertain outcome.
   recovery_order: >
-    Every selected runtime context reconciles directive operations before public directive
+    Every selected runtime context reconciles directive operations only for active runs
+    served by its exact source bundle and root directory, before public directive
     admission, regardless of runtime.recovery_on_startup or unscoped persistent-recovery
     policy, and before generic missing-pipeline-receipt replay. Failure blocks that context
     from starting. Finalize executed rows without BoardStep, repair missing keyed success
