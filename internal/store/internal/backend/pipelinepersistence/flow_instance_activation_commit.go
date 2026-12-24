@@ -393,6 +393,15 @@ func insertFlowInstanceActivation(
 	record runtimepipeline.FlowInstanceActivationRecord,
 	occurrence *privatemutationlog.ConstructionOccurrence,
 ) (runtimepipeline.CommittedWorkflowLifecycleMutation, error) {
+	// A creation driven by an input can wait before this transaction.
+	// Explicit initial materializations already supply their occurrence.
+	if plan.CreatingInput.EventID != "" {
+		var err error
+		plan.Lifecycle, err = armStageEntryTimers(ctx, tx, postgres, plan.Lifecycle)
+		if err != nil {
+			return runtimepipeline.CommittedWorkflowLifecycleMutation{}, err
+		}
+	}
 	if err := commitWorkflowEngineState(ctx, attempt, postgres, record.State); err != nil {
 		return runtimepipeline.CommittedWorkflowLifecycleMutation{}, err
 	}

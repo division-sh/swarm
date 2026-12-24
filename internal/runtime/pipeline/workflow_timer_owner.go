@@ -385,6 +385,17 @@ func (l *WorkflowTimerLifecycle) reconcileInitialEntryDeclarations(ctx context.C
 			if err != nil {
 				return err
 			}
+			// A creating input can predate the actual first-stage write.
+			// Reconstruct from the exact retained arm, not physical birth.
+			if declaration.StageOwned {
+				for _, original := range retained {
+					if original.Ref == activation.Ref && original.SourceTimerID == "" {
+						activation.CreatedAt = original.CreatedAt
+						activation.FireAt = canonicalWorkflowTimerTime(original.CreatedAt.Add(interval))
+						break
+					}
+				}
+			}
 			desired[activation.Ref.ActivationID] = activation
 		}
 	}

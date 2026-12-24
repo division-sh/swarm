@@ -529,6 +529,10 @@ func commitWorkflowEngineMutation(
 			if err != nil {
 				return err
 			}
+			lifecycle, err := armStageEntryTimers(txctx, tx, postgres, command.Lifecycle)
+			if err != nil {
+				return err
+			}
 			if err := commitWorkflowEngineState(txctx, attempt, postgres, command.State); err != nil {
 				return err
 			}
@@ -536,7 +540,7 @@ func commitWorkflowEngineMutation(
 			if err != nil {
 				return err
 			}
-			result.Lifecycle, err = commitWorkflowEngineLifecycle(txctx, attempt, store.workflowDecisionLifecycleOwner(), store.genericScheduleTxOwner(), store.workflowTurnTerminationOwner(), postgres, command.Lifecycle)
+			result.Lifecycle, err = commitWorkflowEngineLifecycle(txctx, attempt, store.workflowDecisionLifecycleOwner(), store.genericScheduleTxOwner(), store.workflowTurnTerminationOwner(), postgres, lifecycle)
 			if err != nil {
 				return err
 			}

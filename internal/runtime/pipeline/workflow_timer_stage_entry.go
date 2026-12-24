@@ -85,7 +85,7 @@ func (l *WorkflowTimerLifecycle) stageTimerEntryCurrent(ctx context.Context, ins
 		}
 		cause = workflowTimerCause{Kind: workflowTimerCauseTransition, Life: entry.Life, EventID: entry.EventID, EventType: string(event.Type()),
 			TransitionID: entry.TransitionID, FromState: record.From, ToState: record.To,
-			OccurredAt: event.CreatedAt(), ExecutionMode: event.ExecutionMode()}
+			OccurredAt: activation.armedAt(), ExecutionMode: event.ExecutionMode()}
 	}
 	interval := workflowTimerDuration(declaration, workflowTimerPolicy(l.source, declaration.OwningFlowID()))
 	expected, err := workflowTimerActivationForCause(l.source, activation.RunID, activation.EntityID, route, declaration, activation.Ref.Generation, cause, interval)
