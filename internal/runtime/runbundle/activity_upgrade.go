@@ -42,6 +42,9 @@ func (c *upgradeCheck) activity(work UpgradeActivity, bundleHash string, moved, 
 	}
 	flow := string(intent.ExecutionFlowID)
 	add := func(reason, family, member string) {
+		if work.Started && work.TerminalEvent == "" && observeOpen {
+			reason += "; possible outcomes: " + intent.SuccessEvent + " and " + intent.FailureEvent
+		}
 		c.add(intent.FlowInstance, intent.EntityID.String(), flow, "activity "+intent.ActivityID, reason, family, member)
 	}
 	if !work.Started && work.ApprovalCard != "" && (intent.BundleHash != bundleHash || intent.WorkflowVersion != c.candidate.WorkflowVersion()) {

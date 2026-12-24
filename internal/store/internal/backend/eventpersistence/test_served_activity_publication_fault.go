@@ -21,7 +21,16 @@ func SetServedActivityResultPublicationFaultForTest(ctx context.Context, backend
 		result = "send.succeeded"
 	}
 	return withServedActivityFixtureStore(backend, location, func(db *sql.DB) error {
-		return applyServedActivityResultFault(ctx, db, backend == "postgres", runID, result, enabled)
+		return applyServedActivityFault(ctx, db, backend == "postgres", "events", "test_activity_result_cut", runID, " AND NEW.event_name='"+result+"'", "test activity result publication blocked", enabled)
+	})
+}
+
+func SetServedActivityStartFaultForTest(ctx context.Context, backend, location, runID string, enabled bool) error {
+	if !validServedActivityFixtureID(runID) {
+		return fmt.Errorf("activity proof requires its exact run ID")
+	}
+	return withServedActivityFixtureStore(backend, location, func(db *sql.DB) error {
+		return applyServedActivityFault(ctx, db, backend == "postgres", "activity_attempts", "test_activity_start_cut", runID, " AND NEW.activity_id='send'", "test activity attempt start blocked", enabled)
 	})
 }
 
@@ -66,20 +75,19 @@ func withServedActivityFixtureStore(backend, location string, use func(*sql.DB) 
 	return errors.Join(use(db), db.Close())
 }
 
-func applyServedActivityResultFault(ctx context.Context, db *sql.DB, postgres bool, run, result string, enabled bool) error {
-	statements := []string{"DROP TRIGGER test_activity_result_cut"}
+func applyServedActivityFault(ctx context.Context, db *sql.DB, postgres bool, table, name, run, predicate, reason string, enabled bool) error {
+	statements := []string{"DROP TRIGGER " + name}
 	if postgres {
-		statements = []string{"DROP TRIGGER test_activity_result_cut ON events", "DROP FUNCTION test_activity_result_cut()"}
+		statements = []string{"DROP TRIGGER " + name + " ON " + table, "DROP FUNCTION " + name + "()"}
 	}
 	if enabled {
-		statements = []string{fmt.Sprintf(`CREATE TRIGGER test_activity_result_cut BEFORE INSERT ON events
-			WHEN NEW.run_id='%s' AND NEW.event_name='%s'
-			BEGIN SELECT RAISE(ABORT,'test activity result publication blocked'); END`, run, result)}
+		statements = []string{fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON %s WHEN NEW.run_id='%s'%s
+			BEGIN SELECT RAISE(ABORT,'%s'); END`, name, table, run, predicate, reason)}
 		if postgres {
 			statements = []string{
-				`CREATE FUNCTION test_activity_result_cut() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test activity result publication blocked'; END $$`,
-				fmt.Sprintf(`CREATE TRIGGER test_activity_result_cut BEFORE INSERT ON events FOR EACH ROW
-					WHEN (NEW.run_id='%s'::uuid AND NEW.event_name='%s') EXECUTE FUNCTION test_activity_result_cut()`, run, result),
+				fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '%s'; END $$`, name, reason),
+				fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON %s FOR EACH ROW
+					WHEN (NEW.run_id='%s'::uuid%s) EXECUTE FUNCTION %s()`, name, table, run, predicate, name),
 			}
 		}
 	}
