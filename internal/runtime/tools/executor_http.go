@@ -180,6 +180,9 @@ func (e *Executor) resolveManagedCredentialForActor(ctx context.Context, actor m
 		GrantModel:   ref.GrantModel(),
 		TokenRequest: ref.TokenRequest(),
 	})
+	if failure := runtimemanagedcredentials.InterruptedRenewalFailure(err, "tool-executor", "access_managed_credential", toolName, record.SecretValues()...); failure != nil {
+		return nil, failure
+	}
 	if err != nil {
 		redacted := fmt.Errorf("%s", runtimemanagedcredentials.RedactString(err.Error(), record.SecretValues()...))
 		return nil, httpToolAuthenticationFailure(redacted, toolName, "access_managed_credential")

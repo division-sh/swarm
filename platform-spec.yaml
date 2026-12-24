@@ -11390,9 +11390,15 @@ tool_model:
       credential, a workflow step refreshes once and retries once inside the same claim. A second 401 is final; an agent's
       own tool call does not retry. For non_idempotent_write provider_connector activity execution,
       the activity_attempts journal must be checked before managed credential resolution on duplicate/redelivered requests;
-      an existing row blocks refresh and provider redispatch. Refresh failure sets refresh_failed state with redacted failure
-      evidence and returns a redacted runtime error. Auth-code exchange, refresh, and client_credentials all consume the same
-      record token_request profile; provider-specific token endpoint behavior is data, not a provider branch in the engine.
+      an existing row blocks refresh and provider redispatch. Only a refusal by the provider, such as invalid_grant or
+      invalid_client, sets refresh_failed; an operator then has to connect again. A refresh that fails for a passing reason
+      (no connection, a dropped connection, a time limit, 408, 429, 5xx, a rate limit reported with 403, an answer that is
+      not JSON, or a stop of the server) leaves the login connected and the next call refreshes again. An access token that
+      is still valid is used. Without one the call fails with dependency_unavailable, is not repeated by the platform, and
+      no request is sent to the provider, or the provider refused it with 401. Both cases record redacted failure evidence,
+      which `swarm connections status` shows. One refresh runs at a time for each login, also between processes that share
+      the store; a call that waited uses its result, and waiting has a time limit. Auth-code exchange, refresh,
+      and client_credentials all consume the same record token_request profile; provider-specific token endpoint behavior is data, not a provider branch in the engine.
       GitHub App installation-token reacquisition signs a short-lived RS256 app JWT from the stored private key and POSTs to
       `{api_base_url}/app/installations/{installation_id}/access_tokens`; it never uses OAuth client_credentials, OAuth App
       user tokens, PAT/static bearer credentials, or connector-dispatch provider branches.

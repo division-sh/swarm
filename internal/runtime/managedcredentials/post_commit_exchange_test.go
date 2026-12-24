@@ -167,7 +167,7 @@ func TestManagedCredentialRefreshReturnsCommittedTokenWithLaunchCleanupError(t *
 			var record Record
 			var err error
 			if via == "explicit_refresh" {
-				token, record, err = source.Refresh(ctx, "credential")
+				token, record, err = source.Refresh(ctx, "credential", "old-token")
 			} else {
 				token, record, err = source.AccessToken(ctx, AccessTokenRequest{Key: "credential"})
 			}

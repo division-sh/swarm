@@ -17,6 +17,11 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
 - Provider manifests containing `capabilities` are refused until the block is
   deleted. Ask `swarm describe pack` for the provider's declared and enforced
   capabilities.
+- A login that Swarm renews by itself is no longer ended by a network failure or
+  a rate limit during the renewal: the next call renews it again. Only a refusal
+  by the provider ends it. `swarm connections status` shows the reason. A login
+  that an earlier version already marked `refresh_failed` stays so; connect it
+  once more. (#3300)
 - Taking a sub-flow out of a run that still has instances of it is refused before the run moves. Put the sub-flow back and start again until parking is supported.
 - An agent's model call has no built-in time limit any more. Until now it was cut
   off after 120 seconds with `anthropic`, `openai_compatible` and
