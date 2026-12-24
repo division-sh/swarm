@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -150,6 +151,15 @@ func validateSelectedBackendCredential(ctx context.Context, cfg *config.Config, 
 	}
 	credential, err := credentials.Resolve(ctx, profile)
 	return credential.SourceFact(), err
+}
+
+// selectedBackendCredentialError puts the missing key and its command before the typed failure.
+func selectedBackendCredentialError(err error) error {
+	var missing llm.MissingProviderCredentialError
+	if errors.As(err, &missing) {
+		return fmt.Errorf("%s (llm backend credential validation failed: %w)", missing.Error(), err)
+	}
+	return fmt.Errorf("llm backend credential validation failed: %w", err)
 }
 
 func validateActiveMockDescriptors(cfg *config.Config, manager *runtimemanager.AgentManager) error {

@@ -227,7 +227,7 @@ func TestEventPublishCanonicalClassAndProvenanceReadbackParity(t *testing.T) {
 				t.Fatal("omitted publication reached a paused run")
 			}
 			pausedDetails := asMap(t, asMap(t, paused.Error.Data)["details"])
-			if pausedDetails["reason"] != "all_runs_paused" || pausedDetails["run_id"] != runID || pausedDetails["remediation"] != "swarm run continue "+runID {
+			if pausedDetails["reason"] != "all_runs_paused" || pausedDetails["run_id"] != runID || pausedDetails["remediation"] != "swarm control continue "+runID {
 				t.Fatalf("paused refusal = %#v", paused.Error)
 			}
 			pausedStart := rpcCall(t, handler, runStartBodyWithoutBundle("", "scan.requested", `{"topic":"paused-start"}`, "paused-start"))

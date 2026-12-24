@@ -1004,7 +1004,7 @@ func (deps RuntimeDeps) validated() (validatedRuntimeDeps, error) {
 	if opts.LLMRuntime == nil {
 		providerCredentialSource, err = validateSelectedBackendCredentialForDeclaredAgents(context.Background(), cfg, opts, source)
 		if err != nil {
-			return validatedRuntimeDeps{}, fmt.Errorf("llm backend credential validation failed: %w", err)
+			return validatedRuntimeDeps{}, selectedBackendCredentialError(err)
 		}
 	}
 	if err := validateClaudeStartupConfig(context.Background(), cfg, opts, source); err != nil {
@@ -1977,7 +1977,7 @@ func (rt *Runtime) prepareStartLocked(ctx context.Context, checked *StartupSourc
 		fact, err := validateSelectedBackendCredentialForActiveAgents(ctx, rt.Config, rt.Options, source, rt.Manager)
 		if err != nil {
 			rt.emitBootProgress(14, "workspace_validation_and_system_containers", "FAILED", err.Error())
-			return nil, fmt.Errorf("llm backend credential validation failed: %w", err)
+			return nil, selectedBackendCredentialError(err)
 		}
 		if fact.Reference != "" {
 			rt.standingCredentialMu.Lock()

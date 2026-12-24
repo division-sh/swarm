@@ -144,7 +144,7 @@ func TestRunCommandPositionalSourceUsesCanonicalBundleIdentity(t *testing.T) {
 			wantCode := 0
 			if mismatch {
 				wantCode = 6
-				wantText := []string{directoryHash, servedHash, "BUNDLE_MISMATCH", "restart swarm serve", "re-admit edited source"}
+				wantText := []string{directoryHash, servedHash, "BUNDLE_MISMATCH", "stop `swarm serve`, start it again with this folder"}
 				if selection.connected {
 					wantText = []string{directoryHash, servedHash, "nothing was sent: the serve at " + server.URL + " holds bundle", "check that you are connected to the right serve"}
 					if selection.expect == source {
@@ -585,6 +585,46 @@ func TestRunCommandNoFollowUsesHealthAndRunStartOnly(t *testing.T) {
 	for _, want := range []string{"run started: run_id=9b84a4a3-41c0-5d3a-8ce8-e66c2afb4355", "input published: event_id=00000000-0000-4000-8000-000000000003", "reattach: swarm run start --connect " + server.URL + " --reattach 9b84a4a3-41c0-5d3a-8ce8-e66c2afb4355"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("stdout missing %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
+func TestRunCommandChangedProjectLeadsWithRestart(t *testing.T) {
+	setCLIAPITestToken(t, "test-token")
+	root := writeServedEventPublishFollowUpFixture(t)
+	if err := os.WriteFile(filepath.Join(root, "tests", "question.json"), []byte(`{"ok":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for code, want := range map[string]string{
+		"BUNDLE_UNAVAILABLE":          "the project folder ",
+		"BUNDLE_MISMATCH":             "the project folder ",
+		"BUNDLE_DATA_INTEGRITY_ERROR": "source directory ",
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req jsonRPCRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Errorf("decode request: %v", err)
+			}
+			if req.Method == "health.check" {
+				writeJSONRPCResult(t, w, req.ID, runCommandHealthResult())
+				return
+			}
+			writeRunCommandJSONRPCError(t, w, req.ID, code)
+		}))
+		var stdout, stderr bytes.Buffer
+		exit := executeRootCommandWithOptions(context.Background(), root, []string{"run", "start", "--event", "scan.requested", "--payload", "tests/question.json"}, &stdout, &stderr, testRunCommandOptions(server))
+		server.Close()
+		if exit != cliExitConflict || !strings.HasPrefix(stderr.String(), want) || !strings.Contains(stderr.String(), code) {
+			t.Fatalf("%s: exit = %d stderr = %q", code, exit, stderr.String())
+		}
+	}
+}
+
+func TestRunStartHelpNamesAnAdmittedPayloadPlace(t *testing.T) {
+	for _, args := range [][]string{{"--help"}, {"run", "start", "--help"}} {
+		var stdout, stderr bytes.Buffer
+		if exit := executeRootCommandWithOptions(context.Background(), t.TempDir(), args, &stdout, &stderr, defaultRootCommandOptions()); exit != 0 || !strings.Contains(stdout.String(), "--payload tests/question.json") {
+			t.Fatalf("%v: exit = %d stdout = %s", args, exit, stdout.String())
 		}
 	}
 }

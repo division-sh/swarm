@@ -167,7 +167,12 @@ func newRunCommand(root InvocationRoot, rootOpts rootCommandOptions) *cobra.Comm
 	cmd := &cobra.Command{
 		Use:   "start [directory]",
 		Short: "Publish into a served flow's live run, or reattach to one.",
-		Example: `  swarm run start --event <event-name> --payload payload.json
+		Long: `Publish into a served flow's live run, or reattach to one.
+
+Write the payload file under tests/ before you start 'swarm serve'. Every file
+in the project folder is part of the project, so after adding or changing one,
+start 'swarm serve' again. A file outside the folder can change at any time.`,
+		Example: `  swarm run start --event <event-name> --payload tests/question.json
   swarm run start --reattach <run-id>`,
 		Args: argcount.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -287,7 +292,9 @@ func runRunCommand(ctx context.Context, root InvocationRoot, out, errOut io.Writ
 		var rpcErr *jsonRPCError
 		if opts.sourceBundleHash != "" && errors.As(err, &rpcErr) {
 			switch applicationErrorCode(rpcErr.Data) {
-			case "BUNDLE_MISMATCH", "BUNDLE_UNAVAILABLE", "BUNDLE_DATA_INTEGRITY_ERROR":
+			case "BUNDLE_MISMATCH", "BUNDLE_UNAVAILABLE":
+				err = fmt.Errorf("the project folder %q is not what the server is running, for example because a file in it was added or changed; stop `swarm serve`, start it again with this folder, and repeat this command, or select the matching server with --connect/--api-port (%w; requested bundle hash %s; served bundle hash %s)", opts.sourceRoot, err, opts.sourceBundleHash, health.Bundle.BundleHash)
+			case "BUNDLE_DATA_INTEGRITY_ERROR":
 				err = fmt.Errorf("source directory %q requested bundle hash %s; served bundle hash %s: %w; restart swarm serve with that directory to re-admit edited source, or select the matching serve with --connect/--api-port", opts.sourceRoot, opts.sourceBundleHash, health.Bundle.BundleHash, err)
 			}
 		}

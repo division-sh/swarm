@@ -121,7 +121,7 @@ Use default 'swarm verify' to observe admission for an explicitly configured dep
 		Example: `  swarm doctor                                      # check local prerequisites
   swarm verify ./contracts --portable                # validate source only, not deployment readiness
   swarm serve                                      # start the deployment runtime
-  swarm run start --event <event-name> --payload payload.json
+  swarm run start --event <event-name> --payload tests/question.json  # write the file before 'swarm serve' starts
   swarm run trace <run-id>                          # see what a run did`,
 		SilenceUsage:  true,
 		SilenceErrors: true,

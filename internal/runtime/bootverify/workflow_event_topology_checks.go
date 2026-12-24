@@ -96,7 +96,7 @@ func (c *checkerContext) eventWarnings() []Finding {
 		c.eventWarningFindings = append(c.eventWarningFindings, Finding{
 			CheckID:  "event_consumer_exists",
 			Severity: "warning",
-			Message:  fmt.Sprintf("'%s' emitted but nobody subscribes", ref.Canonical),
+			Message:  unconsumedEventMessage(ref),
 			Location: ref.Canonical,
 		})
 	}
@@ -241,6 +241,14 @@ func topologyRoutesConsumer(topology routingtopology.Topology, graph runtimepinr
 		}
 	}
 	return false
+}
+
+func unconsumedEventMessage(ref semanticview.FlowEventProof) string {
+	advice := "or list it under `outputs` in `schema.yaml`"
+	if ref.FlowID != "." {
+		advice = fmt.Sprintf("or list it under `outputs` in `%s/schema.yaml` and connect it in the flow above", ref.FlowID)
+	}
+	return fmt.Sprintf("'%s' emitted but nobody subscribes; let a node or an agent take it, %s", ref.Canonical, advice)
 }
 
 func eventIsPublicRootOutput(source semanticview.Source, ref semanticview.FlowEventProof) bool {
