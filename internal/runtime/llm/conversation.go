@@ -1082,6 +1082,9 @@ func (c *Conversation) InjectAsyncToolResult(ctx context.Context, toolName strin
 func (c *Conversation) ClearPendingAsync() {
 	if c != nil {
 		c.pendingAsync = nil
+		if c.Session != nil {
+			c.Session.pendingAsync = nil
+		}
 	}
 }
 
