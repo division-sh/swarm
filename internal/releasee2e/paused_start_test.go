@@ -275,6 +275,129 @@ func TestPausedStartupBothStores(t *testing.T) {
 	}
 }
 
+func TestPausedStartupRuntimeReplacementBothStores(t *testing.T) {
+	root := goldenReleaseRoot(t)
+	binary := buildReleaseBinary(t, root)
+	for _, backend := range []string{"sqlite", "postgres"} {
+		for _, action := range []string{"continue", "fork"} {
+			t.Run(backend+"/"+action, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+				defer cancel()
+				dir := filepath.Join(root, backend, action)
+				store := goldenSQLiteStore(dir)
+				if backend == "postgres" {
+					store = goldenPostgresStore(t, os.Getenv(goldenPostgresEnv))
+				}
+				const secret = "paused-replacement"
+				spec := handedOffRestartSpec(t, binary, dir, backend, store, "http://127.0.0.1:1", secret, handedOffRestartCut{})
+				const original = "observer:\n  task.requested:\n    emit: {event: proof.answered}\n"
+				writeReleaseFile(t, filepath.Join(spec.Source, "nodes.yaml"), original)
+				start := func() *releaseServeProcess {
+					t.Helper()
+					p := startReleaseServe(t, spec)
+					if err := p.waitReady(ctx); err != nil {
+						t.Fatalf("serve: %v\n%s", err, p.output.String())
+					}
+					return p
+				}
+				p := start()
+				stop := func() {
+					t.Helper()
+					if err := p.stopAndWait(goldenShutdownGrace); err != nil {
+						t.Fatal(err)
+					}
+				}
+				old := goldenServedBundleHash(t, p.rpc, "live")
+				stop()
+				writeReleaseFile(t, filepath.Join(spec.Source, "nodes.yaml"), "observer:\n  inbound.simple.raw: {guard: true}\n  task.requested:\n    emit: {event: proof.answered}\n")
+				p = start()
+				current := goldenServedBundleHash(t, p.rpc, "live")
+				if current == old {
+					t.Fatal("expected a distinct replacement source")
+				}
+				source := waitForFullLifecycleStandingRun(t, p.rpc, current, "").RunID
+				fork := func() string {
+					t.Helper()
+					var result struct {
+						RunID string `json:"fork_run_id"`
+					}
+					if err := p.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": source, "bundle_hash": old, "idempotency_key": "held-fork"}, &result); err != nil || result.RunID == "" {
+						t.Fatalf("fork: %+v %v\n%s", result, err, p.output.String())
+					}
+					waitForFullLifecycleRunStatus(t, p.rpc, result.RunID, "live")
+					return result.RunID
+				}
+				var run string
+				if action == "continue" {
+					run = fork()
+					// Keep the old run out of the landing slot that startup
+					// normally upgrades to the current files.
+					var successor struct {
+						RunID string `json:"fork_run_id"`
+					}
+					if err := p.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": run, "bundle_hash": current, "idempotency_key": "current-fork"}, &successor); err != nil || successor.RunID == "" {
+						t.Fatalf("fork back: %+v %v", successor, err)
+					}
+					pauseFullLifecycleRun(t, p.rpc, successor.RunID)
+					waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
+					// Global control requires one loaded context, not both sides
+					// of the completed handoff.
+					stop()
+					p = start()
+				}
+				pausedControl(t, spec, p, "control", "pause", "--all")
+				stop()
+				p = start()
+				pausedControl(t, spec, p, "control", "continue", "--all")
+				if goldenServedBundleHash(t, p.rpc, "live") != current {
+					t.Fatal("old files were already loaded")
+				}
+				if action == "continue" {
+					pausedControl(t, spec, p, "control", "continue", run)
+					waitForFullLifecycleRunStatus(t, p.rpc, run, "live")
+				} else {
+					run = fork()
+				}
+				var read struct {
+					Run struct {
+						BundleHash string `json:"bundle_hash"`
+					} `json:"run"`
+					Readiness *struct {
+						Ready                 bool
+						Reason, Stage, Detail string
+					} `json:"runtime_readiness"`
+				}
+				loadCtx, stopLoad := context.WithTimeout(ctx, 20*time.Second)
+				defer stopLoad()
+				if err := pollReleaseCondition(loadCtx, 20*time.Millisecond, func() (bool, error) {
+					if err := p.rpc.call(ctx, "run.get", map[string]any{"run_id": run}, &read); err != nil {
+						return false, err
+					}
+					if read.Readiness != nil && read.Readiness.Reason == "runtime_failed" {
+						return false, fmt.Errorf("replacement: %+v", read.Readiness)
+					}
+					return read.Run.BundleHash == old && (action == "fork" || read.Readiness != nil && read.Readiness.Ready), nil
+				}); err != nil {
+					t.Fatalf("replacement not loaded: old %s got %s readiness=%+v %v\n%s", old, read.Run.BundleHash, read.Readiness, err, p.output.String())
+				}
+				if !strings.Contains(pausedControl(t, spec, p, "health"), "Restart Swarm") {
+					t.Fatal("replacement lost the restart notice")
+				}
+				event := publishRestartFixtureEvent(t, ctx, p, old, run, "task.requested", "held")
+				delivery := requireRestartMessageParked(t, ctx, p, run, event)
+				if requireRestartMessageParked(t, ctx, p, run, event) != delivery {
+					t.Fatal("replacement changed the waiting delivery")
+				}
+				stop()
+				writeReleaseFile(t, filepath.Join(spec.Source, "nodes.yaml"), original)
+				p = start()
+				requireHandedOffRestartAnswer(t, ctx, p, run, event, delivery)
+				stop()
+			})
+		}
+	}
+}
+
 func TestPausedStartupClockCatchUpBothStores(t *testing.T) {
 	base := goldenReleaseRoot(t)
 	binary := buildReleaseBinary(t, base)

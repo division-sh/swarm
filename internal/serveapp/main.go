@@ -33,6 +33,7 @@ import (
 	runtimedestructivereset "github.com/division-sh/swarm/internal/runtime/destructivereset"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
+	runtimeingress "github.com/division-sh/swarm/internal/runtime/ingress"
 	runtimellm "github.com/division-sh/swarm/internal/runtime/llm"
 	llmselection "github.com/division-sh/swarm/internal/runtime/llm/selection"
 	runtimemanagedcredentials "github.com/division-sh/swarm/internal/runtime/managedcredentials"
@@ -179,6 +180,7 @@ type serveRuntimeBundleContextRequest struct {
 	RuntimeInstanceID   string
 	DataProjectionRoot  string
 	ProcessWorkOwner    *worklifetime.Process
+	IngressRestartHold  *runtimeingress.RestartHold
 	NoticePresentation  runtimetools.InformationalNoticePresentationSink
 	AccountHolderCommit func(context.Context, channelonboarding.AccountReference) error
 	ContinuationFailure func(*runtime.Runtime, error) bool
@@ -591,6 +593,7 @@ func buildServeRuntimeBundleContext(req serveRuntimeBundleContextRequest) (resul
 		SourceArtifactFact:               sourceArtifactFact,
 		RuntimeInstanceID:                strings.TrimSpace(req.RuntimeInstanceID),
 		ProcessWorkOwner:                 req.ProcessWorkOwner,
+		IngressRestartHold:               req.IngressRestartHold,
 		ReportContinuationFailure:        req.ContinuationFailure,
 		FanOutWorkers:                    fanOutWorkers,
 		Credentials:                      req.Credentials,
@@ -996,9 +999,10 @@ func bindCompositionProcessCapability(ctx context.Context, lifecycle *activatedS
 }
 
 func recoverServeSelectedForkContexts(ctx context.Context, capabilities selectedAPICapabilities, rt *runtime.Runtime, environment runtimerunforkexecution.SelectedForkRecoveryEnvironment) error {
-	if capabilities.SelectedForkProcess == nil || rt == nil || rt.RuntimeIngress.RestartRequired() {
+	if capabilities.SelectedForkProcess == nil || rt == nil {
 		return nil
 	}
+	environment.HoldRecovery = rt.RuntimeIngress.RestartRequired()
 	_, err := capabilities.SelectedForkProcess.RecoverSelectedForkContexts(ctx, runtimeeffects.NewRecoveryRequest(time.Now().UTC(), rt.ExecutionPosture), environment)
 	return err
 }
@@ -1445,6 +1449,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 	}
 
 	workspaceLabels := serveLifecycleWorkspaceLabels(loadedBundles)
+	restartHold := &runtimeingress.RestartHold{}
 	for i, loaded := range loadedBundles {
 		contextToolGatewayBinding := toolgateway.Binding{}
 		var bootProgress func(runtime.BootProgressEvent)
@@ -1488,6 +1493,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 			UseStartupRecovery:  len(loadedBundles) == 1,
 			RuntimeInstanceID:   runtimeInstanceID,
 			ProcessWorkOwner:    processWorkOwner,
+			IngressRestartHold:  restartHold,
 			NoticePresentation:  noticePresentation,
 			AccountHolderCommit: supervisor.refreshRegisteredAccount,
 			ContinuationFailure: reportContinuationFailure,

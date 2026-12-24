@@ -84,6 +84,9 @@ func (o SelectedContractExecutionOwner) acquireSelectedStop(ctx context.Context,
 		return nil, false, errors.New("selected control process is not bound")
 	}
 	if !contexts.recovered {
+		if contexts.held {
+			return nil, false, ErrHeldForkRecovery
+		}
 		return nil, false, errors.New("selected control process has not reconciled predecessor work")
 	}
 	// A stop is not work of the occurrence it retires. Build its exact source

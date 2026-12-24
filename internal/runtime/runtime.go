@@ -93,6 +93,7 @@ type RuntimeOptions struct {
 	SourceArtifactFact               runtimecorrelation.SourceArtifactFact
 	RuntimeInstanceID                string
 	ProcessWorkOwner                 *worklifetime.Process
+	IngressRestartHold               *runtimeingress.RestartHold
 	ReportContinuationFailure        func(*Runtime, error) bool
 	FanOutWorkers                    *int
 	WorkflowModule                   runtimepipeline.WorkflowModule
@@ -1357,7 +1358,10 @@ func newRuntime(ctx context.Context, deps RuntimeDeps) (*Runtime, error) {
 		return nil, fmt.Errorf("build event bus: %w", err)
 	}
 	rt.Bus = bus
-	rt.RuntimeIngress = runtimeingress.NewController(runtimeDeps.RuntimeIngressStore, rt.Bus, runtimeingress.Options{ExecutionPosture: rt.ExecutionPosture})
+	rt.RuntimeIngress = runtimeingress.NewController(runtimeDeps.RuntimeIngressStore, rt.Bus, runtimeingress.Options{
+		ExecutionPosture: rt.ExecutionPosture,
+		RestartHold:      opts.IngressRestartHold,
+	})
 	rt.Bus.SetRuntimeIngressDispatchGate(rt.RuntimeIngress)
 	rt.Scheduler = runtimepipeline.NewSchedulerWithWorkOwner(workOccurrence)
 	activationPublication := opts.ChannelActivationPublication

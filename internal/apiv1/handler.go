@@ -273,7 +273,7 @@ func (h *Handler) prepareRequest(raw []byte, transport, fallbackCorrelationID, a
 			return Request{}, &rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: rpcErr}
 		}
 		if rpcErr := validateParams(method, req.Params, req.CorrelationID); rpcErr != nil {
-			if req.Method == "run.fork" {
+			if notice.reasons != nil {
 				withForkUnpausedValidation(rpcErr)
 			}
 			return Request{}, &rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: rpcErr}
@@ -353,7 +353,9 @@ func (h *Handler) responseFromResult(req Request, result any, err error) rpcResp
 		details := map[string]any{"failure": failure}
 		if notice != nil && notice.remediation != "" {
 			details["remediation"] = notice.remediation
-			details["reasons"] = notice.reasons
+			if req.Method == "run.fork" {
+				details["reasons"] = notice.reasons
+			}
 		}
 		return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: h.standardError(codeInternalError, "internal error", req.CorrelationID, details)}
 	}
