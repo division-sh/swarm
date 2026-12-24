@@ -243,13 +243,10 @@ func serveRegisteredBusinessSelector(manager *runtime.RuntimeContextManager) ses
 				releaseSelection()
 			}
 		}()
-		if len(holders) == 0 {
-			return absent, sessionprovider.ErrAccountUnclaimed
+		holder, err := soleBusinessHolder(holders)
+		if err != nil {
+			return absent, err
 		}
-		if len(holders) != 1 {
-			return absent, channelonboarding.ErrConflict
-		}
-		holder := holders[0]
 		use, _, available, err := manager.AcquireRun(ctx, holder.RunID)
 		if err != nil || use == nil {
 			return absent, errors.Join(channelonboarding.ErrRevisionConflict, err)
@@ -287,6 +284,17 @@ func serveRegisteredBusinessSelector(manager *runtime.RuntimeContextManager) ses
 			TargetSelector: selected.Target.Selector, Current: current, ReleaseSelection: releaseSelection,
 			Release:     func() error { releaseSelection(); return use.Done() },
 			Publication: inbound.BindingGeneration{RunID: holder.RunID}}, nil
+	}
+}
+
+func soleBusinessHolder(holders []channelonboarding.AccountHolder) (channelonboarding.AccountHolder, error) {
+	switch len(holders) {
+	case 0:
+		return channelonboarding.AccountHolder{}, sessionprovider.ErrAccountUnclaimed
+	case 1:
+		return holders[0], nil
+	default:
+		return channelonboarding.AccountHolder{}, channelonboarding.ErrConflict
 	}
 }
 

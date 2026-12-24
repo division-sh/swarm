@@ -831,16 +831,7 @@ func (c selectedContractForkLocalRuntimeContainer) sealQuietLiveSelectedWork(ctx
 		}
 		expiry := worklifetime.NewWorkWaitCause(context.DeadlineExceeded)
 		bounded, cancel := context.WithDeadlineCause(look.ctx, look.started.Add(budget), expiry)
-		err = continuations.Synchronize(bounded)
-		stamp := continuations.SelectedScanStamp()
-		if err == nil {
-			err = continuations.WaitForSelectedProviderRecovery(bounded)
-		} else if err == bounded.Err() {
-			err = worklifetime.WaitContextError(bounded)
-		}
-		if err == nil {
-			err = runtime.WaitForQuiescence(bounded, runtime.bus)
-		}
+		stamp, err := runtime.waitForSelectedQuiet(bounded, continuations)
 		op.mu.Lock()
 		runtime.mu.Lock()
 		runtime.decisionLook = nil
@@ -891,6 +882,21 @@ func (c selectedContractForkLocalRuntimeContainer) sealQuietLiveSelectedWork(ctx
 		}
 		budget -= time.Since(look.started)
 	}
+}
+
+func (r *selectedContractAgentRuntime) waitForSelectedQuiet(ctx context.Context, continuations *deliverycontinuation.Coordinator) (uint64, error) {
+	err := continuations.Synchronize(ctx)
+	stamp := continuations.SelectedScanStamp()
+	if err != nil {
+		if err == ctx.Err() {
+			err = worklifetime.WaitContextError(ctx)
+		}
+		return stamp, err
+	}
+	if err = continuations.WaitForSelectedProviderRecovery(ctx); err != nil {
+		return stamp, err
+	}
+	return stamp, r.WaitForQuiescence(ctx, r.bus)
 }
 
 func ownSelectedWaitEnd(err, end error) bool {

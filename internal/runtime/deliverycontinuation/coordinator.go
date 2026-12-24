@@ -1050,6 +1050,30 @@ func (c *Coordinator) beginSelectedScan(ctx context.Context) (*worklifetime.Leas
 	return lease, err
 }
 
+func (c *Coordinator) selectedScanAdmissionError(ctx context.Context, err error) error {
+	if err == worklifetime.ErrSelectedRunParked {
+		return nil
+	}
+	if err != worklifetime.ErrAdmissionFenced || ctx.Err() != nil {
+		return err
+	}
+	owner, selected := c.workOwner.(*worklifetime.SelectedForkOccurrence)
+	current, owned := worklifetime.OccurrenceFromContext(ctx)
+	if !selected || !owned || current != owner || owner.Identity() != (worklifetime.SelectedForkIdentity{
+		ExecutionID: c.authority.ExecutionID(), RunID: c.authority.ForkRunID(), Generation: c.authority.Generation(),
+	}) {
+		return err
+	}
+	if owner.DispatchClosed() {
+		return nil
+	}
+	// Retire new handoffs without canceling accepted carrier contexts.
+	c.mu.Lock()
+	c.closeAdmissionLocked()
+	c.mu.Unlock()
+	return &shutdownFenceRefusal{cause: err}
+}
+
 func (c *Coordinator) scan(ctx context.Context, exhaustive bool) (delay time.Duration, shouldWake bool, resultErr error) {
 	dispatchCtx := ctx
 	quiet := exhaustive && c.selectedReconcile != nil
@@ -1057,27 +1081,7 @@ func (c *Coordinator) scan(ctx context.Context, exhaustive bool) (delay time.Dur
 	if c.selectedReconcile != nil {
 		lease, err := c.beginSelectedScan(ctx)
 		if err != nil {
-			if err == worklifetime.ErrSelectedRunParked {
-				return 0, false, nil
-			}
-			if err == worklifetime.ErrAdmissionFenced && ctx.Err() == nil {
-				owner, selected := c.workOwner.(*worklifetime.SelectedForkOccurrence)
-				current, owned := worklifetime.OccurrenceFromContext(ctx)
-				if selected && owned && current == owner && owner.Identity() == (worklifetime.SelectedForkIdentity{
-					ExecutionID: c.authority.ExecutionID(), RunID: c.authority.ForkRunID(), Generation: c.authority.Generation(),
-				}) {
-					if owner.DispatchClosed() {
-						return 0, false, nil
-					}
-					// This exact occurrence is fenced by the process shutdown drain.
-					// Retire new handoffs without canceling accepted carrier contexts.
-					c.mu.Lock()
-					c.closeAdmissionLocked()
-					c.mu.Unlock()
-					return 0, false, &shutdownFenceRefusal{cause: err}
-				}
-			}
-			return 0, false, err
+			return 0, false, c.selectedScanAdmissionError(ctx, err)
 		}
 		// Keep the recovered work and its delivery handoff in one finite reach.
 		defer func() { resultErr = errors.Join(resultErr, lease.Done()) }()

@@ -1225,6 +1225,9 @@ func (c selectedContractForkLocalRuntimeContainer) awaitInitialDeploymentFeeds(c
 		timeout = selectedContractAgentRuntimeDefaultQuiescenceTimeout
 	}
 	wait, cancel := context.WithTimeout(ctx, timeout)
+	resetWait := func() {
+		wait, cancel = context.WithTimeout(ctx, timeout)
+	}
 	defer func() { cancel() }()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
@@ -1235,7 +1238,7 @@ func (c selectedContractForkLocalRuntimeContainer) awaitInitialDeploymentFeeds(c
 			if err := op.waitForRunContinue(ctx); err != nil {
 				return err
 			}
-			wait, cancel = context.WithTimeout(ctx, timeout)
+			resetWait()
 		}
 		feeds, err := c.ports.deploymentFanOut.ListSelectedDeploymentFeeds(wait, grant)
 		if err != nil {
