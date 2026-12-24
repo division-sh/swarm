@@ -10,7 +10,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
 
-func (pc *PipelineCoordinator) fanOutConnectedCarry(ctx context.Context, intent fanoutobligation.Intent, trigger events.Event) (events.DeliveryPayloadProjection, error) {
+func (pc *PipelineCoordinator) fanOutConnectedCarry(ctx context.Context, intent fanoutobligation.Intent, trigger events.Event) (_ events.DeliveryPayloadProjection, err error) {
 	capsule := intent.Request.Capsule
 	receiver := capsule.Receiver
 	var noCarry events.DeliveryPayloadProjection
@@ -31,6 +31,12 @@ func (pc *PipelineCoordinator) fanOutConnectedCarry(ctx context.Context, intent 
 	if err != nil {
 		return noCarry, err
 	}
+	// Only checks on the successfully read, retained route can prove a defect.
+	defer func() {
+		if err != nil {
+			err = &FanOutEvaluationLoadError{Cause: err, Stage: "validate_carry", Disposition: FanOutReadDefect}
+		}
+	}()
 	if delivery.EventID != trigger.ID() || delivery.RunID != trigger.RunID() {
 		return noCarry, fmt.Errorf("fan-out carry differs from the retained triggering delivery")
 	}
