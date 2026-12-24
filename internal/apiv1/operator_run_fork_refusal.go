@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"strings"
 
 	"github.com/division-sh/swarm/internal/runtime/failures"
@@ -19,6 +20,8 @@ type runForkReportedRefusal struct {
 func (e *runForkReportedRefusal) Unwrap() error { return e.error }
 
 type forkRefusalReason struct{ group, why string }
+
+var forkUnrevisionedFacts = regexp.MustCompile(`^run [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} has unsupported unrevisioned [a-z][a-z_]* facts; recreate the store and retry$`)
 
 var forkRefusalReasons = map[string]forkRefusalReason{
 	"selected contract fan_out correspondence":                       {"files", "the selected files change the fan-out that is still waiting"},
@@ -178,6 +181,9 @@ func runForkRefusalSentence(params map[string]any, err error) string {
 }
 
 func forkRefusalMatches(message, name string) bool {
+	if name == "unsupported unrevisioned" {
+		return forkUnrevisionedFacts.MatchString(message)
+	}
 	if name == "paused fork source" {
 		return strings.HasPrefix(message, name+" ") && strings.HasSuffix(message, " became live before materialization")
 	}
