@@ -103,6 +103,7 @@ type PipelineCoordinator struct {
 	workOwner                        worklifetime.Occurrence
 	receiverExecution                eventreceiver.ExecutionVariant
 	runtimeReceiver                  bool
+	deferSessionNodes                bool
 	testMaintenanceInterval          time.Duration
 	fanOutOwnerID                    string
 	fanOutNotifier                   FanOutWorkNotifier
@@ -815,6 +816,21 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 		return false, runtimepipelineobligation.Continue(), fmt.Errorf("workflow node %s received a claim for %s/%s", node.Key(), claim.SubscriberClass(), claim.SubscriberID())
 	}
 	claimOwned = claimed
+	if pc.deferSessionNodes && sessionHandler(source, evt, handler) {
+		if claimed {
+			return false, runtimepipelineobligation.Continue(), errors.New("selected session node was claimed before handoff")
+		}
+		id, err := runtimedelivery.DeliveryID(evt.ID(), route)
+		if err != nil {
+			return false, runtimepipelineobligation.Continue(), err
+		}
+		carrier, borrowed, err := worklifetime.DirectDeliveryCarrier(ctx, id)
+		if err != nil || !borrowed {
+			return false, runtimepipelineobligation.Continue(), errors.Join(err, errors.New("selected session node requires its exact carrier"))
+		}
+		_, err = carrier.Complete(nil)
+		return true, runtimepipelineobligation.Continue(), err
+	}
 	recoveryClaim := claimed
 	if owner, ok := pc.workOwner.(*worklifetime.RuntimeOccurrence); !claimed && ok {
 		begin := owner.BeginContinuationDispatch

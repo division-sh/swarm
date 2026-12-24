@@ -3502,7 +3502,7 @@ func (a *Adapter) selectRecordWithPrefix(prefix string) string {
 				d.status, d.retry_count, d.max_retries,
 				d.next_eligible_at, d.claim_version, COALESCE(current_attempt.claim_token, ''), current_attempt.lease_expires_at,
 				COALESCE(current_attempt.active_session_id, ''), COALESCE(d.reason_code, ''), d.failure,
-				d.started_at, d.settled_at, d.created_at, d.updated_at,
+				d.started_at, d.continuation_handoff_at, d.settled_at, d.created_at, d.updated_at,
 				e.event_name, COALESCE(e.entity_id, ''), COALESCE(e.flow_instance, ''), COALESCE(r.bundle_hash, ''),
 				CAST(s.delivery_id AS TEXT), s.selection_context, s.disposition, s.flow_path, s.declaration_family, s.semantic_path, s.display_label
 			FROM event_deliveries d JOIN events e ON e.event_id = d.event_id
@@ -3528,7 +3528,7 @@ func (a *Adapter) selectRecordWithPrefix(prefix string) string {
 			d.status, d.retry_count, d.max_retries,
 			d.next_eligible_at, d.claim_version, COALESCE(current_attempt.claim_token::text, ''), current_attempt.lease_expires_at,
 			COALESCE(current_attempt.active_session_id::text, ''), COALESCE(d.reason_code, ''), d.failure,
-			d.started_at, d.settled_at, d.created_at, d.updated_at,
+			d.started_at, d.continuation_handoff_at, d.settled_at, d.created_at, d.updated_at,
 			e.event_name, COALESCE(e.entity_id::text, ''), COALESCE(e.flow_instance, ''), COALESCE(r.bundle_hash, ''),
 			CAST(s.delivery_id AS TEXT), s.selection_context, s.disposition, s.flow_path, s.declaration_family, s.semantic_path, s.display_label
 		FROM event_deliveries d JOIN events e ON e.event_id = d.event_id
@@ -3550,7 +3550,7 @@ func (a *Adapter) scanRecord(row scanner) (deliveryRecord, error) {
 	var authorityBundleHash, authorityExecutionID, selectedExecutionID, selectedForkRunID string
 	var authorityGeneration, selectedGeneration uint64
 	var targetRaw, contextRaw, projectionRaw, connectClaimRaw, materializationRaw, failureRaw []byte
-	var nextEligible, claimExpires, started, settled, created, updated any
+	var nextEligible, claimExpires, started, handoff, settled, created, updated any
 	var selectionID, selectionContext, disposition, flowPath, family, semanticPath, label sql.NullString
 	err := row.Scan(
 		&record.DeliveryID, &record.EventID, &record.RunID, &routeIdentity,
@@ -3562,7 +3562,7 @@ func (a *Adapter) scanRecord(row scanner) (deliveryRecord, error) {
 		&selectedExecutionID, &selectedForkRunID, &selectedGeneration,
 		&status, &record.RetryCount, &record.MaxRetries, &nextEligible, &record.ClaimVersion,
 		&record.claimToken, &claimExpires, &record.ActiveSessionID, &record.ReasonCode, &failureRaw,
-		&started, &settled, &created, &updated, &record.eventType, &record.entityID, &record.flowID, &record.bundleHash,
+		&started, &handoff, &settled, &created, &updated, &record.eventType, &record.entityID, &record.flowID, &record.bundleHash,
 		&selectionID, &selectionContext, &disposition, &flowPath, &family, &semanticPath, &label,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -3644,6 +3644,9 @@ func (a *Adapter) scanRecord(row scanner) (deliveryRecord, error) {
 	}
 	if record.StartedAt, _, err = parseNullableTime(started); err != nil {
 		return deliveryRecord{}, fmt.Errorf("%w: persisted delivery start: %v", ErrConflict, err)
+	}
+	if record.ContinuationHandoffAt, _, err = parseNullableTime(handoff); err != nil {
+		return deliveryRecord{}, fmt.Errorf("%w: persisted delivery handoff: %v", ErrConflict, err)
 	}
 	if record.SettledAt, _, err = parseNullableTime(settled); err != nil {
 		return deliveryRecord{}, fmt.Errorf("%w: persisted delivery settlement: %v", ErrConflict, err)

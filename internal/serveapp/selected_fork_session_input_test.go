@@ -3,13 +3,82 @@
 package serveapp
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/apiv1"
+	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/store/storetest"
 )
+
+func TestSelectedForkWhatsAppReplyBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			opts, peer := connectForkWhatsApp(t, backend)
+			process := startServedNativeSDKProcess(t, opts, peer)
+			endpoint := process.endpoint(t) + "/v1/rpc"
+			peer.awaitPostLogin()
+			var identity apiv1.RuntimeIdentityResult
+			requireServedJSONRPCResult(t, endpoint, "runtime.identity", map[string]any{}, &identity)
+			if len(identity.SourceArtifacts) != 1 {
+				t.Fatal("expected one authored source")
+			}
+			source := requireServedNativePairingRun(t, endpoint, identity.SourceArtifacts[0].BundleHash)
+			original := requireServedNativeAuthoredCustomerReply(t, endpoint, peer, false, false)
+			input := requireForkWhatsAppInput(t, endpoint, source)
+			child := forkFinishedProviderEvent(t, endpoint, source, input.EventID, "--publication")
+			requireServedRunStatus(t, endpoint, source, "paused")
+			requireServedRunStatus(t, endpoint, child, "live")
+			requireForkWhatsAppInput(t, endpoint, child)
+			select {
+			case reply := <-peer.sent:
+				if reply.ID == original.ID || reply.To.ToNonAD() != original.To.ToNonAD() || reply.Body.GetConversation() != original.Body.GetConversation() {
+					t.Fatal("fork did not send its own reply to the customer", reply)
+				}
+			case <-time.After(servedProofPollDeadline):
+				t.Fatal("fork did not answer the customer")
+			}
+			if err := process.stop(); err != nil {
+				t.Fatal(err, process.output.String())
+			}
+		})
+	}
+}
+
+func connectForkWhatsApp(t *testing.T, backend string) (cliapp.ServeOptions, *serveNativeProtocolPeer) {
+	t.Helper()
+	isolateCLIAPIConfigEnv(t)
+	t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
+	peer := newServeNativeProtocolPeer(t)
+	opts, _ := servedNativeProcessOptions(t, backend)
+	config, err := os.ReadFile(opts.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeStandingCandidateFile(t, opts.ConfigPath, string(config)+fmt.Sprintf("\npaths:\n  swarm_dir: %q\n", opts.SwarmDir))
+	enableChannelOnboardingRecoveryOnStartup(t, opts.ConfigPath)
+	issue3011RegisterForSend(t, opts, peer)
+	return opts, peer
+}
+
+func requireForkWhatsAppInput(t *testing.T, endpoint, runID string) operatorread.OperatorEventFull {
+	t.Helper()
+	for deadline := time.Now().Add(servedProofPollDeadline); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		inputs := servedClockEvents(t, endpoint, runID, "inbound.whatsapp.message")
+		if len(inputs) == 1 && len(inputs[0].Deliveries) == 1 && inputs[0].Deliveries[0].Terminal {
+			if delivery := inputs[0].Deliveries[0]; delivery.Status != "delivered" || delivery.RetryCount != 0 || delivery.Failure != nil {
+				t.Fatalf("WhatsApp node delivery in %s: %+v", runID, delivery)
+			}
+			return inputs[0]
+		}
+	}
+	t.Fatal("WhatsApp input did not settle once", runID)
+	return operatorread.OperatorEventFull{}
+}
 
 func TestSelectedForkWhatsAppInputBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {

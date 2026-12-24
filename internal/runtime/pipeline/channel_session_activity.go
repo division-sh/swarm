@@ -8,14 +8,70 @@ import (
 	"strings"
 
 	"github.com/division-sh/swarm/internal/channelonboarding"
+	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/packadmission"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	channelactivation "github.com/division-sh/swarm/internal/runtime/channelactivation"
 	contracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	correlation "github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/engine"
 	"github.com/division-sh/swarm/internal/runtime/executionmode"
+	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
+
+// Install before the selected live pipeline starts its first scan or dispatch.
+func (pc *PipelineCoordinator) DeferSelectedSessionNodes() func(deliverylifecycle.ContinuationItem) (bool, error) {
+	pc.deferSessionNodes = true
+	return func(item deliverylifecycle.ContinuationItem) (bool, error) {
+		return SelectedSessionDelivery(pc.SemanticSource(), item.Event, item.Snapshot)
+	}
+}
+
+// A conditional send still requires the ordinary owner for the entire step.
+func sessionHandler(source semanticview.Source, evt events.Event, handler contracts.SystemNodeEventHandler) bool {
+	if evt.ExecutionMode() != executionmode.Live {
+		return false
+	}
+	tools := source.ToolEntries()
+	usesSession := func(activity contracts.ActivitySpec) bool {
+		_, native := tools[activity.Tool].InProcess()
+		return native
+	}
+	if usesSession(handler.Activity) {
+		return true
+	}
+	for _, rule := range handler.Rules {
+		if usesSession(rule.Activity) {
+			return true
+		}
+	}
+	return false
+}
+
+// SelectedSessionDelivery rederives the deferral from the admitted route and
+// original publication, not from an outcome, a provider name or a saved flag.
+func SelectedSessionDelivery(source semanticview.Source, evt events.Event, row deliverylifecycle.Snapshot) (bool, error) {
+	if row.SubscriberClass != deliverylifecycle.SubscriberNode || row.Status != deliverylifecycle.StatusPending ||
+		row.ClaimVersion != 0 || row.RetryCount != 0 || !row.StartedAt.IsZero() || row.ContinuationHandoffAt.IsZero() ||
+		row.Authority.Kind() != deliverylifecycle.ExecutionAuthoritySelectedContractFork {
+		return false, nil
+	}
+	node, ok := row.Route.Recipient.Node()
+	if !ok || node.Key() != row.SubscriberID || row.RunID != row.Authority.ForkRunID() || evt.ID() != row.EventID {
+		return false, fmt.Errorf("selected session delivery has inconsistent coordinates")
+	}
+	projected, err := events.NewDeliveryEvent(evt, row.Route)
+	if err != nil {
+		return false, err
+	}
+	ctx := withWorkflowNodeDeliveryRoute(context.Background(), row.Route)
+	resolved := workflowNodeEventHandlerResolutionForDeliveryContext(ctx, source, node, projected.Event())
+	if resolved.Failure != "" {
+		return false, fmt.Errorf("resolve selected node %s: %s", node.Key(), resolved.Failure)
+	}
+	return resolved.Matched && sessionHandler(source, projected.Event(), resolved.Handler), nil
+}
 
 func (pc *PipelineCoordinator) prepareSessionActivityIntents(ctx context.Context, intents []engine.ActivityIntent) ([]engine.ActivityIntent, func(), error) {
 	prepared := append([]engine.ActivityIntent(nil), intents...)

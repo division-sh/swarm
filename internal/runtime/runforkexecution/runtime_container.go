@@ -736,6 +736,10 @@ func (c selectedContractForkLocalRuntimeContainer) bindSelectedDeliveryContinuat
 		return nil, nil, err
 	}
 	failures := make(chan error, 1)
+	var deferNode func(runtimedelivery.ContinuationItem) (bool, error)
+	if attachment.liveHandoff != nil {
+		deferNode = attachment.pipeline.DeferSelectedSessionNodes()
+	}
 	continuations, err := runtimedeliverycontinuation.NewSelected(
 		c.ports.busDurable.DeliveryLifecycle, attachment.deliveryAuthority, operation.selected, bus,
 		func(_ context.Context, cause error) {
@@ -746,6 +750,7 @@ func (c selectedContractForkLocalRuntimeContainer) bindSelectedDeliveryContinuat
 			attachment.cancel(cause)
 		},
 		reconcile,
+		deferNode,
 	)
 	if err != nil {
 		return nil, nil, fmt.Errorf("create selected delivery continuation owner: %w", err)

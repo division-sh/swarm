@@ -10,15 +10,19 @@ import (
 	"slices"
 	"time"
 
+	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/internal/backend/agentpersistence"
 	storedelivery "github.com/division-sh/swarm/internal/store/internal/backend/delivery"
 	"github.com/division-sh/swarm/internal/store/internal/backend/effectpersistence"
+	eventrecordpostgres "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/postgres"
+	eventrecordsqlite "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/sqlite"
 	"github.com/division-sh/swarm/internal/store/internal/backend/generationauthority"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	"github.com/division-sh/swarm/internal/store/internal/backend/pipelinepersistence"
@@ -110,7 +114,7 @@ func finishSelectedLiveHandoffTx(ctx context.Context, tx *sql.Tx, attempt *mutat
 		return err
 	}
 	eventIDs := slices.Sorted(maps.Keys(owed))
-	if err := requireSelectedOwedReceivers(ctx, tx, deliveries, runID, eventIDs, len(cut.FeedIDs) != 0); err != nil {
+	if err := requireSelectedOwedReceivers(ctx, tx, deliveries, authority, grant.BundleHash, eventIDs, cut, sqlite); err != nil {
 		return err
 	}
 	var state string
@@ -206,7 +210,9 @@ func validateParkedSelectedPublications(ctx context.Context, tx *sql.Tx, deliver
 	return nil
 }
 
-func requireSelectedOwedReceivers(ctx context.Context, tx *sql.Tx, deliveries *storedelivery.Adapter, runID string, eventIDs []string, includesFeed bool) error {
+func requireSelectedOwedReceivers(ctx context.Context, tx *sql.Tx, deliveries *storedelivery.Adapter, authority effects.Authority, bundle string, eventIDs []string, cut runfork.SelectedLiveOwedCut, sqlite bool) error {
+	runID := authority.SelectedFork.ForkRunID
+	includesFeed := len(cut.FeedIDs) != 0
 	snapshots, err := deliveries.SelectedOwedSnapshotsTx(ctx, tx, runID, eventIDs, includesFeed)
 	if err != nil {
 		return fmt.Errorf("check selected-contract fork delivery snapshots: %w", err)
@@ -219,6 +225,13 @@ func requireSelectedOwedReceivers(ctx context.Context, tx *sql.Tx, deliveries *s
 			return failures.FromEnvelope(*snapshot.Failure)
 		}
 		if includesFeed && (snapshot.Status != deliverylifecycle.StatusDelivered || snapshot.ContinuationHandoffAt.IsZero()) {
+			deferred, err := selectedSessionReceiverTx(ctx, tx, authority, bundle, cut, snapshot, sqlite)
+			if err != nil {
+				return err
+			}
+			if deferred {
+				continue
+			}
 			return fmt.Errorf("selected deployment unfinished receiver delivery: %s is %s", snapshot.DeliveryID, snapshot.Status)
 		}
 		if snapshot.SubscriberClass != deliverylifecycle.SubscriberAgent {
@@ -238,4 +251,31 @@ func requireSelectedOwedReceivers(ctx context.Context, tx *sql.Tx, deliveries *s
 		}
 	}
 	return nil
+}
+
+func selectedSessionReceiverTx(ctx context.Context, tx *sql.Tx, authority effects.Authority, bundle string, cut runfork.SelectedLiveOwedCut, row deliverylifecycle.Snapshot, sqlite bool) (bool, error) {
+	a := row.Authority
+	if row.SubscriberClass != deliverylifecycle.SubscriberNode || row.Status != deliverylifecycle.StatusPending ||
+		row.RunID != authority.SelectedFork.ForkRunID || a.ExecutionID() != authority.ID ||
+		a.Generation() != authority.SelectedFork.Generation || a.SourceArtifact().BundleHash() != bundle {
+		return false, nil
+	}
+	var admitted events.AdmittedEvent
+	var found bool
+	var err error
+	if sqlite {
+		admitted, _, found, err = eventrecordsqlite.LoadAdmitted(ctx, tx, row.EventID)
+	} else {
+		admitted, _, found, err = eventrecordpostgres.LoadAdmitted(ctx, tx, row.EventID)
+	}
+	if err != nil || !found {
+		return false, err
+	}
+	deferred, err := pipeline.SelectedSessionDelivery(cut.Source, admitted.Event(), row)
+	if err != nil || !deferred {
+		return false, err
+	}
+	var attempted bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM event_delivery_attempts WHERE delivery_id=$1)`, row.DeliveryID).Scan(&attempted)
+	return !attempted && err == nil, err
 }

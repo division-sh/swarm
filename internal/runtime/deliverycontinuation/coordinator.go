@@ -91,6 +91,7 @@ type Coordinator struct {
 	report            ErrorReporter
 	earlyFailure      ErrorReporter
 	selectedReconcile func(context.Context) error
+	deferNode         func(runtimedelivery.ContinuationItem) (bool, error)
 
 	mu            sync.Mutex
 	entries       map[string]entry
@@ -116,12 +117,13 @@ type Coordinator struct {
 	reportingStop    bool
 	dispatchFailures map[*worklifetime.Lease]error // observations awaiting their worker's settlement
 
-	admissionClosed             chan struct{}
-	admissionFailure            error
-	selectedScanStamp           uint64
-	selectedScansSealed         bool
-	selectedProviderRetries     map[string]struct{}
-	selectedProviderRetriesDone chan struct{}
+	admissionClosed                  chan struct{}
+	admissionFailure                 error
+	selectedScanStamp                uint64
+	quietScanStamp, quietWakeVersion uint64
+	selectedScansSealed              bool
+	selectedProviderRetries          map[string]struct{}
+	selectedProviderRetriesDone      chan struct{}
 }
 
 func New(
@@ -151,16 +153,20 @@ func NewSelected(
 	dispatcher Dispatcher,
 	report ErrorReporter,
 	reconcile func(context.Context) error,
+	deferNode ...func(runtimedelivery.ContinuationItem) (bool, error),
 ) (*Coordinator, error) {
 	if authority.Kind() != runtimedelivery.ExecutionAuthoritySelectedContractFork {
 		return nil, errors.New("selected delivery continuation coordinator requires selected execution authority")
 	}
-	if reconcile == nil {
+	if reconcile == nil || len(deferNode) > 1 {
 		return nil, errors.New("selected delivery continuation requires barrier reconciliation")
 	}
 	c, err := newCoordinator(store, authority, workOwner, dispatcher, report)
 	if err == nil {
 		c.selectedReconcile = reconcile
+		if len(deferNode) != 0 {
+			c.deferNode = deferNode[0]
+		}
 	}
 	return c, err
 }
@@ -349,7 +355,8 @@ func (c *Coordinator) SelectedScanStamp() uint64 {
 // after the quiet check. The caller still joins through Retire.
 func (c *Coordinator) SealQuietSelectedScans(stamp uint64) bool {
 	c.mu.Lock()
-	if stamp != c.selectedScanStamp || len(c.selectedProviderRetries) != 0 {
+	if stamp != c.selectedScanStamp || len(c.selectedProviderRetries) != 0 ||
+		(c.started && (stamp == 0 || stamp != c.quietScanStamp || c.quietWakeVersion != c.wakeVersion.Load() || len(c.reserved) != 0)) {
 		c.mu.Unlock()
 		return false
 	}
@@ -1042,6 +1049,8 @@ func (c *Coordinator) beginSelectedScan(ctx context.Context) (*worklifetime.Leas
 
 func (c *Coordinator) scan(ctx context.Context, exhaustive bool) (delay time.Duration, shouldWake bool, resultErr error) {
 	dispatchCtx := ctx
+	quiet := exhaustive && c.selectedReconcile != nil
+	wakeVersion := c.wakeVersion.Load()
 	if c.selectedReconcile != nil {
 		lease, err := c.beginSelectedScan(ctx)
 		if err != nil {
@@ -1103,6 +1112,21 @@ func (c *Coordinator) scan(ctx context.Context, exhaustive bool) (delay time.Dur
 			seen[item.DeliveryID] = struct{}{}
 			if err := c.scanStopError(ctx); err != nil {
 				return 0, false, err
+			}
+			if c.deferNode != nil && item.Disposition == runtimedelivery.ClaimAcquired && item.Snapshot.Authority.Equal(c.authority) {
+				deferred, err := c.deferNode(item)
+				if err != nil {
+					return 0, false, err
+				}
+				if deferred {
+					if err := c.observe(item.DeliveryID); err != nil {
+						return 0, false, err
+					}
+					continue
+				}
+			}
+			if item.Disposition != runtimedelivery.ClaimTerminal {
+				quiet = false
 			}
 			if after, ok := item.Wake.After(); ok {
 				next, wake = earlierWake(next, wake, after)
@@ -1169,6 +1193,11 @@ func (c *Coordinator) scan(ctx context.Context, exhaustive bool) (delay time.Dur
 	}
 	if reconcileWake {
 		next, wake = earlierWake(next, wake, reconcileNext)
+	}
+	if quiet && !wake {
+		c.mu.Lock()
+		c.quietScanStamp, c.quietWakeVersion = c.selectedScanStamp, wakeVersion
+		c.mu.Unlock()
 	}
 	return next, wake, nil
 }

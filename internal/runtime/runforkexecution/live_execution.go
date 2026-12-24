@@ -814,9 +814,6 @@ func (c selectedContractForkLocalRuntimeContainer) joinLiveSelectedWork(continua
 		if err := op.waitForRunContinue(c.attachment.ctx); err != nil {
 			return err
 		}
-		if err := continuations.Synchronize(c.attachment.ctx); err != nil {
-			return err
-		}
 		sealed, err := c.sealQuietLiveSelectedWork(c.attachment.ctx, continuations, timeout, announce)
 		if err != nil || sealed {
 			return err
@@ -834,8 +831,13 @@ func (c selectedContractForkLocalRuntimeContainer) sealQuietLiveSelectedWork(ctx
 		}
 		expiry := worklifetime.NewWorkWaitCause(context.DeadlineExceeded)
 		bounded, cancel := context.WithDeadlineCause(look.ctx, look.started.Add(budget), expiry)
+		err = continuations.Synchronize(bounded)
 		stamp := continuations.SelectedScanStamp()
-		err = continuations.WaitForSelectedProviderRecovery(bounded)
+		if err == nil {
+			err = continuations.WaitForSelectedProviderRecovery(bounded)
+		} else if err == bounded.Err() {
+			err = worklifetime.WaitContextError(bounded)
+		}
 		if err == nil {
 			err = runtime.WaitForQuiescence(bounded, runtime.bus)
 		}
@@ -879,6 +881,13 @@ func (c selectedContractForkLocalRuntimeContainer) sealQuietLiveSelectedWork(ctx
 		}
 		if parked || sealed {
 			return sealed, nil
+		}
+		// An open but non-running receiver needs a fresh complete pass, not
+		// a tight loop or a self-wake of the deferred session delivery.
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(min(20*time.Millisecond, time.Until(look.started.Add(budget)))):
 		}
 		budget -= time.Since(look.started)
 	}
