@@ -9,17 +9,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/fanoutbarrier"
 	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
-	storeselected "github.com/division-sh/swarm/internal/store/selected"
 	"github.com/division-sh/swarm/internal/store/storetest"
 )
 
-func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, selected *storeselected.Owner, family storeselected.RunFork, proofRequest storetest.SelectedForkReceiverExecutionProofRequest, acknowledged <-chan forkEngineAcknowledgment, plan runfork.RunForkPlan, original, observed forkEngineObservation, probe *publishedBarrierClaimProbe, sourceRun string, sourceBefore operatorread.OperatorEntityFull, proof publishedBarrierCompletionProof, operationID string) {
+type forkProofStore interface {
+	RuntimeDeps() runtime.RuntimeDeps
+	Entities() apiv1.EntityReadStore
+	Runs() apiv1.RunReadStore
+}
+
+type forkProofOperations interface {
+	Operations() apiv1.RunForkOperationReader
+	RetireSelectedContexts(context.Context) error
+}
+
+func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, selected forkProofStore, family forkProofOperations, proofRequest storetest.SelectedForkReceiverExecutionProofRequest, acknowledged <-chan forkEngineAcknowledgment, plan runfork.RunForkPlan, original, observed forkEngineObservation, probe *publishedBarrierClaimProbe, sourceRun string, sourceBefore operatorread.OperatorEntityFull, proof publishedBarrierCompletionProof, operationID string) {
 	t.Helper()
 	claim, valid := deliverylifecycle.ClaimFromContext(observed.ctx)
 	if !valid {
@@ -186,7 +198,7 @@ func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, 
 	}
 }
 
-func readPipelineForkKey(t *testing.T, ctx context.Context, family storeselected.RunFork, operationID, source, child string, want runfork.ForkOperationStatus) runfork.ForkOperationRecord {
+func readPipelineForkKey(t *testing.T, ctx context.Context, family forkProofOperations, operationID, source, child string, want runfork.ForkOperationStatus) runfork.ForkOperationRecord {
 	t.Helper()
 	record, found, err := family.Operations().LoadForkOperationByID(ctx, operationID)
 	if err != nil || !found || record.Validate() != nil || record.Request.OperationID != operationID ||
@@ -196,7 +208,7 @@ func readPipelineForkKey(t *testing.T, ctx context.Context, family storeselected
 	return record
 }
 
-func requireEndedPipelineFork(t *testing.T, ctx context.Context, selected *storeselected.Owner, family storeselected.RunFork, operationID, source, child, wantReason string, execution storetest.SelectedForkReceiverExecutionProof) runfork.ForkOperationRecord {
+func requireEndedPipelineFork(t *testing.T, ctx context.Context, selected forkProofStore, family forkProofOperations, operationID, source, child, wantReason string, execution storetest.SelectedForkReceiverExecutionProof) runfork.ForkOperationRecord {
 	t.Helper()
 	record := readPipelineForkKey(t, ctx, family, operationID, source, child, runfork.ForkOperationFailed)
 	reason, _ := record.Failure.PreactivationReason()
