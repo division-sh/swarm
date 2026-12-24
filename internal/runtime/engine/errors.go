@@ -7,6 +7,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/fanoutobligation"
+	"github.com/division-sh/swarm/internal/runtime/workflowexpr"
 )
 
 var (
@@ -27,6 +28,36 @@ var (
 )
 
 type EmitPayloadContractKind string
+
+type collectionItemFailure struct{ error }
+
+func (e *collectionItemFailure) Unwrap() error { return e.error }
+
+// NodeLocalFailure requires positive evidence at the handler's own failure
+// site. A second cause, including one nested below the marker, vetoes it.
+func NodeLocalFailure(err error) bool {
+	local := false
+	for err != nil {
+		switch failure := err.(type) {
+		case *workflowexpr.ArithmeticFailure, *collectionItemFailure:
+			local = true
+		case *EmitPayloadContractError:
+			local = failure.Kind == EmitPayloadSchemaMismatch || failure.Kind == EmitPayloadEnvelopeField
+		case interface{ Unwrap() []error }:
+			branches := failure.Unwrap()
+			if len(branches) != 1 {
+				return false
+			}
+			err = branches[0]
+			continue
+		}
+		if err == ErrChainDepthExceeded || err == ErrFanOutBoundExceeded {
+			local = true
+		}
+		err = errors.Unwrap(err)
+	}
+	return local
+}
 
 const (
 	EmitPayloadSchemaUnresolved EmitPayloadContractKind = "schema_unresolved"

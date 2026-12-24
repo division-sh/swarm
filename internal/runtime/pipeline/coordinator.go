@@ -1110,7 +1110,9 @@ func (pc *PipelineCoordinator) finishClaimedNodeAttempt(a claimedNodeAttempt) (h
 	}
 	if snapshot.Status == runtimedelivery.StatusDeadLetter {
 		pc.recordWorkflowHandlerFailure(a.statusCtx, a.event, a.node.Key(), a.executionErr)
-		if a.recoveryClaim {
+		// This claim is terminal, not the event. Siblings still own their
+		// deliveries; the publication owner must finish the round as usual.
+		if a.recoveryClaim || (settlementErr == nil && a.statusCtx.Err() == nil && runtimeengine.NodeLocalFailure(a.executionErr)) {
 			return true, settlementErr, probeErr
 		}
 		return true, errors.Join(a.executionErr, settlementErr), probeErr

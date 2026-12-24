@@ -440,9 +440,30 @@ func (p *PreparedValueExpression) Eval(ctx ValueContext) (ValueResult, error) {
 	}
 	out, _, err := p.program.Eval(activationMap)
 	if err != nil {
+		if zeroDivisor(out) {
+			err = &ArithmeticFailure{err}
+		}
 		return ValueResult{}, err
 	}
 	return normalizeCELResult(out)
+}
+
+// ArithmeticFailure identifies a failed calculation, not a CEL preparation
+// error, a missing binding, or an arbitrary error with the same message.
+type ArithmeticFailure struct{ error }
+
+func (e *ArithmeticFailure) Unwrap() error { return e.error }
+
+// CEL keeps the zero-divisor errors private. Its Err.Is compares text, so
+// compare the underlying identities returned by the integer operations instead.
+var (
+	divisionByZero = celtypes.Int(1).Divide(celtypes.IntZero).Value()
+	modulusByZero  = celtypes.Int(1).Modulo(celtypes.IntZero).Value()
+)
+
+func zeroDivisor(value ref.Val) bool {
+	failure, ok := value.(*celtypes.Err)
+	return ok && (failure.Value() == divisionByZero || failure.Value() == modulusByZero)
 }
 
 func normalizeCELResult(value any) (ValueResult, error) {
@@ -454,6 +475,9 @@ func normalizeCELResult(value any) (ValueResult, error) {
 	}
 	projected, err := ProjectCELValue(value)
 	if err != nil {
+		if number, ok := value.(celtypes.Double); ok && (math.IsInf(float64(number), 0) || math.IsNaN(float64(number))) {
+			err = &ArithmeticFailure{err}
+		}
 		return ValueResult{}, err
 	}
 	return ValueResult{value: projected, present: true}, nil
