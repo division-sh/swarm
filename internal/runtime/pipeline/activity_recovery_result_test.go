@@ -101,7 +101,7 @@ func TestDisplacedActivityResultRestoresExactRetainedReply(t *testing.T) {
 		Origin: request.RoutingSource().Route(), OriginLife: 1, RequestCorrelationID: request.ParentEventID(),
 	}
 	started.ReplyContextID = reply.ID
-	recovered := RecoveredHTTPActivity{ActivityAttemptRecord: started, Request: request, BundleHash: bundle, Reply: &reply}
+	recovered := RecoveredHTTPActivity{ActivityAttemptRecord: started, Request: request, OriginBundleHash: bundle, Reply: &reply}
 	terminal, err := recovered.PrepareResult()
 	if err != nil || terminal.Status != ActivityAttemptStatusUncertain || terminal.ReplyContextID != reply.ID || !request.DeliveryContext().Empty() {
 		t.Fatalf("exact reply was not restored from the journal without changing the event: %+v %v", terminal, err)
