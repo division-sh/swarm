@@ -256,6 +256,7 @@ func proveRecoveredActivitySibling(t *testing.T, selected gateRecoveryStoreCase,
 	}
 	ctx := authoractivity.WithScope(context.Background(), authoractivity.BundleScope(runtimeID, cell.fact.BundleHash()))
 	ctx = correlation.WithRuntimeInstanceID(ctx, runtimeID)
+	ctx = correlation.WithSourceArtifactFact(ctx, cell.fact)
 	page, err := selected.events.(authoractivity.Reader).ListAuthorActivity(ctx, authoractivity.ListOptions{RunID: cell.intent.SourceRunID, Limit: 500})
 	if err != nil {
 		t.Fatal(err)

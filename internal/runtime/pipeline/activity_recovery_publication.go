@@ -8,15 +8,17 @@ import (
 
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
+	"github.com/division-sh/swarm/internal/runtime/correlation"
 )
 
 // RecoveredHTTPActivity retains content read by the native recovery owner. It
 // conveys neither transaction acknowledgement nor execution permission.
 type RecoveredHTTPActivity struct {
 	ActivityAttemptRecord
-	Request    events.Event
-	BundleHash string
-	Approval   *ActivityRecoveryApproval
+	Request          events.Event
+	OriginBundleHash string
+	BundleHash       string // current source for publication, not evidence for the original request
+	Approval         *ActivityRecoveryApproval
 }
 
 // PublishRecoveredHTTPActivity consumes acknowledged recovery through the
@@ -33,6 +35,9 @@ func (pc *PipelineCoordinator) PublishRecoveredHTTPActivity(ctx context.Context,
 	}
 	if recovered.Status == ActivityAttemptStatusStarted {
 		return errors.New("activity recovery publication requires an acknowledged terminal result")
+	}
+	if source, ok := correlation.SourceArtifactFactFromContext(ctx); !ok || source.BundleHash() != recovered.BundleHash {
+		return errors.New("activity recovery publication requires the current source of the run")
 	}
 	if _, err := recovered.PrepareResult(); err != nil {
 		return err
