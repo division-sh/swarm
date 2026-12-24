@@ -488,6 +488,9 @@ func failMaterializedForkOperation(ctx context.Context, forkRunID string, failur
 		if operation.Status != runfork.ForkOperationMaterialized {
 			return fmt.Errorf("cannot end a fork with a %s operation", operation.Status)
 		}
+		if err := closeUnclaimedForkExecutorTx(txctx, tx, snapshot, binding, &operation, port.postgres); err != nil {
+			return err
+		}
 		if err := port.terminalize(txctx, attempt, forkRunID, failure.Code); err != nil {
 			return err
 		}
@@ -514,6 +517,26 @@ func failMaterializedForkOperation(ctx context.Context, forkRunID string, failur
 		}
 		return nil
 	})
+}
+
+func closeUnclaimedForkExecutorTx(ctx context.Context, tx *sql.Tx, snapshot runtimerunlifecycle.Snapshot, binding runfork.RunForkSelectedContractBinding, op *runfork.ForkOperationRecord, postgres bool) error {
+	record, err := loadSelectedRecoveryExecutionTx(ctx, tx, snapshot, selectedRecoveryRecord{
+		SelectedForkRecoveryResult: runfork.SelectedForkRecoveryResult{RunID: binding.ForkRunID, Operation: op},
+		binding:                    binding,
+	}, !postgres, true)
+	if err != nil || !record.hasExecution || record.state == "closed" {
+		return err
+	}
+	if record.state != "prepared" {
+		return fmt.Errorf("failed fork executor is not settled: %s", record.state)
+	}
+	if err := proveSelectedPreparationForMutationTx(ctx, tx, record.preparation.SelectedForkPreparation, !postgres); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE run_fork_selected_contract_runtime_executions
+		SET state='closed',fence_generation=fence_generation+1,terminal_at=$2,updated_at=$2
+		WHERE execution_id=$1 AND state='prepared'`, record.ExecutionID, time.Now().UTC())
+	return requireExactlyOneMutation(result, err, "close unclaimed selected fork executor")
 }
 
 func (s *RunForkPostgresOwner) FailMaterializedSelectedContractExecutionFork(ctx context.Context, forkRunID string, failure runfork.ForkOperationFailure) error {

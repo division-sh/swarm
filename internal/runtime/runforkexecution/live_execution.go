@@ -100,9 +100,9 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 			req.LiveRuntime = parked
 			finalErr = parked.WithParkedLiveRun(parkCtx, live, execute)
 			if !out.Activation.Activated {
-				finalErr = errors.Join(finalErr, parked.ReconcileLiveRun(context.WithoutCancel(parkCtx), live.RunID))
+				finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(parked.ReconcileLiveRun(context.WithoutCancel(parkCtx), live.RunID), runfork.ForkCheckEarlierWork))
 			}
-			finalErr = errors.Join(finalErr, releaseUse())
+			finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(releaseUse(), runfork.ForkReleaseRuntime))
 		} else {
 			pauseCtx, release, err := parked.ParkLiveRun(parkCtx, live)
 			if err != nil {
@@ -119,9 +119,9 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 				return use, err
 			}
 			finalErr = execute(ctx)
-			finalErr = errors.Join(finalErr, releaseUse())
+			finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(releaseUse(), runfork.ForkReleaseRuntime))
 			if !paused && !out.Activation.Activated {
-				finalErr = errors.Join(finalErr, parked.ReconcileLiveRun(context.WithoutCancel(parkCtx), live.RunID))
+				finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(parked.ReconcileLiveRun(context.WithoutCancel(parkCtx), live.RunID), runfork.ForkCheckEarlierWork))
 			}
 		}
 	} else {
@@ -455,7 +455,7 @@ func (c selectedContractForkLocalRuntimeContainer) activateLive(p *PreparedSelec
 		}
 	}()
 	if err != nil {
-		return out, err
+		return out, runfork.MarkForkFailureSeat(err, runfork.ForkPublishInput)
 	}
 	if err := continuations.Start(c.attachment.ctx); err != nil {
 		return out, err
@@ -473,7 +473,7 @@ func (c selectedContractForkLocalRuntimeContainer) activateLive(p *PreparedSelec
 	}
 	for _, input := range inputs {
 		if err := c.dispatchCommittedInput(input); err != nil {
-			return out, err
+			return out, runfork.MarkForkFailureSeat(err, runfork.ForkDispatchInput)
 		}
 		out.ExecutedEventCount++
 		out.ForkEvents = append(out.ForkEvents, SelectedContractExecutionForkEvent{
@@ -481,7 +481,7 @@ func (c selectedContractForkLocalRuntimeContainer) activateLive(p *PreparedSelec
 		})
 	}
 	if err := c.joinLiveSelectedWork(continuations); err != nil {
-		return out, err
+		return out, runfork.MarkForkFailureSeat(err, runfork.ForkSettleWork)
 	}
 	if err := retireContinuations(); err != nil {
 		return out, err
@@ -566,7 +566,7 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 	})
 	out.Activation = activation
 	if !out.Activation.Activated {
-		return out, errors.Join(err, fmt.Errorf("live handoff was not acknowledged; selected work remains recoverable"))
+		return out, runfork.MarkForkFailureSeat(errors.Join(err, fmt.Errorf("live handoff was not acknowledged; selected work remains recoverable")), runfork.ForkActivateChild)
 	}
 	if p.forkOperation != nil {
 		record, found, _, projectionErr := p.owner.observeSelectedForkOperation(ctx, *p.forkOperation, p.operation)
