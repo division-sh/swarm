@@ -3,7 +3,13 @@ package runforkexecution
 import (
 	"reflect"
 	"testing"
+
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 )
+
+func admitSelectedDeploymentRevisionFrontier(plan runfork.RunForkPlan, frontier runfork.RunForkContractFrontierAdmission) error {
+	return admitSelectedRunForkFrontier(plan, frontier, false)
+}
 
 func TestSelectedBranchPointComponentDoesNotBypassPublicExecutionAdmissionBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {

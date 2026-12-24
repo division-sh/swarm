@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -110,10 +111,11 @@ func executeSelectedContractRunFork(ctx context.Context, req SelectedContractExe
 	}
 	finishOrchestration = sync.OnceFunc(finishOrchestration)
 	defer finishOrchestration()
-	if err := admitSelectedDeploymentRevisionFrontier(prepared.plan, prepared.frontier); err != nil {
+	liveTarget := req.LiveRuntime != nil || req.AcquireLiveRuntime != nil
+	if err := admitSelectedRunForkFrontier(prepared.plan, prepared.frontier, liveTarget); err != nil {
 		return SelectedContractExecutionResult{Owner: runfork.RunForkSelectedContractExecutionOwner}, errors.Join(err, req.Owner.completePreparation(prepared))
 	}
-	if req.LiveRuntime != nil || req.AcquireLiveRuntime != nil {
+	if liveTarget {
 		result, err := executePreparedLiveFork(ctx, req, &prepared)
 		if replay := isolatedSelectedForkOperationReplay(err); replay != nil {
 			req.ForkOperation = prepared.forkOperation
@@ -295,7 +297,7 @@ func validateSelectedContractExecutionFrontierForMutation(frontier runfork.RunFo
 	return nil
 }
 
-func admitSelectedDeploymentRevisionFrontier(plan runfork.RunForkPlan, frontier runfork.RunForkContractFrontierAdmission) error {
+func admitSelectedRunForkFrontier(plan runfork.RunForkPlan, frontier runfork.RunForkContractFrontierAdmission, liveTarget bool) error {
 	if frontier.FrontierEventCount > 0 {
 		return nil
 	}
@@ -310,7 +312,7 @@ func admitSelectedDeploymentRevisionFrontier(plan runfork.RunForkPlan, frontier 
 		return plan.ForkPoint.Validate()
 	}
 	if plan.ForkPoint.Kind != runfork.RunForkPointDeploymentRevision {
-		return admitSelectedEventPointOwedSchedule(plan)
+		return admitSelectedEventPointOwedSchedule(plan, liveTarget)
 	}
 	if err := plan.ForkPoint.Validate(); err != nil {
 		return fmt.Errorf("selected-contract deployment fork point: %w", err)
@@ -325,7 +327,7 @@ func admitSelectedDeploymentRevisionFrontier(plan runfork.RunForkPlan, frontier 
 	return nil
 }
 
-func admitSelectedEventPointOwedSchedule(plan runfork.RunForkPlan) error {
+func admitSelectedEventPointOwedSchedule(plan runfork.RunForkPlan, liveTarget bool) error {
 	// Availability is not execution: native source and child inventory checks
 	// still prove every retained obligation before activation and recovery.
 	for _, timer := range plan.WorkflowTimers {
@@ -359,6 +361,12 @@ func admitSelectedEventPointOwedSchedule(plan runfork.RunForkPlan) error {
 	}
 	if plan.ForkPoint.Kind == runfork.RunForkPointStateRevision {
 		return plan.ForkPoint.Validate()
+	}
+	// A resolved event can select live state even when there is no input to replay.
+	if liveTarget && plan.ForkPoint.Kind == runfork.RunForkPointEvent {
+		if ids, exact := plan.HistoricalEventIDs(plan.ForkPoint.Revision); exact && slices.Contains(ids, plan.ForkPoint.EventID) {
+			return plan.ForkPoint.Validate()
+		}
 	}
 	return fmt.Errorf("selected-contract event-point execution requires selected frontier events or an exact owed schedule")
 }
