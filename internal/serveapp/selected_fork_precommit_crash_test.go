@@ -34,8 +34,7 @@ func TestSelectedForkPrecommitCrashChoosesNewCutBothStores(t *testing.T) {
 			if backend == servedparity.BackendDefaultSQLite {
 				config = writeStoreBackendRuntimeConfigWithWorkspaceFields(t, "sqlite", filepath.Join(t.TempDir(), "fork.db"), channelOnboardingHostWorkspaceFields())
 			} else {
-				dsn, _, _ := testutil.StartEmptyPostgres(t)
-				config, store = writeChannelOnboardingPostgresRuntimeConfig(t, dsn), "postgres"
+				config, store = writeChannelOnboardingPostgresRuntimeConfig(t, testutil.StartEmptyPostgresDSN(t)), "postgres"
 			}
 			env := []string{"SWARM_TEST_FORK_CRASH_CONFIG=" + config, "SWARM_TEST_FORK_CRASH_SOURCE=" + source,
 				"SWARM_TEST_FORK_CRASH_STORE=" + store, "TMPDIR=" + ownedMockLifecycleRoot(t)}
