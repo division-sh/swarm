@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,7 @@ func TestKeyedAgentReplayBothStores(t *testing.T) {
 	root := goldenReleaseRoot(t)
 	binary := buildReleaseBinary(t, root)
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cell := range []string{"clean", "given_up", "subscriber", "agent", "two_customers", "second", "root", "keyless", "ended", "new_life", "fan_out", "fan_out_restart"} {
+		for _, cell := range []string{"clean", "given_up", "subscriber", "subscriber_given_up", "agent", "agent_given_up", "two_customers", "second", "root", "keyless", "ended", "new_life", "gone", "fan_out", "fan_out_restart"} {
 			t.Run(backend+"/"+cell, func(t *testing.T) {
 				proveKeyedAgentReplay(t, binary, filepath.Join(root, backend, cell), backend, cell)
 			})
@@ -105,7 +106,7 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 	defer cancel()
 	fan := strings.HasPrefix(cell, "fan_out")
 	var failCustomer string
-	if cell == "given_up" {
+	if strings.HasSuffix(cell, "given_up") {
 		failCustomer = "a"
 	} else if fan {
 		failCustomer = "b"
@@ -184,14 +185,14 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		ready("c", "c", "delivered")
 	} else {
 		status := "delivered"
-		if cell == "given_up" {
+		if failCustomer != "" {
 			status = "dead_letter"
 		}
 		first = ask("a", "first", status)
 		if cell == "two_customers" {
 			ask("b", "other", "delivered")
 		}
-		if cell == "second" || cell == "ended" || cell == "new_life" {
+		if cell == "second" || cell == "ended" || cell == "new_life" || cell == "gone" {
 			second = ask("a", "second", "delivered")
 		}
 	}
@@ -201,6 +202,19 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		}
 		s.start()
 		waitForFullLifecycleStandingRun(t, s.process.rpc, hash, s.runID)
+	}
+	if cell == "gone" {
+		pauseFullLifecycleRun(t, s.process.rpc, s.runID)
+		if err := pollReleaseCondition(ctx, 100*time.Millisecond, func() (bool, error) {
+			err := s.process.rpc.call(ctx, "run.stop", map[string]any{"run_id": s.runID, "idempotency_key": "stop"}, new(map[string]any))
+			if isPausedStepStillWorking(err, s.runID) {
+				return false, nil
+			}
+			return err == nil, err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		waitForFullLifecycleRunStatus(t, s.process.rpc, s.runID, "cancelled")
 	}
 	if cell == "ended" || cell == "new_life" {
 		send("account.finish", "close", map[string]any{"account_id": "a"})
@@ -223,13 +237,27 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		original = second
 	}
 	before := listGoldenEntities(t, ctx, s.process.rpc, s.runID)
+	readLife := func() int64 {
+		var detail struct {
+			Entity struct {
+				Life int64 `json:"life"`
+			} `json:"entity"`
+		}
+		if err := s.process.rpc.call(ctx, "entity.get", map[string]any{"run_id": s.runID, "entity_id": first.Deliveries[0].Target.EntityID}, &detail); err != nil {
+			t.Fatal(err)
+		}
+		return detail.Entity.Life
+	}
+	if cell == "new_life" && readLife() != 2 {
+		t.Fatal("expected second life for same customer")
+	}
 	wantAnswers := map[string]int{"a/first": 1}
 	switch cell {
-	case "given_up":
+	case "given_up", "subscriber_given_up", "agent_given_up":
 		delete(wantAnswers, "a/first")
 	case "two_customers":
 		wantAnswers["b/other"] = 1
-	case "second", "ended", "new_life":
+	case "second", "ended", "new_life", "gone":
 		wantAnswers["a/second"] = 1
 		if cell == "new_life" {
 			wantAnswers["a/new"] = 1
@@ -240,15 +268,26 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 	if got := answers(); !reflect.DeepEqual(got, wantAnswers) {
 		t.Fatalf("answers before replay: got %v want %v", got, wantAnswers)
 	}
-	if cell == "ended" || cell == "new_life" {
-		for _, event := range []fullLifecycleEvent{second, first} {
-			result := runReplayCLI(t, s, event, cell)
-			if result.err == nil || !strings.Contains(result.output, "EVENT_REPLAY_SUBSCRIBER_UNAVAILABLE") {
-				t.Fatalf("old life must not be replayed: %v %s", result.err, result.output)
-			}
-		}
-	} else {
+	var pending joinedActivationReadback
+	if fan {
+		pending = pendingReplayJoin(t, s, before)
+	}
+	selected := []fullLifecycleEvent{original}
+	if cell == "ended" || cell == "new_life" || cell == "gone" {
+		selected = []fullLifecycleEvent{second, first}
+	}
+	var refusals []string
+	beforeEvents := events()
+	for _, original := range selected {
 		result := runReplayCLI(t, s, original, cell)
+		if cell == "gone" || cell == "new_life" {
+			if result.err == nil {
+				t.Fatalf("unexpected replay of %s: %s", original.EventID, result.output)
+			}
+			refusals = append(refusals, result.output)
+			t.Logf("%s: %v %s", original.EventID, result.err, result.output)
+			continue
+		}
 		if result.err != nil {
 			t.Fatalf("replay: %v %s", result.err, result.output)
 		}
@@ -264,6 +303,15 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 			t.Fatalf("replay changed the receiver: %v vs %v", delivered, original.Deliveries)
 		}
 	}
+	if len(refusals) > 0 && !reflect.DeepEqual(refusals[0], refusals[1]) {
+		t.Fatalf("different refusals: %q", refusals)
+	}
+	if len(refusals) != 0 && len(events()) != len(beforeEvents) {
+		t.Fatal("refused replay wrote events")
+	}
+	if cell == "new_life" && readLife() != 2 {
+		t.Fatal("replay changed the new life")
+	}
 	after := listGoldenEntities(t, ctx, s.process.rpc, s.runID)
 	if got := answers(); !reflect.DeepEqual(got, wantAnswers) {
 		t.Fatalf("answers after replay: got %v want %v", got, wantAnswers)
@@ -272,7 +320,7 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		t.Fatalf("replay changed instances: before=%+v after=%+v", before, after)
 	}
 	if fan {
-		checkReplayedJoin(t, s, before, after)
+		checkReplayedJoin(t, s, before, after, pending)
 	}
 	if err := s.process.stopAndWait(goldenShutdownGrace); err != nil {
 		t.Fatal(err)
@@ -282,7 +330,7 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 func runReplayCLI(t *testing.T, s *joinedRetainedScenario, event fullLifecycleEvent, cell string) releaseCommandResult {
 	t.Helper()
 	args := []string{"event", "replay", event.EventID}
-	switch cell {
+	switch strings.TrimSuffix(cell, "_given_up") {
 	case "subscriber":
 		args = append(args, "--subscriber", "clerk")
 	case "agent":
@@ -292,10 +340,31 @@ func runReplayCLI(t *testing.T, s *joinedRetainedScenario, event fullLifecycleEv
 	return runReleaseCommand(t, goldenStartupTimeout, s.spec.WorkingDir, s.spec.Env, "", s.binary, args...)
 }
 
-func checkReplayedJoin(t *testing.T, s *joinedRetainedScenario, before, after []goldenEntitySummary) {
+func pendingReplayJoin(t *testing.T, s *joinedRetainedScenario, before []goldenEntitySummary) joinedActivationReadback {
+	t.Helper()
+	for _, row := range before {
+		if row.FlowInstance == s.runID {
+			stage, join := s.readRetainedJoin(row.EntityID)
+			if stage != "joining" || join.Status != "open" || join.OutcomeFired || len(join.Outputs) != 2 ||
+				join.Outputs["a"].Value != "a" || join.Outputs["c"].Value != "c" || !join.DeadlineAt.IsZero() {
+				t.Fatalf("expected a pending join missing b: %s %s", stage, join.Raw)
+			}
+			return join
+		}
+	}
+	t.Fatal("missing root join")
+	return joinedActivationReadback{}
+}
+
+func checkReplayedJoin(t *testing.T, s *joinedRetainedScenario, before, after []goldenEntitySummary, pending joinedActivationReadback) {
 	t.Helper()
 	if len(before) != 4 || len(after) != 4 {
 		t.Fatalf("wanted root and three instances: before=%+v after=%+v", before, after)
+	}
+	for _, row := range before {
+		if row.FlowInstance != s.runID && !slices.Contains(after, row) {
+			t.Fatalf("changed child %+v: %+v", row, after)
+		}
 	}
 	for _, row := range before {
 		if row.FlowInstance == s.runID {
@@ -306,7 +375,7 @@ func checkReplayedJoin(t *testing.T, s *joinedRetainedScenario, before, after []
 				t.Fatalf("join did not finish: %v", err)
 			}
 			stage, join := s.readRetainedJoin(row.EntityID)
-			if stage != "done" || join.Status != "closed" || !join.OutcomeFired || join.CloseReason != "complete" || len(join.Outputs) != 3 ||
+			if join.Key != pending.Key || join.EntryEvent != pending.EntryEvent || stage != "done" || join.Status != "closed" || !join.OutcomeFired || join.CloseReason != "complete" || len(join.Outputs) != 3 ||
 				join.Outputs["a"].Value != "a" || join.Outputs["b"].Value != "b" || join.Outputs["c"].Value != "c" {
 				t.Fatalf("join did not close with all three answers: %s %s", stage, join.Raw)
 			}
