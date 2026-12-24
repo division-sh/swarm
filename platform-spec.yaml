@@ -13420,7 +13420,7 @@ tool_model:
         nil-catalog reconstruction, per-kind path loader, or partial development inventory. Generators consume explicit
         source profiles only at build time, produce checked-in bodies named by the explicit inventory manifest, and provide
         no runtime discovery or membership authority. `swarm describe pack` reports facts from the admitted bodies and
-        their enforcement owners; `swarm packs show` prints exact files. Channel BODY capabilities remain declarations
+        their enforcement owners. Channel BODY capabilities remain declarations
         of `channel.yaml`, not provider manifest fields.
       non_goals:
       - pack signing, remote distribution, ownership transfer, or marketplace trust economics
@@ -27695,7 +27695,7 @@ cli_specification:
           event_follow_subscriber: {command: swarm event follow, selector: 'flag:subscriber-id', family: subscriber, mode: full_only}
           run_trace_subscriber: {command: swarm run trace, selector: 'flag:subscriber-id', family: subscriber, mode: full_only}
           import_pack: {command: swarm import, selector: 'arg:name', family: pack, mode: full_only, safety: mutating}
-          packs_show_pack: {command: swarm packs show, selector: 'arg:pack-id', family: pack, mode: full_only}
+          describe_pack_provider: {command: swarm describe pack, selector: 'arg:provider', family: pack, mode: full_only}
           channel_connect_provider: {command: swarm channel connect, selector: 'arg:provider', family: none, mode: different_concept, scope_rule: admitted provider shorthand resolved through the exact onboarding candidate catalog, safety: mutating}
           channel_connect_source: {command: swarm channel connect, selector: 'flag:source', family: none, mode: different_concept, scope_rule: explicit local directory admitted once for exact source identity, safety: mutating}
           channel_connect_interface: {command: swarm channel connect, selector: 'flag:interface', family: operator_channel, mode: full_only, safety: mutating}
@@ -28036,27 +28036,12 @@ cli_specification:
               command: swarm hive
               classification: shared_output
               fact_owner: embedded provider and starter inventory and one published Hive index snapshot
-              json_shape: object with complete, ordered entries, and warning on an incomplete list
+              json_shape: >
+                List and search return complete, ordered entries, and optional warning or message. An exact name returns
+                the entry's name, type, version, category, description, and commands, plus any needs_platform, inputs,
+                outputs, tools, providers, setup, github and brought_by facts.
               quiet_values:
               - entry names in category and name order
-            packs:
-              command: swarm packs
-              classification: exception
-              exception_rule: group_help
-            packs_list:
-              command: swarm packs list
-              classification: shared_output
-              fact_owner: exact selected bundle EffectivePackInventory
-              json_shape: object with base_mode, base_digest, base_directories, effective_digest, and ordered packs
-              quiet_values:
-              - selected pack ids in canonical order
-            packs_show:
-              command: swarm packs show
-              classification: shared_output
-              fact_owner: exact selected bundle EffectivePackInventory entry
-              json_shape: object with id, type, version, manifest_hash, source, directory, origin, modified, and shadows_base
-              quiet_values:
-              - selected pack id
             doctor:
               command: swarm doctor
               classification: split
@@ -29400,23 +29385,6 @@ cli_specification:
         serialized by the existing project writer. Credential guidance reports the copied declarations, not deployment
         demand: use channel connect for connections, connections connect for managed sign-ins, and secrets set for
         other declared secrets. Import does not configure or claim provider credentials; swarm serve names what is missing.
-    packs:
-      command: swarm packs
-      group: author_validate
-      tier: must_have
-      behavior: render pack command help
-    packs_list:
-      command: swarm packs list [directory] [--json|--quiet]
-      group: author_validate
-      tier: must_have
-      owner: provider_trigger_adapters.pack_envelope_source_authority
-      behavior: Render the exact selected base/effective digests and ordered effective pack inventory with source, origin, modified, and shadow facts.
-    packs_show:
-      command: swarm packs show <pack-id> [directory] [--json|--quiet]
-      group: author_validate
-      tier: must_have
-      owner: provider_trigger_adapters.pack_envelope_source_authority
-      behavior: Render one exact selected pack identity and provenance; unknown or unselected ids fail closed.
     doctor:
       command: swarm doctor [--backend claude_cli] [--target] [--schema-inventory] [--gateway-probe] [--json]
       group: getting_started
@@ -43628,8 +43596,6 @@ filesystem_source_model:
       - swarm test [directory|scenario-label] [scenario-label]
       - swarm run start [directory]
       - swarm serve [directory]
-      - swarm packs list [directory]
-      - swarm packs show <pack-id> [directory]
       - swarm import <name> [--flow <path>]
     source_free_commands: |
       Under `run start --connect`, the CLI reads no local flow source, except a directory passed to `--expect-bundle`, which it reads only to compute its bundle hash. Payload and data files are still read relative to the working directory.

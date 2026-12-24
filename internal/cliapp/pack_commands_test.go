@@ -13,69 +13,6 @@ import (
 	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
 )
 
-func TestPacksListAndShowUseEmbeddedInventoryOutsideProject(t *testing.T) {
-	isolateCLIAPIConfigEnv(t)
-	repo := canonicalrouting.CopyExample(t, canonicalrouting.RootIngress)
-
-	code, stdout, stderr := runPacksCommand(t, repo, "packs", "list", repo, "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("packs list code=%d stderr=%q stdout=%s", code, stderr, stdout)
-	}
-	list := decodeOutputJSON[packInventoryReadback](t, stdout)
-	if list.BaseMode != "embedded" || list.BaseDigest == "" || list.EffectiveDigest == "" {
-		t.Fatalf("bare embedded list = %#v", list)
-	}
-
-	code, stdout, stderr = runPacksCommand(t, repo, "packs", "show", "telegram", repo, "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("packs show code=%d stderr=%q stdout=%s", code, stderr, stdout)
-	}
-	show := decodeOutputJSON[packShowReadback](t, stdout)
-	if show.Pack.ID != "telegram" || show.Pack.Source != "embedded" ||
-		!strings.Contains(show.ManifestYAML, "version: 0.1.0") || !strings.Contains(show.Bodies["trigger.yaml"], "event_name:\n  literal: raw") {
-		t.Fatalf("bare embedded show = %#v", show)
-	}
-
-	code, stdout, stderr = runPacksCommand(t, repo, "packs", "show", "telegram", repo)
-	if code != 0 || stderr != "" || !strings.Contains(stdout, "manifest.yaml:") || !strings.Contains(stdout, "trigger.yaml:") || !strings.Contains(stdout, "event_name:\n  literal: raw") {
-		t.Fatalf("human packs show code=%d stderr=%q stdout=%s", code, stderr, stdout)
-	}
-}
-
-func TestPacksReadbackReportsConfiguredDevelopmentDirectories(t *testing.T) {
-	isolateCLIAPIConfigEnv(t)
-	_, dirs := packfixture.DevelopmentBase(t, nil)
-	configPath := filepath.Join(t.TempDir(), "swarm.yaml")
-	configLines := []string{"platform:", "  packs:", "    platform_dirs:"}
-	wantByID := make(map[string]string, len(dirs))
-	for _, dir := range dirs {
-		configLines = append(configLines, "      - "+dir)
-		wantByID[filepath.Base(dir)] = dir
-	}
-	writeRuntimeConfigText(t, configPath, strings.Join(configLines, "\n")+"\n")
-
-	sourceRoot := canonicalrouting.CopyExample(t, canonicalrouting.RootIngress)
-	code, stdout, stderr := runPacksCommand(t, sourceRoot, "packs", "list", sourceRoot, "--config", configPath, "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("development list code=%d stderr=%q stdout=%s", code, stderr, stdout)
-	}
-	list := decodeOutputJSON[packInventoryReadback](t, stdout)
-	for _, entry := range list.Packs {
-		if got, want := entry.Directory, wantByID[entry.ID]; got != want {
-			t.Errorf("list pack %q directory = %q, want %q", entry.ID, got, want)
-		}
-	}
-
-	code, stdout, stderr = runPacksCommand(t, sourceRoot, "packs", "show", "telegram", sourceRoot, "--config", configPath, "--json")
-	if code != 0 || stderr != "" {
-		t.Fatalf("development show code=%d stderr=%q stdout=%s", code, stderr, stdout)
-	}
-	show := decodeOutputJSON[packShowReadback](t, stdout)
-	if got, want := show.Pack.Directory, wantByID[show.Pack.ID]; got != want {
-		t.Fatalf("show pack %q directory = %q, want %q", show.Pack.ID, got, want)
-	}
-}
-
 func TestCLIWorkflowModuleConsumersUseConfiguredDevelopmentBase(t *testing.T) {
 	isolateCLIAPIConfigEnv(t)
 	development, dirs := packfixture.DevelopmentBase(t, nil)

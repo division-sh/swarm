@@ -9,6 +9,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/division-sh/swarm/internal/packartifact"
+	"github.com/division-sh/swarm/internal/sourceartifact"
+	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
 )
 
 func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
@@ -28,7 +32,23 @@ func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
 	base := goldenReleaseRoot(t)
 	source := filepath.Join(base, "source")
 	copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "examples/routing/root-ingress"), source)
-	initial := runReleaseCommand(t, goldenStartupTimeout, base, goldenProcessEnv(t, base, "", 1), "", binary, "packs", "list", source, "--json")
+	verifyArgs := []string{"verify", source, "--portable", "--json"}
+	readInventory := func(t *testing.T, cwd string, env, selector []string) inventory {
+		t.Helper()
+		args := append(append([]string(nil), verifyArgs...), selector...)
+		result := runReleaseCommand(t, goldenStartupTimeout, cwd, env, "", binary, args...)
+		var report struct {
+			OK              bool      `json:"ok"`
+			ValidationScope string    `json:"validation_scope"`
+			LiveReadiness   string    `json:"live_readiness"`
+			PackInventory   inventory `json:"pack_inventory"`
+		}
+		if err := json.Unmarshal([]byte(result.output), &report); err != nil || result.err != nil || !report.OK || report.ValidationScope != "structural" || report.LiveReadiness != "not_evaluated" {
+			t.Fatalf("compiled portable verification: command=%v json=%v\n%s", result.err, err, result.output)
+		}
+		return report.PackInventory
+	}
+	initial := runReleaseCommand(t, goldenStartupTimeout, base, goldenProcessEnv(t, base, "", 1), "", binary, "describe", "pack", "--json")
 	var embedded inventory
 	if err := json.Unmarshal([]byte(initial.output), &embedded); err != nil || initial.err != nil || embedded.BaseMode != "embedded" || embedded.BaseDigest == "" || embedded.EffectiveDigest == "" || len(embedded.Packs) == 0 || len(embedded.BaseDirectories) != 0 {
 		t.Fatalf("compiled embedded inventory: command=%v json=%v\n%s", initial.err, err, initial.output)
@@ -66,67 +86,21 @@ func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
 				want.Packs = append(want.Packs, pack)
 			}
 			writeReleaseFile(t, configPath, strings.Join(lines, "\n")+"\n")
-			for _, command := range []string{"packs", "verify"} {
-				t.Run("inventory/"+command, func(t *testing.T) {
-					args := []string{"packs", "list", source, "--json"}
-					if command == "verify" {
-						args = []string{"verify", source, "--portable", "--json"}
-					}
-					result := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, append(args, selector...)...)
-					payload := json.RawMessage(result.output)
-					if command == "verify" {
-						var report struct {
-							OK              bool
-							ValidationScope string          `json:"validation_scope"`
-							LiveReadiness   string          `json:"live_readiness"`
-							PackInventory   json.RawMessage `json:"pack_inventory"`
-						}
-						if err := json.Unmarshal(payload, &report); err != nil || !report.OK || report.ValidationScope != "structural" || report.LiveReadiness != "not_evaluated" {
-							t.Fatalf("compiled portable verification: json=%v\n%s", err, result.output)
-						}
-						payload = report.PackInventory
-					}
-					var actual inventory
-					if err := json.Unmarshal(payload, &actual); err != nil || result.err != nil || actual.BaseMode != want.BaseMode || actual.BaseDigest == "" || actual.BaseDigest == embedded.BaseDigest || actual.EffectiveDigest == "" || actual.EffectiveDigest == embedded.EffectiveDigest || !reflect.DeepEqual(actual.BaseDirectories, want.BaseDirectories) || !reflect.DeepEqual(actual.Packs, want.Packs) {
-						t.Fatalf("selected-file relative pack inventory: command=%v json=%v\n%s", result.err, err, result.output)
-					}
-				})
+			selected, err := packartifact.LoadDevelopmentPlatformPackInventory(packfixture.PlatformVersion, want.BaseDirectories, packfixture.EmbeddedBase(t))
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, pack := range want.Packs {
-				t.Run("show/"+pack.ID, func(t *testing.T) {
-					args := append([]string{"packs", "show", pack.ID, source, "--json"}, selector...)
-					result := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, args...)
-					var show struct {
-						Pack         entry
-						ManifestYAML string            `json:"manifest_yaml"`
-						Bodies       map[string]string `json:"bodies"`
-					}
-					if err := json.Unmarshal([]byte(result.output), &show); err != nil || result.err != nil || !reflect.DeepEqual(show.Pack, pack) || show.ManifestYAML == "" || len(show.Bodies) != len(pack.Bodies) {
-						t.Fatalf("compiled selected pack: command=%v json=%v\n%s", result.err, err, result.output)
-					}
-					files, err := os.ReadDir(pack.Directory)
-					if err != nil || len(files) != len(pack.Bodies)+1 {
-						t.Fatalf("pack fixture files: %v %v", files, err)
-					}
-					for _, file := range files {
-						body, err := os.ReadFile(filepath.Join(pack.Directory, file.Name()))
-						actual, present := show.Bodies[file.Name()]
-						if file.Name() == "manifest.yaml" {
-							actual, present = show.ManifestYAML, true
-						}
-						if err != nil || !present || actual != string(body) {
-							t.Fatalf("show changed selected %s bytes: %v", file.Name(), err)
-						}
-					}
-				})
+			want.BaseDigest, want.EffectiveDigest = selected.Digest(), selected.Digest()
+			if actual := readInventory(t, root, env, selector); !reflect.DeepEqual(actual, want) || actual.BaseDigest == embedded.BaseDigest {
+				t.Fatalf("selected-file relative pack identity and inventory: got %+v, want %+v", actual, want)
 			}
 			writeReleaseFile(t, configPath, "platform:\n  packs:\n    platform_dirs: [./missing-pack]\n")
 			for _, command := range []struct {
 				name string
 				args []string
 			}{
-				{"list", []string{"packs", "list", source}},
-				{"show", []string{"packs", "show", embedded.Packs[0].ID, source}},
+				{"list", []string{"describe", "pack"}},
+				{"show", []string{"describe", "pack", embedded.Packs[0].ID, source}},
 				{"verify", []string{"verify", source, "--portable"}},
 			} {
 				t.Run("missing/"+command.name, func(t *testing.T) {
@@ -140,11 +114,8 @@ func TestSingleDeploymentConfigReleaseRelativePackSelection(t *testing.T) {
 			}
 			t.Run("replacement", func(t *testing.T) {
 				writeReleaseFile(t, configPath, "runtime:\n  recovery_on_startup: false\n")
-				args := append([]string{"packs", "list", source, "--json"}, selector...)
-				result := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, args...)
-				var actual inventory
-				if err := json.Unmarshal([]byte(result.output), &actual); err != nil || result.err != nil || !reflect.DeepEqual(actual, embedded) {
-					t.Fatalf("omitted override retained another document's packs: command=%v json=%v\n%s", result.err, err, result.output)
+				if actual := readInventory(t, root, env, selector); !reflect.DeepEqual(actual, embedded) {
+					t.Fatalf("omitted override retained another document's packs: %+v", actual)
 				}
 			})
 			for _, path := range []string{filepath.Join(root, ".swarm", "stores"), filepath.Join(root, "home", ".swarm"), filepath.Join(source, ".swarm", "packs")} {
@@ -175,43 +146,25 @@ delivery_id: {json_path: $.delivery_id, required: true}
 event_type: {literal: update, required: true}
 event_name: {literal: raw}
 `)
-		got := runReleaseCommand(t, goldenStartupTimeout, source, env, "", binary, "packs", "list", "--json")
-		var actual inventory
-		if err := json.Unmarshal([]byte(got.output), &actual); err != nil || got.err != nil ||
-			actual.BaseDigest != embedded.BaseDigest || actual.EffectiveDigest != embedded.EffectiveDigest || len(actual.Packs) != len(embedded.Packs)+1 {
-			t.Fatalf("project inventory: command=%v json=%v\n%s", got.err, err, got.output)
+		got := runReleaseCommand(t, goldenStartupTimeout, source, env, "", binary, "describe", "--json")
+		type provider struct{ Name, Path, Version string }
+		var view struct {
+			Providers  []provider
+			SourceHash string `json:"source_hash"`
 		}
-		byID := make(map[string]entry)
-		for _, pack := range actual.Packs {
-			byID[pack.ID] = pack
+		captured, err := sourceartifact.AdmitDirectory(source)
+		if err != nil {
+			t.Fatal(err)
 		}
-		for _, want := range []struct{ id, version string }{{"acme-crm", "1.0.0"}, {"telegram", "0.1.9"}} {
-			pack := byID[want.id]
-			shown := runReleaseCommand(t, goldenStartupTimeout, base, env, "", binary, "packs", "show", want.id, source, "--json")
-			var view struct {
-				Pack         entry
-				ManifestYAML string `json:"manifest_yaml"`
-				Bodies       map[string]string
-			}
-			manifest, err := os.ReadFile(filepath.Join(source, want.id, "manifest.yaml"))
-			if jsonErr := json.Unmarshal([]byte(shown.output), &view); err != nil || jsonErr != nil || shown.err != nil ||
-				pack.Source != "project" || pack.Version != want.version || !reflect.DeepEqual(view.Pack, pack) || view.ManifestYAML != string(manifest) {
-				t.Fatalf("project %s list=%+v show=%v json=%v file=%v\n%s", want.id, pack, shown.err, jsonErr, err, shown.output)
-			}
-			for _, name := range pack.Bodies {
-				body, err := os.ReadFile(filepath.Join(source, want.id, name))
-				if err != nil || view.Bodies[name] != string(body) {
-					t.Fatalf("project %s changed body %s: %v", want.id, name, err)
-				}
-			}
+		if err := json.Unmarshal([]byte(got.output), &view); err != nil || got.err != nil || view.SourceHash != captured.BundleHash() ||
+			!reflect.DeepEqual(view.Providers, []provider{{"acme-crm", "acme-crm", "1.0.0"}, {"telegram", "telegram", "0.1.9"}}) {
+			t.Fatalf("project paths and admitted bytes: command=%v json=%v\n%s", got.err, err, got.output)
 		}
-		for _, pack := range embedded.Packs {
-			if pack.ID != "telegram" && !reflect.DeepEqual(byID[pack.ID], pack) {
-				t.Fatalf("installed fallback for %s changed: %+v", pack.ID, byID[pack.ID])
-			}
+		if actual := readInventory(t, base, env, nil); !reflect.DeepEqual(actual, embedded) {
+			t.Fatalf("project providers changed the installed inventory: %+v", actual)
 		}
 		writeReleaseFile(t, manifestPath, "not a pack manifest\n")
-		invalid := runReleaseCommand(t, goldenStartupTimeout, source, env, "", binary, "packs", "show", "telegram", "--json")
+		invalid := runReleaseCommand(t, goldenStartupTimeout, source, env, "", binary, "describe", "pack", "telegram", "--json")
 		if invalid.err == nil || !strings.Contains(invalid.output, "telegram/manifest.yaml") {
 			t.Fatalf("invalid project pack fell back: %v\n%s", invalid.err, invalid.output)
 		}

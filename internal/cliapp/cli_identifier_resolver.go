@@ -299,7 +299,7 @@ func cliIdentifierDiscoveryCommand(family cliIdentifierFamily) string {
 	case cliIdentifierFamilyTurn:
 		return "`swarm conversation view <full-session-id>`"
 	case cliIdentifierFamilyPack:
-		return "`swarm packs list`"
+		return "`swarm hive`"
 	default:
 		return "the corresponding list command"
 	}

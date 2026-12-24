@@ -163,7 +163,6 @@ Use default 'swarm verify' to observe admission for an explicitly configured dep
 		newTestCommand(root, opts),
 		newDescribeCommand(ctx, root, opts),
 		newHiveCommand(),
-		newPacksCommand(ctx, root, opts),
 		newImportPackCommand(root, opts),
 		newSecretsCommand(ctx, root),
 		newConnectionsCommand(ctx, root),
