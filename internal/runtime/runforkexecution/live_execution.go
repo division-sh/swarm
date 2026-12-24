@@ -454,11 +454,11 @@ func pauseSelectedSourceControl(ctx context.Context, req SelectedContractExecuti
 }
 
 func (o SelectedContractExecutionOwner) pauseSelectedPredecessor(ctx context.Context, contexts *runtimepkg.RuntimeContextManager, control runcontrol.Store, runID string) error {
-	operation := o.localSelectedOperation(runID)
+	operation := o.retainedSelectedOperation(runID)
 	if operation != nil {
 		releaseSelection := contexts.BeginLiveRunSelection()
 		defer releaseSelection()
-		operation = o.localSelectedOperation(runID)
+		operation = o.retainedSelectedOperation(runID)
 	}
 	_, err := pauseRunWithParking(ctx, operation, runcontrol.TransitionRequest{
 		RunID: runID, Reason: "fork_live_switch", ControlledBy: "run.fork",
@@ -469,13 +469,16 @@ func (o SelectedContractExecutionOwner) pauseSelectedPredecessor(ctx context.Con
 // The caller holds live selection custody. A refused switch returns this park;
 // a durable pause leaves it with the original operation until Continue or Stop.
 func (o SelectedContractExecutionOwner) sealSelectedLivePredecessor(ctx context.Context, runID string) (func(bool), error) {
-	operation := o.localSelectedOperation(runID)
+	operation := o.retainedSelectedOperation(runID)
 	if operation == nil {
 		return func(bool) {}, nil
 	}
-	park, err := operation.sealRunForPause(ctx)
+	park, err := operation.sealRunForPause(ctx, runID)
 	if err != nil {
 		return nil, err
+	}
+	if park == nil {
+		return func(bool) {}, nil
 	}
 	select {
 	case <-park.drained:
@@ -725,6 +728,7 @@ func (c selectedContractForkLocalRuntimeContainer) finishLiveSelectedWork(transf
 		}
 		return errors.New("live handoff was not acknowledged")
 	}
+	c.req.Operation.recordHandoff(c.req.ForkRunID)
 	return errors.Join(err, target.ReconcileAcknowledgedLiveFork(use.WorkContext(), c.req.ForkRunID))
 }
 

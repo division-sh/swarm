@@ -297,7 +297,7 @@ func (o SelectedContractExecutionOwner) FenceSelectedContexts() error {
 	contexts.retired = true
 	for _, entry := range contexts.entries {
 		entry.retiring = true
-		entry.operation.Retire()
+		entry.operation.retireForShutdown()
 	}
 	return nil
 }
@@ -452,7 +452,7 @@ func (o SelectedContractExecutionOwner) RetireSelectedContexts(ctx context.Conte
 	}
 	contexts.mu.Unlock()
 	for _, entry := range entries {
-		entry.operation.Retire()
+		entry.operation.retireForShutdown()
 	}
 	for _, entry := range entries {
 		contexts.mu.Lock()

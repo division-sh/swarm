@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
+	"github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/google/uuid"
 )
@@ -91,6 +92,67 @@ func TestLocalSelectedOperationExcludesRetiredBeforeDisposal(t *testing.T) {
 	parent.operation.Retire()
 	if owner.localSelectedOperation(runID) != nil {
 		t.Fatal("retired parent remained available for parking")
+	}
+}
+
+func TestSelectedPredecessorRetiresBetweenLookupAndPark(t *testing.T) {
+	for _, mode := range []string{"active", "handed_off", "unconfirmed", "foreign", "shutdown", "stop", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			owner, _, ctx := contextLifetimeOwner(t)
+			parent := contextLifetimePreparation(t, owner, ctx)
+			bindContextLifetimePreparation(t, owner, parent)
+			if err := owner.retainPrepared(parent); err != nil {
+				t.Fatal(err)
+			}
+			runID := parent.operation.selected.Identity().RunID
+			op := owner.retainedSelectedOperation(runID)
+			if op != parent.operation {
+				t.Fatal("lost selected parent before parking")
+			}
+			if mode != "active" && mode != "unconfirmed" {
+				op.recordHandoff(runID)
+			}
+			want := worklifetime.ErrRetired
+			switch mode {
+			case "active":
+				want = nil
+			case "handed_off":
+				op.Retire()
+				want = nil
+			case "foreign":
+				op.Retire()
+				runID = uuid.NewString()
+			case "shutdown":
+				op.retireForShutdown()
+			case "stop":
+				op.retireForStop()
+			case "cancelled":
+				op.Retire()
+				cancelled, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx, want = cancelled, context.Canceled
+			default:
+				op.Retire()
+			}
+			called := false
+			_, err := pauseRunWithParking(ctx, op, runcontrol.TransitionRequest{RunID: runID}, func(context.Context, runcontrol.TransitionRequest) (runcontrol.TransitionResult, error) {
+				called = true
+				if (op.runPause() != nil) != (mode == "active") {
+					t.Fatal("wrong park during native pause")
+				}
+				return runcontrol.TransitionResult{}, nil
+			})
+			if !errors.Is(err, want) || called != (want == nil) || op.runPause() != nil {
+				t.Fatalf("pause: called=%v err=%v want=%v", called, err, want)
+			}
+			if mode == "handed_off" || mode == "active" {
+				finish, err := owner.sealSelectedLivePredecessor(ctx, runID)
+				if err != nil || (op.runPause() != nil) != (mode == "active") {
+					t.Fatalf("predecessor seal: %v", err)
+				}
+				finish(false)
+			}
+		})
 	}
 }
 

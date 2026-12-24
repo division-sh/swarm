@@ -18,6 +18,7 @@ type selectedContractOperation struct {
 	retireMu      sync.Mutex
 	retired       bool
 	stopRequested bool
+	handedOffRun  string
 	process       *worklifetime.Process
 	preparation   *worklifetime.Lease
 	preparing     context.Context
@@ -40,11 +41,30 @@ type selectedRunPark struct {
 	resume  chan struct{}
 }
 
-func (o *selectedContractOperation) sealRunForPause(ctx context.Context) (*selectedRunPark, error) {
+func (o *selectedContractOperation) recordHandoff(runID string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if !o.retired && o.selected != nil && o.selected.Identity().RunID == runID {
+		o.handedOffRun = runID
+	}
+}
+
+func (o *selectedContractOperation) sealRunForPause(ctx context.Context, runID string) (*selectedRunPark, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A refork can keep this pointer while Close retires the old owner.
+	// Only an acknowledged transfer of this run makes the park unnecessary.
+	if runID != "" && o.handedOffRun == runID && !o.stopRequested && !o.process.Retired() {
+		return nil, nil
+	}
 	if o.retired || o.selected == nil {
 		return nil, worklifetime.ErrRetired
+	}
+	if o.selected.Identity().RunID != runID {
+		return nil, errors.New("selected pause requires its exact run")
 	}
 	if o.parked != nil {
 		return nil, errors.New("selected run already holds its pause")
@@ -226,12 +246,25 @@ func (o *selectedContractOperation) retireForStop() {
 	o.retire(true)
 }
 
+func (o *selectedContractOperation) retireForShutdown() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	// A stale lookup must not treat withdrawal of the whole owner as
+	// ordinary disposal after a successful handoff.
+	o.handedOffRun = ""
+	o.retireLocked(false)
+}
+
 func (o *selectedContractOperation) retire(stop bool) {
 	if o == nil {
 		return
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.retireLocked(stop)
+}
+
+func (o *selectedContractOperation) retireLocked(stop bool) {
 	o.retired = true
 	o.stopRequested = o.stopRequested || stop
 	o.cancel(worklifetime.ErrRetired)

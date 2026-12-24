@@ -16,12 +16,12 @@ import (
 
 func pauseRunWithParking(ctx context.Context, operation *selectedContractOperation, req runcontrol.TransitionRequest, pause func(context.Context, runcontrol.TransitionRequest) (runcontrol.TransitionResult, error)) (result runcontrol.TransitionResult, err error) {
 	if operation != nil && operation.runPause() == nil {
-		park, err := operation.sealRunForPause(ctx)
+		park, err := operation.sealRunForPause(ctx, req.RunID)
 		if err != nil {
 			return result, err
 		}
 		defer func() {
-			if result.Status != runcontrol.StatusPaused {
+			if park != nil && result.Status != runcontrol.StatusPaused {
 				operation.releaseRunPause(park)
 			}
 		}()
@@ -30,20 +30,25 @@ func pauseRunWithParking(ctx context.Context, operation *selectedContractOperati
 }
 
 func (o SelectedContractExecutionOwner) localSelectedOperation(runID string) *selectedContractOperation {
+	op := o.retainedSelectedOperation(runID)
+	if op == nil {
+		return nil
+	}
+	op.mu.Lock()
+	defer op.mu.Unlock()
+	if op.retired {
+		return nil
+	}
+	return op
+}
+
+func (o SelectedContractExecutionOwner) retainedSelectedOperation(runID string) *selectedContractOperation {
 	contexts := o.ports.contexts
 	contexts.mu.Lock()
 	defer contexts.mu.Unlock()
 	for _, entry := range contexts.entries {
 		if entry.binding.ForkRunID == runID && entry.retained != nil && !entry.retiring && !entry.closed {
-			// Native handover can precede disposal of the retained entry.
-			// A retired occurrence cannot accept another park.
-			op := entry.operation
-			op.mu.Lock()
-			retired := op.retired
-			op.mu.Unlock()
-			if !retired {
-				return op
-			}
+			return entry.operation
 		}
 	}
 	return nil
