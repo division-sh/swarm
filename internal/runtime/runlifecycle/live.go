@@ -46,6 +46,12 @@ type LandingRun struct {
 	State State
 }
 
+// ReceivesIngress is narrower than Active: a running non-landing run cannot
+// receive the flow's messages. A paused landing can queue them without executing.
+func (s State) ReceivesIngress() bool {
+	return s == StateLive || s == StatePaused
+}
+
 type LandingRunReader interface {
 	LoadLandingRun(context.Context, LiveRunScope) (LandingRun, bool, error)
 }

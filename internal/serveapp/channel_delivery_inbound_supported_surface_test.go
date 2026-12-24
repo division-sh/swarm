@@ -140,6 +140,9 @@ func TestChannelDeliveryVerdictAcknowledgmentE2E(t *testing.T) {
 		t.Run(backend+"-deployment", func(t *testing.T) {
 			runChannelDeliveryInboundDispositionE2E(t, backend, "deployment:verdict")
 		})
+		t.Run(backend+"-deployment-paused", func(t *testing.T) {
+			runChannelDeliveryInboundDispositionE2E(t, backend, "deployment:paused:verdict")
+		})
 		t.Run(backend+"-deployment-unheld", func(t *testing.T) {
 			runChannelDeliveryInboundDispositionE2E(t, backend, "deployment:unheld:verdict")
 		})
@@ -344,6 +347,8 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 	}
 	deploymentTransport := strings.HasPrefix(scenario, "deployment:")
 	scenario = strings.TrimPrefix(scenario, "deployment:")
+	paused := strings.HasPrefix(scenario, "paused:")
+	scenario = strings.TrimPrefix(scenario, "paused:")
 	unheld := strings.HasPrefix(scenario, "unheld:")
 	scenario = strings.TrimPrefix(scenario, "unheld:")
 	rollback := strings.HasPrefix(scenario, "rollback:")
@@ -1101,6 +1106,14 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 	if err != nil {
 		t.Fatal(err)
 	}
+	var pausedRun, pausedCard string
+	if paused {
+		h := &channelOnboardingE2EHarness{process: process, endpoint: endpoint}
+		pausedRun = observedChannelLanding(t, h, ".").RunID
+		pausedCard = waitServedNativePendingCard(t, h.rpcEndpoint(), pausedRun)
+		requireServedOKJSONRPC(t, h.rpcEndpoint(), "run.pause", map[string]any{"run_id": pausedRun, "idempotency_key": "pause-before-card"})
+		requireServedRunStatus(t, h.rpcEndpoint(), pausedRun, "paused")
+	}
 	if unheld {
 		selected := servedparity.BackendDefaultSQLite
 		if backend == "postgres" {
@@ -1234,6 +1247,14 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		if (scenario == "verdict" || scenario == "verdict_ack_loss") && len(provider.Acknowledgments()) > 0 && len(provider.Edits()) > 0 {
+			if paused {
+				h := &channelOnboardingE2EHarness{endpoint: endpoint}
+				card := readRegisteredChannelCard(t, h, pausedCard)
+				if card.RunID != pausedRun || card.Status != decisioncard.StatusDecided || card.DecisionEventID == "" || len(provider.Acknowledgments()) != 1 {
+					t.Fatalf("paused callback did not decide its own card once: %+v", card)
+				}
+				requireServedRunStatus(t, h.rpcEndpoint(), pausedRun, "paused")
+			}
 			if deploymentTransport {
 				reader, err := storetest.OpenChannelObservation(backend, observerDSN)
 				if err != nil {
