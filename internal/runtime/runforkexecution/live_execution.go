@@ -599,12 +599,8 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 		out.handoffUnacknowledged = true
 		return out, cmp.Or(err, errors.New("native activation returned no result"))
 	}
-	if p.forkOperation != nil {
-		record, found, _, projectionErr := p.owner.observeSelectedForkOperation(ctx, *p.forkOperation, p.operation)
-		if !activatedForkOperationObserved(record, found, projectionErr) {
-			return out, errors.Join(err, projectionErr, errors.New("acknowledged live handoff lacks its exact immutable operation result"))
-		}
-		out.ExecutedEventCount = selectedForkRecordedOutcome(record).ExecutedEventCount
+	if projectionErr := p.projectAcknowledgedHandoff(ctx, &out); projectionErr != nil {
+		return out, errors.Join(err, projectionErr)
 	}
 	// Post-commit reconciliation can fail without undoing the immutable ACK.
 	// Direct targets may still be parked by the outer owner.
@@ -616,6 +612,18 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 		err = errors.Join(err, target.ReconcileAcknowledgedLiveFork(use.WorkContext(), out.Materialization.ForkRunID))
 	}
 	return out, err
+}
+
+func (p *PreparedSelectedFork) projectAcknowledgedHandoff(ctx context.Context, out *SelectedContractExecutionResult) error {
+	if p.forkOperation == nil {
+		return nil
+	}
+	record, found, _, err := p.owner.observeSelectedForkOperation(ctx, *p.forkOperation, p.operation)
+	if !activatedForkOperationObserved(record, found, err) {
+		return errors.Join(err, errors.New("acknowledged live handoff lacks its exact immutable operation result"))
+	}
+	out.ExecutedEventCount = selectedForkRecordedOutcome(record).ExecutedEventCount
+	return nil
 }
 
 func activatedForkOperationObserved(record runfork.ForkOperationRecord, found bool, err error) bool {
