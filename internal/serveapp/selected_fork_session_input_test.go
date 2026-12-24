@@ -105,6 +105,7 @@ func proveForkWhatsAppReply(t *testing.T, backend, mode string) {
 	}
 	const later = "same customer during takeover"
 	want := []string{original.Body.GetConversation()}
+	var otherLID types.JID
 	if mode == "same_customer" || mode == "other_customer" || mode == "prior_customer" {
 		customer, ok := peer.receiver(customerAddress)
 		if !ok {
@@ -115,7 +116,8 @@ func proveForkWhatsAppReply(t *testing.T, backend, mode string) {
 		if mode != "other_customer" {
 			peer.sendEncrypted(customer.sender.EncryptText(t, later, id), id)
 		} else {
-			sender, _, _ := peer.senderFrom(types.NewJID("15551234573", types.DefaultUserServer), types.NewJID("100000000005", types.HiddenUserServer))
+			sender, from, lid := peer.senderFrom(types.NewJID("15551234573", types.DefaultUserServer), types.NewJID("100000000005", types.HiddenUserServer))
+			customerAddress, otherLID = from, lid
 			peer.sendEncrypted(sender.EncryptText(t, later, id), id)
 		}
 		after := forkWhatsAppUnclaimed(t, endpoint, registration)
@@ -141,15 +143,25 @@ func proveForkWhatsAppReply(t *testing.T, backend, mode string) {
 		t.Fatal(err)
 	}
 	sent := []string{original.ID}
-	for _, text := range want {
+	// Match each reply to its customer, not to the order in which the
+	// provider sees concurrent sends. Same-sender ordering is tracked in DC-6.
+	pending := make(map[string]types.JID)
+	pending[want[0]] = original.To.ToNonAD()
+	if len(want) > 1 {
+		pending[later] = customerAddress.ToNonAD()
+	}
+	for range want {
 		select {
 		case reply := <-peer.sent:
-			if (text != later && reply.To.ToNonAD() != original.To.ToNonAD()) || reply.Body.GetConversation() != text || reply.ID == "" {
+			text := reply.Body.GetConversation()
+			to, ok := pending[text]
+			if !ok || (reply.To.ToNonAD() != to && (text != later || reply.To.ToNonAD() != otherLID)) || reply.ID == "" {
 				t.Fatal("fork did not answer the exact customer input", reply)
 			}
+			delete(pending, text)
 			sent = append(sent, reply.ID)
 		case <-time.After(servedProofPollDeadline):
-			t.Fatal("fork did not answer", text, process.output.String())
+			t.Fatal("fork did not answer", pending, process.output.String())
 		}
 	}
 	for i := range 3 {
@@ -169,10 +181,10 @@ func proveForkWhatsAppReply(t *testing.T, backend, mode string) {
 		if i == 2 && (mode == "node" || mode == "same_customer") {
 			resumeForkProviderSource(t, endpoint, child, source)
 			before := forkWhatsAppUnclaimed(t, endpoint, registration)
-			defer func() {
-				t.Logf("continued original unclaimed %d -> %d, original inputs=%d child inputs=%d", before, forkWhatsAppUnclaimed(t, endpoint, registration), len(servedClockEvents(t, endpoint, source, "inbound.whatsapp.message")), len(servedClockEvents(t, endpoint, child, "inbound.whatsapp.message")))
-			}()
 			requireServedNativeAuthoredCustomerReply(t, endpoint, peer, false, true, "FORK_CONTINUED_CUSTOMER")
+			if forkWhatsAppUnclaimed(t, endpoint, registration) != before || len(servedClockEvents(t, endpoint, source, "inbound.whatsapp.message")) != 2 || len(servedClockEvents(t, endpoint, child, "inbound.whatsapp.message")) != len(want) {
+				t.Fatal("continued original did not retain the new customer message")
+			}
 		}
 		if err := process.stop(); err != nil {
 			t.Fatal(err, process.output.String())
