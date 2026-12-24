@@ -93,6 +93,7 @@ type RuntimeOptions struct {
 	SourceArtifactFact               runtimecorrelation.SourceArtifactFact
 	RuntimeInstanceID                string
 	ProcessWorkOwner                 *worklifetime.Process
+	ReportContinuationFailure        func(*Runtime, error) bool
 	FanOutWorkers                    *int
 	WorkflowModule                   runtimepipeline.WorkflowModule
 	LLMRuntime                       llm.Runtime

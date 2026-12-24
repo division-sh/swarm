@@ -126,6 +126,11 @@ func (rt *Runtime) admitManagedExecution(ctx context.Context, authority runtimes
 				context.WithoutCancel(ctx), "delivery-continuation", "authority_activation_postcommit_failed", nil, activationErr,
 			))
 		}
+		var early []runtimedeliverycontinuation.ErrorReporter
+		report := rt.Options.ReportContinuationFailure
+		if report != nil {
+			early = append(early, func(_ context.Context, err error) { report(rt, err) })
+		}
 		coordinator, err := runtimedeliverycontinuation.New(
 			rt.deliveryStore,
 			deliveryAuthority,
@@ -136,12 +141,15 @@ func (rt *Runtime) admitManagedExecution(ctx context.Context, authority runtimes
 					return
 				}
 				rt.failDeliveryContinuation(reportErr)
+				if report != nil && report(rt, reportErr) {
+					return
+				}
 				if rt.Logger != nil {
 					handleRuntimeLogPersistenceError("delivery-continuation", "continuation_failed", rt.Logger.Error(
 						reportCtx, "delivery-continuation", "continuation_failed", nil, reportErr,
 					))
 				}
-			},
+			}, early...,
 		)
 		if err != nil {
 			return managedExecutionActivation{}, err

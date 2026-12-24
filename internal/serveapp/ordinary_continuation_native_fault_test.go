@@ -4,30 +4,53 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/operatorread"
+	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
+	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/deliverycontinuation"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/store/storetest"
+	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 )
 
 func TestOrdinaryContinuationNativeStoreFailureFencesRuntimeBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			isolateCLIAPIConfigEnv(t)
-			opts, start := clockDeploymentHarness(t, backend, writeServedEventPublishFollowUpFixture(t))
+			const secret = "r342-mocked-signing-secret"
+			path := filepath.Join(t.TempDir(), "credentials.json")
+			t.Setenv("SWARM_CREDENTIALS_FILE", path)
+			file, err := credentials.NewFileStore(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := file.Set(t.Context(), "partner.webhook_signing_secret", secret); err != nil {
+				t.Fatal(err)
+			}
+			opts, start := clockDeploymentHarness(t, backend, canonicalrouting.CopyConcurrentKeyedRootRawIngress(t))
+			enableChannelOnboardingRecoveryOnStartup(t, opts.ConfigPath)
 			opts.TestLLMRuntime = servedNoopLLMRuntime{}
+			opts.Verbose = backend == "postgres"
+			stopping := make(chan struct{})
+			opts.ProcessStop = func() { close(stopping) }
+			managers := make(chan *runtimepkg.RuntimeContextManager, 2)
+			opts.TestRuntimeContextsReadyHook = func(m *runtimepkg.RuntimeContextManager) { managers <- m }
 			var db *sql.DB
 			var selected any
 			captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) {
 				db, _, _ = selectedRuntimeStoreForTest(t, p)
 				selected = p.deps.EventStore
 			})
-			process, _ := start()
+			process, served := start()
+			manager := <-managers
 			rt := servedTestProcessRuntime(t, process)
 			coord, ok := rt.Bus.DeliveryContinuationOwner().(*deliverycontinuation.Coordinator)
 			authority, err := rt.Bus.DeliveryAuthority()
@@ -37,6 +60,21 @@ func TestOrdinaryContinuationNativeStoreFailureFencesRuntimeBothStores(t *testin
 			probe := storetest.CollectTransactions(t, selected, storetest.TransactionProbeOptions{})
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
+			base := strings.TrimSuffix(served.Endpoint, "/v1/rpc")
+			requireContinuationProbe(t, ctx, base+"/readyz", http.StatusOK)
+			endpoint := base + "/webhooks/keyed-shop/partner"
+			status, body := a9PostSignedRawIngress(t, endpoint, secret, `{"delivery_id":"before-fault"}`)
+			if status != http.StatusAccepted {
+				t.Fatalf("healthy intake status %d: %s", status, body)
+			}
+			receipt := a9AliasReceipt(t, body)
+			run := receipt["run_id"].(string)
+			a9RequireRootIngressSettlement(t, served.Endpoint, run, receipt["event_ids"].([]any)[0].(string))
+			accepted, lookup, err := manager.AcquireBundleHash(ctx, served.BundleHash)
+			if err != nil || accepted == nil || !lookup.Loaded() {
+				t.Fatalf("hold accepted runtime work: loaded=%t err=%v", lookup.Loaded(), err)
+			}
+			defer accepted.Done()
 			if err := coord.Synchronize(ctx); err != nil {
 				t.Fatalf("healthy continuation scan: %v", err)
 			}
@@ -55,6 +93,11 @@ func TestOrdinaryContinuationNativeStoreFailureFencesRuntimeBothStores(t *testin
 			})
 			t.Cleanup(restore)
 			code := requireContinuationNativeCode(t, backend, coord.Synchronize(ctx))
+			select {
+			case <-stopping:
+			case <-ctx.Done():
+				t.Fatal("fatal report did not arm the process stop")
+			}
 			tick := time.NewTicker(time.Millisecond)
 			defer tick.Stop()
 			for rt.Manager.IsRunning() {
@@ -79,9 +122,63 @@ func TestOrdinaryContinuationNativeStoreFailureFencesRuntimeBothStores(t *testin
 				t.Fatalf("native scan receipt: commits=%d failures=%d", scan.ReadCommits, scan.Failed)
 			}
 			restore()
-			t.Logf("ordinary runtime fenced before serve stop: native code=%s; scan commits=%d failures=%d", code, scan.ReadCommits, scan.Failed)
-			process.stop()
+			requireContinuationProbe(t, ctx, base+"/readyz", http.StatusServiceUnavailable)
+			requireContinuationProbe(t, ctx, base+"/healthz", http.StatusOK)
+			status, body = a9PostSignedRawIngress(t, endpoint, secret, `{"delivery_id":"during-fault-stop"}`)
+			if status != http.StatusAccepted {
+				t.Fatalf("stopping intake status %d: %s", status, body)
+			}
+			retained := a9AliasReceipt(t, body)
+			if retained["run_id"] != run {
+				t.Fatalf("retained input changed run: %v", retained)
+			}
+			if err := accepted.Done(); err != nil {
+				t.Fatal(err)
+			}
+			if exit, joined := process.waitForExit(5 * time.Second); !joined || exit != 1 {
+				t.Fatalf("fatal serve did not independently exit 1: joined=%t code=%d", joined, exit)
+			}
+			private, shareable, ok := strings.Cut(process.outputString(), "Swarm stopped because of an internal failure:")
+			want := "SQLSTATE " + code
+			if backend == "sqlite" {
+				want = "SQLite result code 1"
+			}
+			if !ok || !strings.Contains(shareable, want) || !strings.Contains(shareable, "scan observation stack") ||
+				strings.Contains(shareable, "continuation_handoff_at") || strings.Contains(process.outputString(), secret) ||
+				strings.Contains(private, "continuation_handoff_at") != opts.Verbose {
+				t.Fatalf("incorrect diagnostic projection:\n%s", process.outputString())
+			}
+			if opts.Verbose && !strings.Contains(private, "may contain private data; do not post") {
+				t.Fatal("verbose error text has no private-data warning")
+			}
+			opts.ProcessStop = nil
+			process, served = start()
+			a9RequireRootIngressSettlement(t, served.Endpoint, run, retained["event_ids"].([]any)[0].(string))
+			var entity operatorread.OperatorEntityFull
+			requireServedJSONRPCResult(t, served.Endpoint, "entity.get", map[string]any{"run_id": run, "entity_id": run}, &entity)
+			if entity.Fields["processed_count"] != float64(2) {
+				t.Fatalf("retained input did not settle once: %+v", entity)
+			}
+			if exit := process.stop(); exit != 0 {
+				t.Fatalf("clean stop after recovery exited %d", exit)
+			}
 		})
+	}
+}
+
+func requireContinuationProbe(t *testing.T, ctx context.Context, endpoint string, status int) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != status {
+		t.Fatalf("probe %s status=%d, want %d", endpoint, resp.StatusCode, status)
 	}
 }
 

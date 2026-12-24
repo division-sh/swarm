@@ -27,6 +27,9 @@ func (r serveSupervisorReadiness) RuntimeLoad() bool {
 }
 
 func (r serveSupervisorReadiness) ControlReady() bool {
+	if state, ok := r.serveReadiness.(interface{ RuntimeFailed() bool }); ok && state.RuntimeFailed() {
+		return false
+	}
 	r.supervisor.mu.RLock()
 	defer r.supervisor.mu.RUnlock()
 	return r.supervisor.apiReady
