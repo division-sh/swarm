@@ -183,6 +183,39 @@ func TestExecutorHTTPToolRejectsInstallationIDInputOutsideActivityPath(t *testin
 	}
 }
 
+func TestExecutorHTTPToolReportsInterruptedRenewalAsUnreachable(t *testing.T) {
+	var tokenCalls, apiCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" {
+			apiCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			return
+		}
+		if tokenCalls.Add(1) == 1 {
+			panic(http.ErrAbortHandler)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "new-token", "expires_in": 3600})
+	}))
+	defer server.Close()
+	exec := NewExecutorWithOptions(nil, ExecutorOptions{
+		WorkflowSource: managedCredentialSource(server.URL+"/api", "github", nil),
+		ManagedCredentials: runtimemanagedcredentials.NewMemoryStore(runtimemanagedcredentials.Record{
+			Key: "github", GrantType: runtimemanagedcredentials.GrantClientCredentials, TokenURL: server.URL + "/token", ClientID: "client-id",
+			AccessToken: "expired-token", Status: runtimemanagedcredentials.StatusConnected, ExpiresAt: time.Now().Add(-time.Minute),
+		}),
+	})
+	ctx := models.WithActor(unmanagedToolTestContext(), managedCredentialActor())
+	_, err := exec.Execute(ctx, "send_provider", map[string]any{})
+	requireToolFailure(t, err, runtimefailures.ClassDependencyUnavailable, "dependency_unavailable")
+	if apiCalls.Load() != 0 {
+		t.Fatal("the call was sent without a valid token")
+	}
+	if _, err := exec.Execute(ctx, "send_provider", map[string]any{}); err != nil || apiCalls.Load() != 1 || tokenCalls.Load() != 2 {
+		t.Fatalf("next call = %v, api=%d renewals=%d", err, apiCalls.Load(), tokenCalls.Load())
+	}
+}
+
 func TestExecutorHTTPToolRefreshesManagedCredentialBeforeUse(t *testing.T) {
 	ctx := unmanagedToolTestContext()
 	var sawAuth string
