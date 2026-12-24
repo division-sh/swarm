@@ -88,7 +88,13 @@ func newForkCommand(opts rootCommandOptions) *cobra.Command {
 	return cmd
 }
 
-func runForkCommand(ctx context.Context, out, errOut io.Writer, opts forkCommandOptions, rawSourceRunID string) error {
+func runForkCommand(ctx context.Context, out, errOut io.Writer, opts forkCommandOptions, rawSourceRunID string) (finalErr error) {
+	requestingFork := false
+	defer func() {
+		if finalErr != nil && !requestingFork && errOut != nil {
+			fmt.Fprintln(errOut, "No run was paused by this command.")
+		}
+	}()
 	params, err := opts.params(rawSourceRunID)
 	if err != nil {
 		return returnCLIValidationError(errOut, err)
@@ -139,6 +145,7 @@ func runForkCommand(ctx context.Context, out, errOut io.Writer, opts forkCommand
 		params["data_pin_overrides"] = overrides
 	}
 	var result runForkResult
+	requestingFork = true
 	if err := sendRunFork(ctx, client, params, &result, errOut); err != nil {
 		return err
 	}
@@ -182,12 +189,21 @@ func writeForkRefusal(out io.Writer, err error) bool {
 		json.Unmarshal(data["details"], &details) != nil || json.Unmarshal(details["remediation"], &remediation) != nil || remediation == "" {
 		return false
 	}
-	if applicationErrorCode(rpc.Data) != "" || rpc.Code == -32602 {
-		delete(details, "remediation")
-		data["details"], _ = json.Marshal(details)
-		original := *rpc
-		original.Data, _ = json.Marshal(data)
-		writeCLIAPIError(out, &original)
+	// A retained diagnostic precedes the single state line. Restore its
+	// ordinary CLI formatting, without repeating metadata for grouped reasons.
+	if last := strings.LastIndex(remediation, "\n"); last >= 0 {
+		reasons, state := remediation[:last], remediation[last+1:]
+		if reasons == rpc.Message || strings.HasSuffix(reasons, "\n"+rpc.Message) {
+			delete(details, "remediation")
+			data["details"], _ = json.Marshal(details)
+			original := *rpc
+			original.Data, _ = json.Marshal(data)
+			if prefix := strings.TrimSuffix(strings.TrimSuffix(reasons, rpc.Message), "\n"); prefix != "" {
+				fmt.Fprintln(out, prefix)
+			}
+			writeCLIAPIError(out, &original)
+			remediation = state
+		}
 	}
 	fmt.Fprintln(out, remediation)
 	return true

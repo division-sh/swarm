@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/division-sh/swarm/internal/runtime/failures"
@@ -21,9 +22,16 @@ func (e *runForkReportedRefusal) Unwrap() error { return e.error }
 
 type forkRefusalReason struct{ group, why string }
 
+const noRunPausedByFork = "No run was paused by this command."
+
 var forkUnrevisionedFacts = regexp.MustCompile(`^run [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} has unsupported unrevisioned [a-z][a-z_]* facts; recreate the store and retry$`)
 
 var forkRefusalReasons = map[string]forkRefusalReason{
+	BundleUnavailableCode:                                            {"server", "the required flow files are not available"},
+	BundleDataIntegrityErrorCode:                                     {"records", ""},
+	"fork activation source revision frontier is missing":            {"records", ""},
+	"fork activation source revision frontier is corrupt":            {"records", ""},
+	"unsupported revisioned source family":                           {"records", ""},
 	"selected contract fan_out correspondence":                       {"files", "the selected files change the fan-out that is still waiting"},
 	"selected contract changed fan_out delivery join declaration":    {"files", "the selected files change the join of the waiting fan-out"},
 	"live fork source changed after pause":                           {"server", "which run receives messages changed during the fork"},
@@ -67,54 +75,52 @@ var forkRefusalReasons = map[string]forkRefusalReason{
 	"retained paused fork source":                                                                         {"records", ""},
 }
 
-func reportRunForkRefusal(ctx context.Context, req Request, opts RunForkHandlerOptions, beforePause bool, err error) error {
-	if opts.ReadLanding == nil || failures.Normalize(err, "api", "run.fork").Class == failures.ClassOutcomeUncertain || hasRunForkWriteConflict(err) {
+func reportRunForkRefusal(ctx context.Context, req Request, opts RunForkHandlerOptions, beforePause bool, err, evidence error) error {
+	if opts.ReadLanding == nil || unsettledForkRefusal(err) || unsettledForkRefusal(evidence) || hasRunForkWriteConflict(err) || hasRunForkWriteConflict(evidence) {
 		return err
 	}
 	var app *ApplicationError
 	var invalid *InvalidParamsError
 	var details any
-	var sentence string
+	original := "internal error"
 	if errors.As(err, &app) {
 		details = app.Details
-		switch app.Code {
-		case BundleUnavailableCode:
-			sentence = "This server can't make the fork: the required flow files are not available. `swarm run list` shows the state of your runs."
-		case BundleDataIntegrityErrorCode:
-			sentence = forkRecordsRefusal(app.Code)
-		}
+		original = applicationErrorMessage(app.Code)
 	} else if errors.As(err, &invalid) {
 		details = invalid.Details
-	} else {
-		sentence = runForkRefusalSentence(req.Params, err)
-		if sentence == "" {
-			return err
-		}
+		original = invalid.Error()
 	}
-	source, _ := requiredUUIDParam(req.Params, "source_run_id")
-	if source != "" {
-		landing, found, readErr := opts.ReadLanding(ctx, source)
-		if landing.RunID != "" {
-			var state string
-			switch {
-			case found && readErr == nil && landing.State == runlifecycle.StatePaused:
-				state = fmt.Sprintf("Run %s is now paused and answers nobody. Start it again with `swarm control continue %s`. Stored messages are then handled.", landing.RunID, landing.RunID)
-			case found && readErr == nil && beforePause && landing.State == runlifecycle.StateLive:
-				state = fmt.Sprintf("Run %s was not paused by this command.", landing.RunID)
-			default:
-				state = fmt.Sprintf("It isn't known whether run %s is paused. Check with `swarm run status %s`.", landing.RunID, landing.RunID)
+	if evidence == nil {
+		evidence = err
+	}
+	var names []string
+	forkRefusalNames(evidence, &names)
+	if app != nil && (app.Code == BundleDataIntegrityErrorCode || app.Code == BundleUnavailableCode) {
+		if len(names) == 1 && names[0] == "" {
+			names = names[:0]
+		}
+		names = append(names, app.Code)
+	}
+	state := noRunPausedByFork
+	if app == nil || app.Code != RunNotFoundCode || !beforePause {
+		state = forkRefusalState(ctx, req.Params, opts, beforePause)
+	}
+	sentence := runForkRefusalSentence(req.Params, names, original)
+	if fields, ok := details.(map[string]any); ok && !strings.HasPrefix(sentence, forkRecordsLead) {
+		if reason, _ := fields["reason"].(string); strings.Contains(reason, "recreate the store and retry") {
+			name := original
+			if app != nil {
+				name = app.Code
 			}
-			sentence = strings.TrimSpace(sentence + "\n" + state)
+			sentence = forkRecordsRefusal(name)
 		}
 	}
-	if sentence == "" {
-		return err
-	}
+	sentence += "\n" + state
 	if app == nil && invalid == nil {
 		return &runForkReportedRefusal{error: err, remediation: sentence}
 	}
 	next, ok := details.(map[string]any)
-	if !ok || next["remediation"] != nil {
+	if (!ok && details != nil) || next["remediation"] != nil {
 		return err
 	}
 	next = maps.Clone(next)
@@ -128,61 +134,130 @@ func reportRunForkRefusal(ctx context.Context, req Request, opts RunForkHandlerO
 	return NewInvalidParamsError(next)
 }
 
-func runForkRefusalSentence(params map[string]any, err error) string {
-	var names []string
-	for branch := err; branch != nil; branch = errors.Unwrap(branch) {
-		if joined, ok := branch.(interface{ Unwrap() []error }); ok {
-			leaves := joined.Unwrap()
-			if len(leaves) != 1 {
-				return ""
-			}
-			return runForkRefusalSentence(params, leaves[0])
+func unsettledForkRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch typed := err.(type) {
+	case *runForkOutcomeReadbackFailure, *failures.RunForkPublicationConflict:
+		return true
+	case *failures.Error:
+		if typed.Failure.Class == failures.ClassOutcomeUncertain {
+			return true
 		}
-		if blocked, ok := strings.CutPrefix(branch.Error(), "selected-contract fork execution materialization blocked: "); ok {
-			names = strings.Split(blocked, ",")
-			break
-		}
-		for name := range forkRefusalReasons {
-			if forkRefusalMatches(branch.Error(), name) {
-				names = []string{name}
-				break
-			}
-		}
-		if len(names) != 0 {
-			break
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(typed.Unwrap(), unsettledForkRefusal)
+	}
+	return err == errForkActivationIdentity || err == context.Canceled || err == context.DeadlineExceeded ||
+		unsettledForkRefusal(errors.Unwrap(err))
+}
+
+func forkRefusalState(ctx context.Context, params map[string]any, opts RunForkHandlerOptions, beforePause bool) string {
+	source, _ := requiredUUIDParam(params, "source_run_id")
+	if source != "" {
+		landing, found, err := opts.ReadLanding(ctx, source)
+		switch {
+		case landing.RunID == "":
+		case found && err == nil && landing.State == runlifecycle.StatePaused:
+			return fmt.Sprintf("Run %s is now paused and answers nobody. Start it again with `swarm control continue %s`. Stored messages are then handled.", landing.RunID, landing.RunID)
+		case found && err == nil && beforePause && landing.State == runlifecycle.StateLive:
+			return fmt.Sprintf("Run %s was not paused by this command.", landing.RunID)
+		default:
+			return fmt.Sprintf("It isn't known whether run %s is paused. Check with `swarm run status %s`.", landing.RunID, landing.RunID)
 		}
 	}
-	var group string
-	var why []string
-	for i, raw := range names {
-		names[i] = strings.TrimSpace(raw)
-		reason, ok := forkRefusalReasons[names[i]]
-		if !ok || (group != "" && reason.group != group) {
-			return ""
-		}
-		group = reason.group
-		why = append(why, reason.why)
+	if beforePause {
+		return noRunPausedByFork
 	}
-	switch group {
-	case "point":
-		sentence := "This run can't be forked at that point: " + strings.Join(why, "; ") + ". Choose another point."
+	return "It isn't known which run receives your messages, or whether it is paused. `swarm run list` shows the state of your runs."
+}
+
+func forkRefusalNames(err error, names *[]string) {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, branch := range joined.Unwrap() {
+			forkRefusalNames(branch, names)
+		}
+		return
+	}
+	if err == nil {
+		return
+	}
+	if name := listedForkRefusalName(err); name != "" {
+		*names = append(*names, name)
+	} else if blocked, ok := strings.CutPrefix(err.Error(), "selected-contract fork execution materialization blocked: "); ok && !strings.Contains(blocked, "\n") {
+		*names = append(*names, strings.Split(blocked, ",")...)
+	} else if cause := errors.Unwrap(err); cause != nil {
+		forkRefusalNames(cause, names)
+	} else {
+		*names = append(*names, "")
+	}
+}
+
+func listedForkRefusalName(err error) string {
+	switch typed := err.(type) {
+	case *ApplicationError:
+		if _, ok := forkRefusalReasons[typed.Code]; ok {
+			return typed.Code
+		}
+	case *failures.Error:
+		if _, ok := forkRefusalReasons[typed.Failure.Detail.Code]; ok {
+			return typed.Failure.Detail.Code
+		}
+	}
+	message, name := err.Error(), ""
+	if strings.Contains(message, "\n") {
+		return ""
+	}
+	for candidate := range forkRefusalReasons {
+		if len(candidate) > len(name) && forkRefusalMatches(message, candidate) {
+			name = candidate
+		}
+	}
+	return name
+}
+
+func runForkRefusalSentence(params map[string]any, names []string, original string) string {
+	groups := make(map[string][]string)
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		reason := forkRefusalReasons[name]
+		label := reason.why
+		if reason.group == "records" {
+			label = name
+		}
+		if !slices.Contains(groups[reason.group], label) {
+			groups[reason.group] = append(groups[reason.group], label)
+		}
+	}
+	if records := groups["records"]; len(records) != 0 {
+		return forkRecordsRefusal(strings.Join(records, ", "))
+	}
+	var lines []string
+	if reasons := groups["point"]; len(reasons) != 0 {
+		sentence := "This run can't be forked at that point: " + strings.Join(reasons, "; ") + ". Choose another point."
 		if params["at_start"] == true || params["fork_event_id"] != nil || params["publication_id"] != nil {
 			sentence += " Or leave the point out, to try with the run as it is now."
 		}
-		return sentence
-	case "files":
-		return "The flow files and the work that is still waiting don't fit together: " + strings.Join(why, "; ") + ". Change the files, or choose another point."
-	case "server":
-		return "This server can't make the fork: " + strings.Join(why, "; ") + ". `swarm run list` shows the state of your runs."
-	case "records":
-		return forkRecordsRefusal(strings.Join(names, ", "))
+		lines = append(lines, sentence)
 	}
-	return ""
+	if reasons := groups["files"]; len(reasons) != 0 {
+		lines = append(lines, "The flow files and the work that is still waiting don't fit together: "+strings.Join(reasons, "; ")+". Change the files, or choose another point.")
+	}
+	if reasons := groups["server"]; len(reasons) != 0 {
+		lines = append(lines, "This server can't make the fork: "+strings.Join(reasons, "; ")+". `swarm run list` shows the state of your runs.")
+	}
+	if len(groups[""]) != 0 || len(lines) == 0 {
+		lines = append(lines, original)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func forkRefusalMatches(message, name string) bool {
 	if name == "unsupported unrevisioned" {
 		return forkUnrevisionedFacts.MatchString(message)
+	}
+	if name == "fork activation source revision frontier is missing" || name == "fork activation source revision frontier is corrupt" {
+		return message == name+"; recreate the store and retry"
 	}
 	if name == "paused fork source" {
 		return strings.HasPrefix(message, name+" ") && strings.HasSuffix(message, " became live before materialization")
@@ -194,6 +269,8 @@ func forkRefusalMatches(message, name string) bool {
 	return message == name || strings.HasPrefix(message, name+":") || strings.HasPrefix(message, name+" ")
 }
 
+const forkRecordsLead = "Swarm can't confirm its own records of this run, so it made no fork. Don't delete anything. Please report this with the name below."
+
 func forkRecordsRefusal(name string) string {
-	return "Swarm can't confirm its own records of this run, so it made no fork. Don't delete anything. Please report this with the name below.\n" + name + "\nhttps://github.com/division-sh/swarm/issues"
+	return forkRecordsLead + "\n" + name + "\nhttps://github.com/division-sh/swarm/issues"
 }

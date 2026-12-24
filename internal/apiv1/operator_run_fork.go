@@ -124,7 +124,7 @@ func (e SelectedContractRunForkExecutor) ExecuteRunFork(ctx context.Context, req
 func selectedRunForkResult(req RunForkExecutionRequest, result runtimerunforkexecution.SelectedContractExecutionResult, err error) (RunForkExecutionResult, error) {
 	acknowledged := exactSelectedForkActivation(req, result)
 	if result.Activation.Activated && !acknowledged {
-		return RunForkExecutionResult{}, errors.Join(err, fmt.Errorf("selected fork activation has no exact acknowledged identity"))
+		return RunForkExecutionResult{}, errors.Join(err, errForkActivationIdentity)
 	}
 	if err == nil && !acknowledged {
 		return RunForkExecutionResult{}, fmt.Errorf("selected fork execution returned no acknowledged activation")
@@ -198,12 +198,14 @@ func OperatorRunForkHandlers(opts RunForkHandlerOptions) map[string]MethodHandle
 func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions, now time.Time) (_ any, finalErr error) {
 	_ = now
 	beforePause, clean := true, true
+	var evidence error
 	defer func() {
 		if finalErr != nil && clean {
-			finalErr = reportRunForkRefusal(ctx, req, opts, beforePause, finalErr)
+			finalErr = reportRunForkRefusal(ctx, req, opts, beforePause, finalErr, evidence)
 		}
 	}()
 	if opts.Availability == nil || opts.Operations == nil || opts.Executor == nil {
+		clean = false
 		return nil, fmt.Errorf("run.fork requires availability, durable operation and selected executor")
 	}
 	params, err := runForkParamsFromRequest(req.Params)
@@ -265,6 +267,7 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 			Responsibility: runtimerunforkexecution.FreshSelectedSource(targetBundleHash), BundleHash: targetBundleHash, Selection: selection,
 		})
 		if err != nil {
+			evidence = err
 			return nil, runForkError(params.SourceRunID, params.ForkEventID, err)
 		}
 		if err := selected.RootedSource.Validate(); err != nil {
@@ -294,7 +297,8 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 	})
 	stored, found, lookupErr := loadRunForkOutcomeForRequest(ctx, opts.Operations, canonical, executionErr)
 	beforePause = execution.refusedBeforePause
-	clean = clean && !found && !execution.activationAcknowledged && reportableRunForkOutcome(lookupErr, executionErr)
+	evidence = lookupErr
+	clean = clean && !found && !execution.activationAcknowledged && execution.ForkRunID == "" && lookupErr != nil
 	if lookupErr != nil {
 		return nil, runForkError(params.SourceRunID, params.ForkEventID, lookupErr)
 	}
@@ -311,12 +315,7 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 	return nil, runForkError(params.SourceRunID, params.ForkEventID, fmt.Errorf("run.fork returned without a durable activation result"))
 }
 
-func reportableRunForkOutcome(lookupErr, executionErr error) bool {
-	var readback *runForkOutcomeReadbackFailure
-	branches := 0
-	return !errors.As(lookupErr, &readback) && (executionErr == nil ||
-		runtimefailures.OnlyBranches(executionErr, func(error) bool { branches++; return branches == 1 }))
-}
+var errForkActivationIdentity = errors.New("selected fork activation has no exact acknowledged identity")
 
 func loadRunForkOutcomeForRequest(ctx context.Context, reader RunForkOperationReader, request runfork.ForkOperationRequest, executionErr error) (runfork.ForkOperationRecord, bool, error) {
 	var record runfork.ForkOperationRecord
