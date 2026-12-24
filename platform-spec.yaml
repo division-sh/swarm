@@ -24335,12 +24335,14 @@ configuration_source_authority:
             schema unless a future migration explicitly promotes and gates that shape.
             Each `budget.model_prices.<provider>.<model>` entry has required nonnegative numeric
             `input` and `output` prices in US dollars per million tokens. Zero is a price.
-            Use the higher price if the provider raises rates with request size. There are no tiers or cache prices.
+            Configured prices have no tiers or separate cache prices; configure the higher price if the provider raises it with request size.
             The configured input price counts all reported input tokens, including cache reads and writes.
             Swarm does not ask Anthropic to cache; OpenAI and DeepSeek already include cached input in the input count read by Swarm.
             Thus a configured flat input price can overcount discounted cache reads or undercount priced cache writes.
             A provider-reported amount, including zero, takes precedence over a configured or published price.
             Otherwise settlement uses the requested model's available price; it does not store a price with the attempt.
+            Built-in Claude Haiku 5.5 pricing uses the higher input and output rates for the whole call above 100,000 input tokens, including cache.
+            Native Anthropic compaction uses the combined count of its provider steps, so it can count too much toward a cap, not too little.
             Calls made to test a model at boot are not part of a run and do not count against run spending caps.
             The pre-1.0 store compatibility check refuses an incompatible ledger schema without rewriting saved amounts.
         sharding:

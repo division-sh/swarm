@@ -10,6 +10,9 @@ import (
 )
 
 func contextCompactionUsage(backend, method string, raw []byte) runtimeeffects.CompletionUsage {
+	if backend == llmselection.BackendAnthropic && method != "anthropic_native" {
+		return anthropicMessagesUsageFromRaw(raw)
+	}
 	inputField, outputField := "input_tokens", "output_tokens"
 	if backend == llmselection.BackendOpenAICompatible {
 		inputField, outputField = "prompt_tokens", "completion_tokens"
