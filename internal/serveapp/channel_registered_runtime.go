@@ -233,10 +233,16 @@ func serveRegisteredBusinessSelector(manager *runtime.RuntimeContextManager) ses
 		if !op.DeploymentRegistration || !op.AccountConfirmed || ref.Validate() != nil {
 			return absent, channelonboarding.ErrInvalidRequest
 		}
-		holders, err := manager.AccountHolders(ctx, ref)
+		holders, releaseSelection, err := manager.AcquireAccountPublication(ctx, ref)
 		if err != nil {
 			return absent, err
 		}
+		keep := false
+		defer func() {
+			if !keep {
+				releaseSelection()
+			}
+		}()
 		if len(holders) == 0 {
 			return absent, sessionprovider.ErrAccountUnclaimed
 		}
@@ -276,8 +282,10 @@ func serveRegisteredBusinessSelector(manager *runtime.RuntimeContextManager) ses
 			}
 			return nil
 		}
+		keep = true
 		return sessionprovider.RegisteredBusinessBinding{Context: owned, Incoming: *incoming, Coordinate: selected.Coordinate,
-			TargetSelector: selected.Target.Selector, Current: current, Release: use.Done,
+			TargetSelector: selected.Target.Selector, Current: current, ReleaseSelection: releaseSelection,
+			Release:     func() error { releaseSelection(); return use.Done() },
 			Publication: inbound.BindingGeneration{RunID: holder.RunID}}, nil
 	}
 }

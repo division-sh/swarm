@@ -25,13 +25,14 @@ type RuntimeIncomingOptions struct {
 // RegisteredBusinessBinding borrows the existing current run and source. The
 // SDK owner still validates its original deployment account and occurrence.
 type RegisteredBusinessBinding struct {
-	Context        context.Context
-	Incoming       RuntimeIncomingOptions
-	Coordinate     channelonboarding.ChannelRuntimeContextCoordinate
-	TargetSelector string
-	Publication    inbound.BindingGeneration
-	Current        func(context.Context) error
-	Release        func() error
+	Context          context.Context
+	Incoming         RuntimeIncomingOptions
+	Coordinate       channelonboarding.ChannelRuntimeContextCoordinate
+	TargetSelector   string
+	Publication      inbound.BindingGeneration
+	Current          func(context.Context) error
+	ReleaseSelection func()
+	Release          func() error
 }
 
 type RegisteredBusinessSelector func(context.Context, channelonboarding.Operation) (RegisteredBusinessBinding, error)

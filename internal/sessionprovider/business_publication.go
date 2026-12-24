@@ -27,12 +27,13 @@ type sessionBusinessStore interface {
 }
 
 type preparedSessionBusiness struct {
-	ctx     context.Context
-	bus     *bus.EventBus
-	store   sessionBusinessStore
-	plan    bus.InboundDeliveryPlan
-	command inbound.CommitCommand
-	history *inbound.Record
+	releaseSelection func()
+	ctx              context.Context
+	bus              *bus.EventBus
+	store            sessionBusinessStore
+	plan             bus.InboundDeliveryPlan
+	command          inbound.CommitCommand
+	history          *inbound.Record
 }
 
 func prepareSessionBusinessPublication(ctx context.Context, input input.Admission, trigger providertriggers.InboundAdmissionPlan, alias string, eventBus *bus.EventBus, store sessionBusinessStore, posture executionposture.Posture, channel packs.SatisfactionPlan) (preparedSessionBusiness, error) {
@@ -220,9 +221,15 @@ func sessionBusinessCommand(ctx context.Context, eventBus *bus.EventBus, plan bu
 // original receipt and never turn into another business execution.
 func (p preparedSessionBusiness) commitAndDispatch() (inbound.CommitResult, error) {
 	if p.history != nil {
+		if p.releaseSelection != nil {
+			p.releaseSelection()
+		}
 		return inbound.CommitResult{Record: *p.history, Acknowledged: true}, nil
 	}
 	result, commitErr := p.store.CommitInboundPublication(p.ctx, p.command)
+	if p.releaseSelection != nil {
+		p.releaseSelection()
+	}
 	if len(p.command.Finalization.Events) == 0 {
 		return result, commitErr // Operator intents have no business recipients to dispatch.
 	}

@@ -2257,40 +2257,49 @@ func (m *RuntimeContextManager) AcquireIngress(ctx context.Context, alias, provi
 	return use, lookup, nil
 }
 
+func (m *RuntimeContextManager) loadSelectedIngressLanding(ctx context.Context, alias, provider string) (RuntimeIngressContextLookup, error) {
+	var lookup RuntimeIngressContextLookup
+	err := m.lockPublicationSelection(ctx, func() error {
+		var err error
+		lookup, err = m.loadIngressLanding(ctx, alias, provider)
+		return err
+	})
+	return lookup, err
+}
+
 // Only a stable observation acquires shared publication exclusion. Writers
 // announce before taking the exclusive lock, so this final RLock cannot wait.
-func (m *RuntimeContextManager) loadSelectedIngressLanding(ctx context.Context, alias, provider string) (RuntimeIngressContextLookup, error) {
+func (m *RuntimeContextManager) lockPublicationSelection(ctx context.Context, observe func() error) error {
 	for {
 		m.liveSelectionStateMu.Lock()
 		if err := ctx.Err(); err != nil {
 			m.liveSelectionStateMu.Unlock()
-			return RuntimeIngressContextLookup{}, err
+			return err
 		}
 		if m.liveSelectionWriters != 0 {
 			done := m.liveSelectionDone
 			m.liveSelectionStateMu.Unlock()
 			select {
 			case <-ctx.Done():
-				return RuntimeIngressContextLookup{}, ctx.Err()
+				return ctx.Err()
 			case <-done:
 				continue
 			}
 		}
 		epoch := m.liveSelectionEpoch
 		m.liveSelectionStateMu.Unlock()
-		lookup, err := m.loadIngressLanding(ctx, alias, provider)
-		if err != nil {
-			return lookup, err
+		if err := observe(); err != nil {
+			return err
 		}
 		m.liveSelectionStateMu.Lock()
 		if err := ctx.Err(); err != nil {
 			m.liveSelectionStateMu.Unlock()
-			return lookup, err
+			return err
 		}
 		if m.liveSelectionWriters == 0 && m.liveSelectionEpoch == epoch {
 			m.liveSelectionMu.RLock()
 			m.liveSelectionStateMu.Unlock()
-			return lookup, nil
+			return nil
 		}
 		m.liveSelectionStateMu.Unlock()
 	}

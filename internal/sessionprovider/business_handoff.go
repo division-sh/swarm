@@ -75,6 +75,9 @@ func (h *sessionBusinessHandoff) publish(ctx context.Context, event capturedEven
 			return errors.Join(err, h.bus.AbandonInboundDeliveryPlan(context.WithoutCancel(ctx), prepared.plan))
 		}
 	}
+	if h.input.registered != nil {
+		prepared.releaseSelection = h.input.registered.ReleaseSelection
+	}
 	result, err := prepared.commitAndDispatch()
 	if err != nil {
 		return err

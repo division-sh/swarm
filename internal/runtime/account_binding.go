@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/packadmission"
@@ -89,6 +90,21 @@ func (rt *Runtime) AccountHolders(ctx context.Context, runID string, ref channel
 // runtime use. A stale loaded bundle is not an account holder.
 func (m *RuntimeContextManager) AccountHolders(ctx context.Context, ref channelonboarding.AccountReference) ([]channelonboarding.AccountHolder, error) {
 	return m.accountHolders(ctx, ref, false)
+}
+
+// AcquireAccountPublication protects one observed landing through durable
+// publication, not dispatch. AccountHolders itself never takes this lock.
+func (m *RuntimeContextManager) AcquireAccountPublication(ctx context.Context, ref channelonboarding.AccountReference) ([]channelonboarding.AccountHolder, func(), error) {
+	var holders []channelonboarding.AccountHolder
+	err := m.lockPublicationSelection(ctx, func() error {
+		var err error
+		holders, err = m.AccountHolders(ctx, ref)
+		return err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return holders, sync.OnceFunc(m.liveSelectionMu.RUnlock), nil
 }
 
 // FailedAccountLanding is status evidence, never a holder or an ingress grant.

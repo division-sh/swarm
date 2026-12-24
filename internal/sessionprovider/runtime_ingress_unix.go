@@ -161,6 +161,20 @@ func (c *RuntimeConnection) captureIncomingMessage(ctx context.Context, incoming
 	if err := c.captures.capture(ctx, event); err != nil {
 		return err
 	}
+	if incoming.registered != nil {
+		// This binding covers only this message. Older captures have their
+		// own run and may need a different receipt or a different owner.
+		rows, err := c.captures.pending(ctx)
+		if err != nil {
+			return err
+		}
+		for _, stored := range rows {
+			if stored.SameDelivery(event) {
+				return incoming.handoff.publish(ctx, stored)
+			}
+		}
+		return errCaptureMissing
+	}
 	// Local capture, selected-store publication and the SDK receipt remain
 	// distinct. Failure preserves capture and returns non-success to the SDK.
 	return incoming.drain(ctx)
@@ -239,6 +253,12 @@ func (c *RuntimeConnection) registeredBusinessIncoming(ctx context.Context, op c
 }
 
 func (c *RuntimeConnection) reconcileRegisteredBusiness(ctx context.Context, event capturedEvent) (err error) {
+	// A committed capture can outlive its landing. Check its original
+	// receipt before trying to acquire a current run, never retarget it.
+	settled, err := c.captures.reconcilePublished(ctx, event, c.incoming.store)
+	if err != nil || settled {
+		return err
+	}
 	op, err := c.currentOperation(ctx)
 	if err != nil {
 		return err
@@ -255,6 +275,8 @@ func (c *RuntimeConnection) reconcileRegisteredBusiness(ctx context.Context, eve
 	}
 	binding := incoming.registered
 	defer func() { err = errors.Join(err, binding.Release()) }()
+	// A message taken in for one run and its files must not be handed
+	// to other files, even when the account stays connected.
 	if !binding.Coordinate.MatchesDurableIdentity(event.Source.Coordinate) ||
 		!binding.Coordinate.DurableIdentity().Matches(scope.Source) ||
 		binding.Publication != scope.PublicationBinding || binding.TargetSelector != scope.TargetSelector {

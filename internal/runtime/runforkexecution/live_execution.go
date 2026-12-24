@@ -90,6 +90,12 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 				return out, err
 			}
 			defer cutTransition.Done()
+			// A paused source still accepts messages. Only after running work
+			// joins, exclude publication from the final cut through activation.
+			if !req.liveSelectionHeld {
+				defer req.LiveContexts.BeginLiveRunSelection()()
+				req.liveSelectionHeld = true
+			}
 			req = liveForkPostWaitRequest(req, current)
 			refreshed, err := req.Owner.refreshPrepared(ctx, req, current)
 			if err != nil {
