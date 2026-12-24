@@ -1116,7 +1116,7 @@ func runForkReplayResumeAdmissionWithSourceAdvancedConversationHistory(admission
 			Disposition:    runfork.RunForkReplayResumeDispositionLineageOnly,
 			Owner:          runfork.RunForkSelectedContractSourceAdvancedConversationHistoryPolicyOwner,
 			Classification: fact,
-			Message:        fmt.Sprintf("%s classifies post-T source conversation-history fact %s as selected-contract branch-divergence lineage only; fresh fork-local conversation rows must be created by normal runtime execution under the fork run_id", runfork.RunForkSelectedContractSourceAdvancedConversationHistoryPolicyOwner, fact),
+			Message:        fmt.Sprintf("%s classifies post-T source conversation-history fact %s as selected-contract branch-divergence lineage only; latest fork memory never includes later source work", runfork.RunForkSelectedContractSourceAdvancedConversationHistoryPolicyOwner, fact),
 		})
 	}
 	return admission
@@ -1221,7 +1221,7 @@ func (s *RunForkPostgresOwner) ensureRunForkSelectedContractExecutionForkState(c
 			return fmt.Errorf("check selected deployment feed: %w", err)
 		}
 		if !feed {
-			return ensureRunForkActivationNoForkReplayState(ctx, tx, postgresDeliveryAdapter, forkRunID)
+			return ensureRunForkActivationNoForkReplayState(ctx, tx, postgresDeliveryAdapter, forkRunID, true)
 		}
 	}
 

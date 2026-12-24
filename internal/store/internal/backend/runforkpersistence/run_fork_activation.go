@@ -11,6 +11,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/sourceartifact"
+	"github.com/division-sh/swarm/internal/store/internal/backend/agentpersistence"
 	storedelivery "github.com/division-sh/swarm/internal/store/internal/backend/delivery"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	privaterunforkrevision "github.com/division-sh/swarm/internal/store/internal/backend/runforkrevision"
@@ -318,7 +319,7 @@ func runForkSourceAdvancedCode(family string) (string, bool) {
 	}
 }
 
-func ensureRunForkActivationNoForkReplayState(ctx context.Context, tx *sql.Tx, deliveries *storedelivery.Adapter, forkRunID string) error {
+func ensureRunForkActivationNoForkReplayState(ctx context.Context, tx *sql.Tx, deliveries *storedelivery.Adapter, forkRunID string, afterEntry bool) error {
 	if deliveries == nil {
 		return fmt.Errorf("fork delivery inspection owner is required")
 	}
@@ -342,6 +343,15 @@ func ensureRunForkActivationNoForkReplayState(ctx context.Context, tx *sql.Tx, d
 		var exists bool
 		if err := tx.QueryRowContext(ctx, check.query, forkRunID).Scan(&exists); err != nil {
 			return fmt.Errorf("check %s: %w", check.code, err)
+		}
+		if exists && afterEntry && check.code == "fork_sessions_already_exist" {
+			onlyMemory, err := agentpersistence.OnlyForkMemoryTx(ctx, tx, forkRunID)
+			if err != nil {
+				return err
+			}
+			if onlyMemory {
+				continue
+			}
 		}
 		if exists {
 			return runForkReplayResumeError(check.code, runfork.RunForkReplayResumeFactForkReplayState, fmt.Sprintf("fork activation blocked: %s", check.code))

@@ -442,7 +442,7 @@ func commitPostgresAgentLifecycleTransitionTx(ctx context.Context, tx *sql.Tx, a
 	}
 	result.Subordinate, err = applyPostgresLifecycleSubordinate(ctx, tx, req)
 	if err == nil {
-		err = applyLifecycleCellTx(ctx, tx, req, previous, exists, result, false)
+		err = applyLifecycleCellTx(ctx, tx, attempt, req, previous, exists, result, false)
 	}
 	if err == nil {
 		err = snapshotLifecycleDiagnostic(ctx, tx, req, &result, eventOwner, originOwner)
@@ -494,7 +494,7 @@ func commitSQLiteAgentLifecycleTransitionTx(ctx context.Context, tx *sql.Tx, att
 	}
 	result.Subordinate, err = applySQLiteLifecycleSubordinate(ctx, tx, req)
 	if err == nil {
-		err = applyLifecycleCellTx(ctx, tx, req, previous, exists, result, true)
+		err = applyLifecycleCellTx(ctx, tx, attempt, req, previous, exists, result, true)
 	}
 	if err == nil {
 		err = snapshotLifecycleDiagnostic(ctx, tx, req, &result, eventOwner, originOwner)
