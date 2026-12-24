@@ -41,7 +41,7 @@ func TestSelectedBranchPointActivationAtomicityBothStores(t *testing.T) {
 func proveSelectedLiveHandoff(t *testing.T, backend string, pending bool, winner string) {
 	t.Helper()
 	fixture := newActivityForkFixture(t, backend)
-	ctx, request, _ := q1GateComponentSource(t, fixture.owner, !pending, pending, true)
+	ctx, request, _ := q1GateComponentSource(t, fixture.owner, !pending && winner != "ending", pending, true)
 	attachment := q1StageBranchPointComponent(t, ctx, request)
 	p := attachment.prepared
 	if err := p.retainedRuntime.startExecution(attachment.container.attachment.ctx, attachment.container.attachment.pipeline, attachment.container.diagnostics, false); err != nil {
