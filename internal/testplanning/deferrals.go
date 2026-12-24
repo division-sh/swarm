@@ -51,6 +51,7 @@ var rootDeferralReasons = map[string]map[string]string{
 		"TestChannelOnboardingCrashServeProcessHelper":                    "subprocess entry point, not a standalone proof",
 		"TestLifecycleDiagnosticServeProcessHelper":                       "subprocess entry point, not a standalone proof",
 		"TestMailboxCompletionServeProcessHelper":                         "subprocess entry point, not a standalone proof",
+		"TestNodeFailureServeProcessHelper":                               "subprocess entry point, not a standalone proof",
 		"TestOwnedMockLifecycleProcessEntry":                              "subprocess entry point, not a standalone proof",
 		"TestOwnedNumericTimerInspection":                                 "numeric lifecycle parent-owned subprocess entry point, not a standalone proof",
 		"TestResetCrashServeProcessHelper":                                "subprocess entry point, not a standalone proof",
