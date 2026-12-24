@@ -157,6 +157,7 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 	live := seed.RunID
 	var fresh forkFailureAttempt
 	var continuedEvent string
+	var originalTask registeredChannelCard
 	if successor {
 		out, got, code := runServedCLICommand(t, h.endpoint, []string{"run", "fork", seed.RunID, "--at-event", frontier.EventID, "--idempotency-key", "fresh-fork", "--json"})
 		select {
@@ -194,6 +195,7 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 			if _, msg, exit := runServedCLICommand(t, h.endpoint, []string{"control", "continue", seed.RunID}); exit != 0 {
 				t.Fatalf("original did not continue after fresh fork ended: exit=%d, %q", exit, msg)
 			}
+			originalTask = readRegisteredChannelCard(t, h, handled)
 			continued := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
 				"event_name": "observer.requested", "run_id": live, "source_event_id": seed.EventID,
 				"payload": map[string]any{"seed": true}, "idempotency_key": "fork-failure-after-continue",
@@ -232,7 +234,11 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 		if got := checkMessage(seed.RunID, input.EventID); !slices.Equal(got, priorDelivery) {
 			t.Fatalf("restart %d changed the original delivery: %+v, want %+v", restart+1, got, priorDelivery)
 		}
-		if got := waitChannelPublicCard(t, h, seed.RunID, decisioncard.AnchorKindHumanTask, "chat/observers"); got != handled {
+		if continuedEvent != "" {
+			if got := readRegisteredChannelCard(t, h, handled); got.Status != "pending" || !reflect.DeepEqual(got, originalTask) {
+				t.Fatalf("restart %d changed the exact original human task", restart+1)
+			}
+		} else if got := waitChannelPublicCard(t, h, seed.RunID, decisioncard.AnchorKindHumanTask, "chat/observers"); got != handled {
 			t.Fatalf("restart %d changed the original human task", restart+1)
 		}
 		persisted, found, err := native.keys.LoadForkOperationByID(t.Context(), failed.id)
