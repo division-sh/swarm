@@ -88,32 +88,41 @@ func (s *PipelineSQLiteOwner) LockWorkflowPublicationTx(ctx context.Context, tx 
 	return lockWorkflowPublicationTx(ctx, tx, false, command)
 }
 
-func lockWorkflowPublicationTx(ctx context.Context, tx *sql.Tx, postgres bool, command runtimebus.PublicationCommand) error {
+func replayPublicationOwners(command runtimebus.PublicationCommand) ([]flowidentity.RunScopedFlowInstance, map[flowidentity.RunScopedFlowInstance]events.DeliveryTargetOwnership, error) {
+	event := command.Commit.Event.Event()
+	if event.AdmissionClass() != events.EventAdmissionReplay {
+		return nil, nil, nil
+	}
 	var owners []flowidentity.RunScopedFlowInstance
 	targets := make(map[flowidentity.RunScopedFlowInstance]events.DeliveryTargetOwnership)
-	event := command.Commit.Event.Event()
-	if event.AdmissionClass() == events.EventAdmissionReplay {
-		for _, route := range command.Commit.DeliveryRoutes {
-			target := route.Target
-			if !route.Initialization.Empty() {
-				target = route.Initialization.ConstructionTarget()
-			}
-			if target.Empty() {
-				continue
-			}
-			owner, err := flowidentity.NewRunScopedFlowInstance(event.RunID(), flowidentity.RouteForInstancePath(target.Route().FlowInstance))
-			if err != nil {
-				return err
-			}
-			if previous, found := targets[owner]; found {
-				if previous.Life() != target.Life() || previous.Route().EntityID != target.Route().EntityID {
-					return errors.New("replay recipients disagree on their instance life")
-				}
-				continue
-			}
-			owners = append(owners, owner)
-			targets[owner] = target
+	for _, route := range command.Commit.DeliveryRoutes {
+		target := route.Target
+		if !route.Initialization.Empty() {
+			target = route.Initialization.ConstructionTarget()
 		}
+		if target.Empty() {
+			continue
+		}
+		owner, err := flowidentity.NewRunScopedFlowInstance(event.RunID(), flowidentity.RouteForInstancePath(target.Route().FlowInstance))
+		if err != nil {
+			return nil, nil, err
+		}
+		if previous, found := targets[owner]; found {
+			if previous.Life() != target.Life() || previous.Route().EntityID != target.Route().EntityID {
+				return nil, nil, errors.New("replay recipients disagree on their instance life")
+			}
+			continue
+		}
+		owners = append(owners, owner)
+		targets[owner] = target
+	}
+	return owners, targets, nil
+}
+
+func lockWorkflowPublicationTx(ctx context.Context, tx *sql.Tx, postgres bool, command runtimebus.PublicationCommand) error {
+	owners, targets, err := replayPublicationOwners(command)
+	if err != nil {
+		return err
 	}
 	if err := lockWorkflowPublicationFootprintTx(ctx, tx, postgres, owners, []runtimebus.PublicationCommand{command}); err != nil {
 		return err
