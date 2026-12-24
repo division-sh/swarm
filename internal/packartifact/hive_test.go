@@ -34,6 +34,7 @@ entries:
   path: flows/demo
   version: 1.0.0
   description: Test flow
+  future_row_key: {may: change}
   files: [manifest.yaml, schema.yaml, child/manifest.yaml, child/schema.yaml]
 `
 )
