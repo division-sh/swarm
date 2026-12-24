@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+
 	"github.com/division-sh/swarm/internal/store/construction"
 	private "github.com/division-sh/swarm/internal/store/internal/runtimepersistence"
 )
@@ -37,3 +39,8 @@ const (
 var (
 	ErrUnknownSchemaType = private.ErrUnknownSchemaType
 )
+
+// IsSQLConnectionClosed reports the exact closed-connection sentinel.
+func IsSQLConnectionClosed(err error) bool {
+	return err == sql.ErrConnDone
+}
