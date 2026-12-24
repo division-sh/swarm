@@ -1046,7 +1046,7 @@ units:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
     # Non-selected TestSe* controls include the startup-abort matrix.
-    run: '^TestSe($|[^lr].*|r($|[^v].*|v($|[^e].*|e($|[^d].*))))$'
+    run: '^Test(Se($|[^lr].*|r($|[^v].*|v($|[^e].*|e($|[^d].*))))|InterruptedReadOnlyProviderTurnResumesOnlyInterruptedCallBothStores)$'
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
@@ -1070,7 +1070,7 @@ units:
   serveapp-journeys-d-l:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^Test(Served[D-L].*|InterruptedReadOnlyProviderTurnResumesOnlyInterruptedCallBothStores)$'
+    run: '^TestServed[D-L].*$'
     required_children:
       TestServedDecisionNodeRestartBothStores: [sqlite/before_followup, sqlite/after_followup, sqlite/normal_stop, sqlite/activity_request, sqlite/agent_unbegun, sqlite/agent_begun, postgres/before_followup, postgres/after_followup, postgres/normal_stop, postgres/activity_request, postgres/agent_unbegun, postgres/agent_begun]
       TestServedFieldlessGateDeferralBothStores: [default_sqlite/fields=false, default_sqlite/fields=true, explicit_postgres/fields=false, explicit_postgres/fields=true]
