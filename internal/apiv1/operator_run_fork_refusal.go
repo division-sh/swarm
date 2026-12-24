@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 )
@@ -43,6 +44,7 @@ var forkRefusalReasons = map[string]forkRefusalReason{
 	"fork activation source revision frontier is corrupt":            {"records", ""},
 	"unsupported revisioned source family":                           {"records", ""},
 	"selected contract fan_out correspondence":                       {"files", "the selected files change the fan-out that is still waiting"},
+	runbundle.ForkSubFlowAddedReason:                                 {"files", "the selected files add a sub-flow"},
 	"selected contract changed fan_out delivery join declaration":    {"files", "the selected files change the join of the waiting fan-out"},
 	"live fork source changed after pause":                           {"server", "which run receives messages changed during the fork"},
 	"paused fork source":                                             {"server", "the paused run became live before Swarm could copy it"},
@@ -120,6 +122,10 @@ func reportRunForkRefusal(ctx context.Context, req Request, opts RunForkHandlerO
 		state = forkRefusalState(ctx, req.Params, opts, beforePause, slices.Contains(names, runfork.RefusalSourceNoLongerPaused))
 	}
 	sentence := runForkRefusalSentence(req.Params, names, original)
+	var addition *runbundle.ForkSubFlowAdded
+	if len(names) == 1 && errors.As(evidence, &addition) {
+		sentence = addition.Error()
+	}
 	if fields, ok := details.(map[string]any); ok && !strings.HasPrefix(sentence, forkRecordsLead) {
 		if reason, _ := fields["reason"].(string); strings.Contains(reason, "recreate the store and retry") {
 			name := original
@@ -212,6 +218,8 @@ func forkRefusalNames(err error, names *[]string) {
 
 func listedForkRefusalName(err error) string {
 	switch typed := err.(type) {
+	case *runbundle.ForkSubFlowAdded:
+		return runbundle.ForkSubFlowAddedReason
 	case *ApplicationError:
 		if _, ok := forkRefusalReasons[typed.Code]; ok {
 			return typed.Code

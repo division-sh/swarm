@@ -2,6 +2,7 @@ package runforkadmission
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/entityruntime"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
@@ -249,6 +251,22 @@ func validateCapturedConstructionBinding(entity runfork.RunForkEntityState, evid
 		return fmt.Errorf("fixed header/config contradicts immutable construction ancestry")
 	}
 	return pipeline.ValidateCapturedConstructionModeKey(meta.Mode, evidence.InstanceKey)
+}
+
+func RefuseAddedSubFlowAtCut(ctx context.Context, original, selected semanticview.Source, plan runfork.RunForkPlan) error {
+	instances := make([]runbundle.UpgradeInstance, 0, len(plan.Entities))
+	for _, entity := range plan.Entities {
+		evidence, err := fixedConstructionEvidence(plan, entity)
+		if err != nil {
+			return err
+		}
+		meta := entity.MaterializationMetadata
+		instances = append(instances, runbundle.UpgradeInstance{
+			Route: evidence.Identity.Route(), EntityID: entity.EntityID, FlowID: evidence.Identity.TemplateID,
+			Status: meta.Status, Terminated: !meta.TerminatedAt.IsZero(),
+		})
+	}
+	return runbundle.RefuseForkTreeAddition(ctx, original, selected, plan.SourceRunID, instances)
 }
 
 // ValidateFixedConstructionTree checks the original source's atomic keyless

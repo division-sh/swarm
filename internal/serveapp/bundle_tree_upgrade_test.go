@@ -2,6 +2,7 @@ package serveapp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/internal/store/storetest"
@@ -21,7 +23,7 @@ const treeUpgradeManifest = "version: 1.0.0\nplatform_version: '*'\n"
 func TestLifecycleBundleTreeUpgradeAdmissionBothStores(t *testing.T) {
 	for _, backend := range servedparity.RequiredBackends {
 		t.Run(string(backend), func(t *testing.T) {
-			for _, name := range []string{"root_add", "pack_layout", "paused_root_add", "paused_unrelated_edit", "root_remove", "keyed_descendant_remove", "keyed_parent_add", "keyed_child_add", "unrelated_edit", "unused_keyed_remove"} {
+			for _, name := range []string{"root_add", "pack_layout", "paused_root_add", "paused_unrelated_edit", "root_remove", "keyed_descendant_remove", "keyed_parent_add", "keyed_child_add", "unrelated_edit", "unused_keyed_remove", "fork_root_add"} {
 				t.Run(name, func(t *testing.T) { proveBundleTreeUpgrade(t, backend, name) })
 			}
 		})
@@ -97,7 +99,10 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 		t.Fatalf("unsupported backend %q", backend)
 	}
 	var summarize servedRunDeliveryReader
-	captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { summarize = p.deps.DeliveryStore.SummarizeRun })
+	var writer sourceArtifactDataWriter
+	captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) {
+		summarize, writer = p.deps.DeliveryStore.SummarizeRun, p.sourceWriter
+	})
 	opts := cliapp.ServeOptions{SourceRoot: root, ConfigPath: config, SwarmDir: state, SwarmDirSet: true,
 		APIListenAddr: "127.0.0.1:0", MCPListenAddr: "127.0.0.1:0",
 		TestOutboxSweeperConfig: servedEventPublishProofOutboxSweeperConfig()}
@@ -117,6 +122,10 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 	}
 	process, endpoint := start()
 	runID := send(endpoint, "first")
+	if name == "fork_root_add" {
+		proveForkRootAdditionRefusal(t, root, store, location, runID, process, endpoint, writer, start, send)
+		return
+	}
 	paused := name == "paused_root_add" || name == "paused_unrelated_edit"
 	if paused {
 		requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": runID, "idempotency_key": "pause"})
@@ -232,6 +241,78 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 	}
 	if code := p.stop(); code != 0 {
 		t.Fatalf("restored stop=%d: %s", code, p.outputString())
+	}
+}
+
+func proveForkRootAdditionRefusal(t *testing.T, root, store, location, runID string, process *serveRuntimeTestProcess, endpoint string, writer sourceArtifactDataWriter, start func() (*serveRuntimeTestProcess, string), send func(string, string) string) {
+	t.Helper()
+	candidate := filepath.Join(t.TempDir(), "candidate")
+	copyReleaseFixtureTree(t, root, candidate)
+	extra := filepath.Join(candidate, "extra")
+	if err := os.Mkdir(extra, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write2376SourceFile(t, extra, "manifest.yaml", treeUpgradeManifest)
+	write2376SourceFile(t, extra, "schema.yaml", "stages: {waiting: {}}\n")
+	inspector, err := storetest.OpenReleaseProcessReadOnlyInspection(store, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inspector.Close() }()
+	admit := func() string {
+		t.Helper()
+		ctx := servedRuntimeProofAuthorActivityContext(t, servedTestProcessRuntime(t, process), servedEventPublishFixtureBundleHash(t, root))
+		fact, err := prepareServeSourceArtifact(ctx, writer, loadWorkflowValidationBundleAt(t, candidate))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fact.BundleHash()
+	}
+	fork := func(key string, options ...string) (string, string, int) {
+		t.Helper()
+		return runServedCLICommand(t, endpoint, append([]string{"run", "fork", runID, "--idempotency-key", key, "--json"}, options...))
+	}
+	admit()
+	before := readBundleTreeProbe(t, inspector)
+	out, diagnostic, exit := fork("refuse-then-repair", "--source", candidate)
+	want := "This fork can't be made with these flow files: `extra` at extra/schema.yaml:1:1 is new, and a fork can't add a sub-flow yet. Fork with files that don't add it.\nRun " + runID + " was not paused by this command."
+	if out != "" || exit == 0 || strings.TrimSpace(diagnostic) != want || !reflect.DeepEqual(before["runs"], readBundleTreeProbe(t, inspector)["runs"]) {
+		t.Fatalf("fork changed the run or lost its exact refusal: exit=%d, out=%q, diagnostic=%q", exit, out, diagnostic)
+	}
+	requireServedRunStatus(t, endpoint, runID, "live")
+	if got := send(endpoint, "after-refusal"); got != runID {
+		t.Fatalf("refused fork stopped the original: got %s", got)
+	}
+	var answer struct{ Fields map[string]any }
+	requireServedJSONRPCResult(t, endpoint, "entity.get", map[string]any{"run_id": runID, "entity_id": runID}, &answer)
+	if answer.Fields["count"] != float64(2) {
+		t.Fatalf("original did not handle the new input: %+v", answer.Fields)
+	}
+	if code := process.stop(); code != 0 {
+		t.Fatalf("original stop=%d", code)
+	}
+	process, endpoint = start()
+	requireServedRunStatus(t, endpoint, runID, "live")
+	accept := func(key, hash string, options ...string) string {
+		t.Helper()
+		out, diagnostics, code := fork(key, options...)
+		var child apiv1.RunForkExecutionResult
+		if code != 0 || json.Unmarshal([]byte(out), &child) != nil || child.BundleHash != hash || child.ForkRunID == "" {
+			t.Fatalf("compatible fork %s: exit=%d, out=%q, diagnostic=%q", key, code, out, diagnostics)
+		}
+		return child.ForkRunID
+	}
+	child := accept("own-files", servedEventPublishFixtureBundleHash(t, root))
+	requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": child, "idempotency_key": "pause-control"})
+	requireServedOKJSONRPC(t, endpoint, "run.continue", map[string]any{"run_id": runID, "idempotency_key": "continue-original"})
+	requireServedRunStatus(t, endpoint, runID, "live")
+	if err := os.RemoveAll(extra); err != nil {
+		t.Fatal(err)
+	}
+	write2376SourceFile(t, candidate, "README.md", "An unrelated change without the new sub-flow.\n")
+	accept("refuse-then-repair", admit(), "--source", candidate)
+	if code := process.stop(); code != 0 {
+		t.Fatalf("restarted stop=%d", code)
 	}
 }
 
