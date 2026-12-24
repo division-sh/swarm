@@ -34,6 +34,7 @@ func connectPausedWhatsApp(t *testing.T, backend string) (cliapp.ServeOptions, *
 
 type pausedAccountChat struct {
 	endpoint      string
+	runID         string
 	op            channelonboarding.Operation
 	start, stop   func()
 	send          func(int)
@@ -61,6 +62,16 @@ func newPausedWhatsApp(t *testing.T, backend servedparity.Backend) *pausedAccoun
 	}
 	opts, peer, op := connectPausedWhatsApp(t, store)
 	chat := &pausedAccountChat{op: op}
+	peer.onACKTimeout = func(id string) {
+		events := servedClockEvents(t, chat.endpoint, chat.runID, "inbound.whatsapp.message")
+		t.Logf("missing receipt %s, run %s, stored messages %d", id, chat.runID, len(events))
+		for _, event := range events {
+			for _, delivery := range event.Deliveries {
+				t.Logf("provider=%v event=%s delivery=%s status=%s reason=%s retry=%d",
+					event.Payload["provider_message_reference"], event.EventID, delivery.DeliveryID, delivery.Status, delivery.ReasonCode, delivery.RetryCount)
+			}
+		}
+	}
 	var process *channelOnboardingCrashServeProcess
 	chat.start = func() {
 		process = startServedNativeSDKProcess(t, opts, peer)
@@ -161,6 +172,7 @@ func TestAccountReturnFromPausedForkBothStores(t *testing.T) {
 			var identity apiv1.RuntimeIdentityResult
 			requireServedJSONRPCResult(t, chat.endpoint, "runtime.identity", map[string]any{}, &identity)
 			source := requireServedNativePairingRun(t, chat.endpoint, identity.SourceArtifacts[0].BundleHash)
+			chat.runID = source
 			checkHolder := func(run string) {
 				t.Helper()
 				s := readPausedChatAccount(t, chat.endpoint, chat.op)
@@ -177,6 +189,19 @@ func TestAccountReturnFromPausedForkBothStores(t *testing.T) {
 			requireServedRunStatus(t, chat.endpoint, child, "live")
 			requireServedRunStatus(t, chat.endpoint, source, "paused")
 			checkHolder(child)
+			// Live is the early acknowledgment. The copied session node only
+			// answers after transfer, when ordinary Pause is available again.
+			for deadline := time.Now().Add(servedProofPollDeadline); ; time.Sleep(10 * time.Millisecond) {
+				inputs := servedClockEvents(t, chat.endpoint, child, "inbound.whatsapp.message")
+				if len(inputs) == 1 && len(inputs[0].Deliveries) == 1 && inputs[0].Deliveries[0].Status == "delivered" &&
+					len(servedClockEvents(t, chat.endpoint, child, "customer_reply.succeeded")) == 1 &&
+					slices.Equal(chat.replies(), []string{"hello 8101", "hello 8101"}) {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("copied WhatsApp message did not settle once", inputs, chat.replies())
+				}
+			}
 			requireServedOKJSONRPC(t, chat.endpoint, "run.pause", map[string]any{"run_id": child, "idempotency_key": "pause-copy"})
 			requireServedRunStatus(t, chat.endpoint, child, "paused")
 			checkHolder(child)
@@ -209,7 +234,7 @@ func TestAccountReturnFromPausedForkBothStores(t *testing.T) {
 			chat.send(8102)
 			checkHolder(source)
 			ids = append(ids, chat.inputs(t, source, 2)[1].Deliveries[0].DeliveryID)
-			chat.requireAnswers(t, source, ids)
+			chat.requireAnswers(t, source, ids, "hello 8101")
 			requireServedRunStatus(t, chat.endpoint, child, "paused")
 			checkHolder(source)
 			if !slices.Equal(before, copyEvents()) {
@@ -225,6 +250,7 @@ func (chat *pausedAccountChat) prove(t *testing.T, mode string) {
 	var identity apiv1.RuntimeIdentityResult
 	requireServedJSONRPCResult(t, chat.endpoint, "runtime.identity", map[string]any{}, &identity)
 	run := requireServedNativePairingRun(t, chat.endpoint, identity.SourceArtifacts[0].BundleHash)
+	chat.runID = run
 	target, paused := run, "paused"
 	if mode == "all" {
 		target, paused = "--all", "live"
@@ -319,7 +345,7 @@ func (chat *pausedAccountChat) queued(t *testing.T, run string, prior []string) 
 	return ids
 }
 
-func (chat *pausedAccountChat) requireAnswers(t *testing.T, run string, ids []string) {
+func (chat *pausedAccountChat) requireAnswers(t *testing.T, run string, ids []string, copied ...string) {
 	t.Helper()
 	prefix := ""
 	outcome := "customer_reply.succeeded"
@@ -327,7 +353,7 @@ func (chat *pausedAccountChat) requireAnswers(t *testing.T, run string, ids []st
 		prefix = "Swarm heard: "
 		outcome = "telegram_send_message.succeeded"
 	}
-	var want []string
+	want := append([]string(nil), copied...)
 	for i := range ids {
 		want = append(want, fmt.Sprintf("%shello %d", prefix, 8101+i))
 	}

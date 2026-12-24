@@ -53,11 +53,12 @@ func TestSelectedForkTelegramInputBothStores(t *testing.T) {
 				t.Helper()
 				requireServedRunStatus(t, h.rpcEndpoint(), child, "live")
 				requireServedRunStatus(t, h.rpcEndpoint(), receipt.RunID, "paused")
+				// The early fork result does not acknowledge the copied turn.
+				requireForkTelegramSend(t, h, child, "", 1)
 				events := servedClockEvents(t, h.rpcEndpoint(), child, "inbound.telegram.text_message")
 				if len(events) != 1 || len(events[0].Deliveries) != 1 || events[0].Deliveries[0].Status != "delivered" {
 					t.Fatalf("child did not handle the chat once: %+v", events)
 				}
-				requireForkTelegramSend(t, h, child, "", 1)
 				requireForkTelegramReplies(t, h, reply, 2)
 			}
 			check()
