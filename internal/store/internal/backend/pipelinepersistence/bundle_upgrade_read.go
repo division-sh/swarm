@@ -143,14 +143,33 @@ func readBundleUpgradeStateTx(ctx context.Context, tx *sql.Tx, owner bundleUpgra
 		}
 		state.Barriers = append(state.Barriers, barriers...)
 	}
-	state.Events, err = readUpgradeEvents(ctx, tx, sqlite, runID, state.Deliveries)
+	state.Events, state.PublicationEvents, err = readUpgradeEvents(ctx, tx, sqlite, runID, state.Deliveries)
 	if err != nil {
 		return runbundle.UpgradeState{}, err
 	}
-	if err := ctx.Err(); err != nil {
+	state.OpenFeeds, err = readUpgradeOpenFeeds(ctx, tx, runID)
+	if err != nil {
 		return runbundle.UpgradeState{}, err
 	}
-	return state, nil
+	return state, ctx.Err()
+}
+
+func readUpgradeOpenFeeds(ctx context.Context, tx *sql.Tx, runID string) ([]runbundle.UpgradeFeed, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT CAST(deployment_feed_id AS TEXT), bundle_hash, cursor, cardinality FROM fan_out_intents
+		WHERE run_id=$1 AND origin_kind='deployment' AND status='open' ORDER BY deployment_feed_id`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var feeds []runbundle.UpgradeFeed
+	for rows.Next() {
+		var feed runbundle.UpgradeFeed
+		if err := rows.Scan(&feed.ID, &feed.BundleHash, &feed.Cursor, &feed.Total); err != nil {
+			return nil, err
+		}
+		feeds = append(feeds, feed)
+	}
+	return feeds, rows.Err()
 }
 
 func appendCommittedUpgradeGateCard(ctx context.Context, tx *sql.Tx, sqlite bool, state *runbundle.UpgradeState, card decisioncard.ListItem, committed map[string]bool) error {
@@ -208,7 +227,7 @@ func requireUpgradeSourceTx(ctx context.Context, tx *sql.Tx, sqlite bool, runID 
 	return nil
 }
 
-func readUpgradeEvents(ctx context.Context, tx *sql.Tx, sqlite bool, runID string, deliveries []deliverylifecycle.Snapshot) ([]events.Event, error) {
+func readUpgradeEvents(ctx context.Context, tx *sql.Tx, sqlite bool, runID string, deliveries []deliverylifecycle.Snapshot) ([]events.Event, map[string]bool, error) {
 	args := diagnosticDirectReplayEventArgs()
 	query := `SELECT e.event_id::text FROM events e
 		LEFT JOIN event_receipts receipt ON receipt.event_id=e.event_id AND receipt.subscriber_type='platform' AND receipt.subscriber_id='pipeline'
@@ -225,22 +244,29 @@ func readUpgradeEvents(ctx context.Context, tx *sql.Tx, sqlite bool, runID strin
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ids := map[string]bool{}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			_ = rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		ids[id] = true
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	publication := make(map[string]bool, len(ids))
+	for id := range ids {
+		publication[id] = true
 	}
 	for _, delivery := range deliveries {
 		ids[delivery.EventID] = true
+		if delivery.ContinuationHandoffAt.IsZero() {
+			publication[delivery.EventID] = true
+		}
 	}
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
@@ -257,9 +283,9 @@ func readUpgradeEvents(ctx context.Context, tx *sql.Tx, sqlite bool, runID strin
 			event, _, found, err = eventrecordpostgres.LoadAdmitted(ctx, tx, id)
 		}
 		if err != nil || !found {
-			return nil, errors.Join(fmt.Errorf("queued upgrade event %s cannot be read", id), err)
+			return nil, nil, errors.Join(fmt.Errorf("queued upgrade event %s cannot be read", id), err)
 		}
 		result = append(result, event.Event())
 	}
-	return result, nil
+	return result, publication, nil
 }

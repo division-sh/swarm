@@ -116,38 +116,14 @@ func workflowNodeEventHandlerResolutionForDeliveryContext(ctx context.Context, s
 }
 
 func workflowNodeDirectDeliveryHandlerResolution(source semanticview.Source, node runtimeidentity.ExecutableNode, eventType string, target events.RouteIdentity) workflowNodeEventHandlerResolution {
-	target = target.Normalized()
-	if target.FlowID == "" {
-		return workflowNodeEventHandlerResolution{}
-	}
-	executionFlowID := node.FlowPath()
-	if executionFlowID == "" {
-		executionFlowID = semanticview.RootExecutionFlowID(source)
-	}
-	eventType = runtimeidentity.NormalizeEventName(eventType)
-	if target.FlowID != executionFlowID {
-		return workflowNodeEventHandlerResolution{}
-	}
-	if resolved := semanticview.ResolveExecutableNodeSubscriptionHandler(source, node, eventType); resolved.Matched {
-		return workflowNodeEventHandlerResolution{
-			Handler:         resolved.Handler,
-			HandlerEventKey: resolved.HandlerEventKey,
-			FlowID:          executionFlowID,
-			Matched:         true,
-		}
-	}
-	prefix := runtimeidentity.NormalizeEventName(target.FlowInstance) + "/"
-	if prefix == "/" || !strings.HasPrefix(eventType, prefix) {
-		return workflowNodeEventHandlerResolution{}
-	}
-	resolved := semanticview.ResolveExecutableNodeSubscriptionHandler(source, node, strings.TrimPrefix(eventType, prefix))
+	resolved := semanticview.ResolveExecutableNodeDirectDeliveryHandler(source, node, eventType, target)
 	if !resolved.Matched {
 		return workflowNodeEventHandlerResolution{}
 	}
 	return workflowNodeEventHandlerResolution{
 		Handler:         resolved.Handler,
 		HandlerEventKey: resolved.HandlerEventKey,
-		FlowID:          executionFlowID,
+		FlowID:          target.Normalized().FlowID,
 		Matched:         true,
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
+	runtimeidentity "github.com/division-sh/swarm/internal/runtime/core/identity"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/executionmode"
@@ -51,6 +52,26 @@ func admittedUpgradeSource(t *testing.T, label string) semanticview.Source {
 		t.Fatal(err)
 	}
 	return semanticview.Wrap(bundle)
+}
+
+func TestOpenFeedBlocksChangeBeforeFirstIssue(t *testing.T) {
+	current, candidate := admittedUpgradeSource(t, "before"), admittedUpgradeSource(t, "after")
+	root, err := upgradeSourceReference(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := UpgradeState{RunID: "run", OpenFeeds: []UpgradeFeed{
+		{ID: "first", BundleHash: root.BundleHash, Total: 3},
+		{ID: "second", BundleHash: root.BundleHash, Cursor: 1, Total: 2},
+	}}
+	blockers, err := CheckUpgrade(t.Context(), current, candidate, state)
+	if err != nil || len(blockers) != 1 || blockers[0].Kind != "feed_open" ||
+		!strings.Contains(blockers[0].Detail, "first (0 of 3). There is 1 more open feed.") {
+		t.Fatalf("wrong open-feed refusal: %+v (%v)", blockers, err)
+	}
+	if blockers, err := CheckUpgrade(t.Context(), current, current, state); err != nil || len(blockers) != 0 {
+		t.Fatalf("unchanged source cannot finish its feed: %+v (%v)", blockers, err)
+	}
 }
 
 func TestAdmitPinnedSourcesRequiresCompleteObservation(t *testing.T) {
@@ -198,7 +219,12 @@ func testUpgradeRetainedInstances(t *testing.T) {
 		}
 		return semanticview.Wrap(bundle)
 	}
-	current := source("ready", "integer")
+	current := source("ready", "integer", func(bundle *contracts.WorkflowContractBundle) {
+		bundle.Nodes = map[string]contracts.SystemNodeContract{
+			"receiver": {EventHandlers: map[string]contracts.SystemNodeEventHandler{"work.queued": {}}},
+		}
+		bundle.FlowTree.Root.Nodes = bundle.Nodes
+	})
 	identity := flowidentity.Derive(current, ".", "one")
 	state := UpgradeState{RunID: "run-1", Instances: []UpgradeInstance{{
 		Route:    flowidentity.StoredRoute(identity.ScopeKey, identity.InstanceID, identity.InstancePath),
@@ -239,7 +265,23 @@ func testUpgradeRetainedInstances(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		queued := UpgradeState{RunID: state.RunID, Events: []events.Event{event}}
+		schema := semanticview.ResolveEventSchema(current, ".", string(event.Type()))
+		binding, err := events.NewPayloadSchemaBinding(events.PayloadSchemaBindingInput{
+			BundleHash: "bundle-v2:sha256:" + strings.Repeat("1", 64), FlowID: ".", EventKey: schema.EventKey,
+			SchemaDigest: schema.CompiledSchema.AcceptanceSchemaDigest(), SchemaClass: events.PayloadSchemaAuthored,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := events.NewPayloadAdmission(event.Payload(), binding)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err = events.ApplyPayloadAdmission(event, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		queued := UpgradeState{RunID: state.RunID, Events: []events.Event{event}, PublicationEvents: map[string]bool{event.ID(): true}}
 		for _, fieldType := range []string{"integer", "double"} {
 			blockers, err := CheckUpgrade(context.Background(), current, source("ready", fieldType), queued)
 			if err != nil {
@@ -252,6 +294,21 @@ func testUpgradeRetainedInstances(t *testing.T) {
 				t.Fatalf("changed queued schema admitted: %+v", blockers)
 			}
 		}
+		t.Run("delivery incompatible before the change does not block it", func(t *testing.T) {
+			stale := queued
+			stale.PublicationEvents = nil
+			stale.Deliveries = []deliverylifecycle.Snapshot{{
+				DeliveryID: "stale-1", RunID: state.RunID, EventID: event.ID(), SubscriberID: "missing-agent", Status: deliverylifecycle.StatusPending,
+				Route: events.DeliveryRoute{
+					Recipient: events.MustAgentDeliveryRecipient("missing-agent"),
+					Target:    events.MustExistingEntityTarget(events.RouteIdentity{FlowID: ".", FlowInstance: identity.InstancePath, EntityID: identity.EntityID}),
+				},
+			}}
+			blockers, err := CheckUpgrade(context.Background(), current, source("ready", "double"), stale)
+			if err != nil || len(blockers) != 0 {
+				t.Fatalf("already incompatible delivery blocked an otherwise compatible change: %+v, %v", blockers, err)
+			}
+		})
 		t.Run("all retained blockers are reported together", func(t *testing.T) {
 			routingSource, err := events.NewRootRoutingSource(identity.EntityID)
 			if err != nil {
@@ -265,10 +322,14 @@ func testUpgradeRetainedInstances(t *testing.T) {
 				t.Fatal(err)
 			}
 			queued.Instances = state.Instances
+			node, err := runtimeidentity.ParseExecutableNode(".", "receiver")
+			if err != nil {
+				t.Fatal(err)
+			}
 			queued.Deliveries = []deliverylifecycle.Snapshot{{
-				RunID: state.RunID, EventID: event.ID(), SubscriberID: "removed-agent", Status: deliverylifecycle.StatusPending,
+				RunID: state.RunID, EventID: event.ID(), SubscriberID: "receiver", Status: deliverylifecycle.StatusPending,
 				Route: events.DeliveryRoute{
-					Recipient: events.MustAgentDeliveryRecipient("removed-agent"),
+					Recipient: events.MustNodeDeliveryRecipient(node),
 					Target:    events.MustExistingEntityTarget(events.RouteIdentity{FlowID: ".", FlowInstance: identity.InstancePath, EntityID: identity.EntityID}),
 				},
 			}}
