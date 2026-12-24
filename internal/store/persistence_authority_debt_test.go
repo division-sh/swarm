@@ -2882,6 +2882,11 @@ func debtValidateCollectorIdentity(base, current string, trusted, head authority
 	if base == current && trusted.Collector == current && head.Collector == current {
 		return nil
 	}
+	if base == debtChannelObservationCollectorTo && trusted.Collector == base &&
+		current == debtForkActivationCollectorTo && reviewedTransition == current && head.Collector == current &&
+		debtSitesEqual(head.Sites, trusted.Sites) {
+		return nil // #3176: exact #642 test bodies at the new activation cut; no site changes.
+	}
 	if base == debtR241CollectorTo && trusted.Collector == base &&
 		current == debtChannelObservationCollectorTo && reviewedTransition == current && head.Collector == current &&
 		debtSitesEqual(head.Sites, trusted.Sites) {

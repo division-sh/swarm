@@ -55,21 +55,6 @@ type forkEngineObservation struct {
 	id  string
 }
 
-func reopenForkEngineStore(t *testing.T, backend, address string) *storeselected.Owner {
-	t.Helper()
-	request := storeselected.RuntimeRequest{Selection: storebackend.Selection{Backend: storebackend.BackendSQLite, SQLitePath: address}}
-	if backend == "postgres" {
-		request.Selection = storebackend.Selection{Backend: storebackend.BackendPostgres}
-		request.PostgresDSN = address
-	}
-	selected, err := storeselected.OpenRuntime(t.Context(), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = selected.CloseUnactivated() })
-	return selected
-}
-
 func startForkEngineOrdinarySuccessor(t *testing.T, ctx context.Context, selected *storeselected.Owner, process *worklifetime.Process, capability startupownership.ProcessCapability, repo, sourceRunID string) *swarmruntime.Runtime {
 	t.Helper()
 	fact, pinned := runtimecorrelation.SourceArtifactFactFromContext(ctx)

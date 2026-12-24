@@ -33,6 +33,7 @@ const debtPortableAgentFixtureCollectorTo = "90e301f3d5080732c31703c1a9cfa7377cc
 const debtW2DeliveryEvidenceCollectorTo = "0f8b0b73cf2634a5d0d3780795bd73a8e059731621746baa1a852402552c251d"
 const debtChannelCrashPreparationCollectorTo = "3acef74e89c4bf99f03cc63649c398e3706fb3b833240ecbfe21b40655dbb041"
 const debtChannelObservationCollectorTo = "f9aa468bcdd8931e796550d7787c0398b66da97bdafb78f4580cb3965fb1e385"
+const debtForkActivationCollectorTo = "62621d0b8c727d97d20dfd62362ac5368663f16c92cba0b4a8cbdf6956c2bf3e"
 const debtR52LiveFixtureCollectorTo = "a2ec4884aba6f3258d74e3cfe0bd68bf6ccc907828fac40d18d1775ce7d4d878"
 
 const debtS2OriginalContextCollectorTo = "97c60588009aa53ed5506745a2497fae2f37aed2c3a14c734effda0053643c70"
@@ -782,6 +783,7 @@ func TestPersistenceAuthorityDebtRunFixtureCollectorTransitionIsPinned(t *testin
 			{debtPortableAgentFixtureCollectorTo, debtW2DeliveryEvidenceCollectorTo},
 			{debtW2DeliveryEvidenceCollectorTo, debtChannelCrashPreparationCollectorTo},
 			{debtR241CollectorTo, debtChannelObservationCollectorTo},
+			{debtChannelObservationCollectorTo, debtForkActivationCollectorTo},
 		} {
 			t.Run(edge[0], func(t *testing.T) {
 				for _, mutation := range []string{"exact", "foreign-base", "trusted-collector", "foreign-current", "head-collector", "unreviewed", "foreign-review", "reverse", "bootstrap", "remove-site", "add-site", "multiplicity", "replace-site"} {

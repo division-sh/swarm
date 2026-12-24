@@ -13,6 +13,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
+	storeselected "github.com/division-sh/swarm/internal/store/selected"
 	"github.com/division-sh/swarm/internal/store/storetest"
 )
 
@@ -22,7 +23,7 @@ type reforkFamily interface {
 	Execute(context.Context, runforkexecution.SelectedContractExecutionRequest) (runforkexecution.SelectedContractExecutionResult, error)
 }
 
-func proveMixedFanOutChildRefork(t *testing.T, ctx context.Context, selected forkProofStore, family reforkFamily, request runforkexecution.SelectedContractExecutionRequest, parent operatorread.OperatorEntityFull, retained fanoutobligation.InheritedTerminalDisposition) {
+func proveMixedFanOutChildRefork(t *testing.T, ctx context.Context, selected *storeselected.Owner, family reforkFamily, request runforkexecution.SelectedContractExecutionRequest, parent operatorread.OperatorEntityFull, retained fanoutobligation.InheritedTerminalDisposition) {
 	t.Helper()
 	probe := &forkEngineProbe{claimed: make(chan forkEngineObservation, 1), settled: make(chan lifecycleprobe.Signal, 1),
 		resume: make(chan struct{}), resumeSettled: make(chan struct{})}

@@ -12,18 +12,19 @@ import (
 
 // #642/6190983544: these imports consume the reviewed selected construction
 // and execution ports. Every selected-qualified use must retain its exact body.
-// Current bodies compose the landed embedded-spec/nullable-model setup only.
+// The #3176 bodies check activation independently of the held receiver and
+// require the same operation after the ordinary handover.
 func debtReviewedNativeSelectedImport(path, alias string, file *ast.File) bool {
 	var pins map[string]string
 	switch path {
 	case "internal/runtime/pipeline/fork_fan_out_crash_external_test.go":
-		pins = map[string]string{"TestIssue642MixedFanOutCrashRestartBothStores": "b451555fab08deea56a83f724f7cf0077d78821eee240d253b6568e93a2e19f0"}
+		pins = map[string]string{"TestIssue642MixedFanOutCrashRestartBothStores": "1d6f9a8f4af57510d3995b00e24db253a11bad5d4609d658b76e91fc474e7eca"}
 	case "internal/runtime/pipeline/fork_fan_out_refork_external_test.go":
-		pins = map[string]string{"proveMixedFanOutChildRefork": "ee5d1ddc90f8d518bd58a34dfa1ebd0462ac0f8b969c9e28167877e18d53dbe9"}
+		pins = map[string]string{"proveMixedFanOutChildRefork": "806d3b165b4d8f843fde562727a8b1982db00354a4df490dabf38f1c42dc438f"}
 	case "internal/runtime/pipeline/fork_published_barrier_crash_external_test.go":
 		pins = map[string]string{
 			"publishBarrierCrashCheckpoint":       "3e68bccee6ade3f449a47c7b4fe147082dc2e03f1afb3a1366d852381ddd2fc0",
-			"verifyBarrierCrashRestartBothStores": "96030b8011ea63afde9e7acdbae45a3e2b67a7d177cff5f93fd6e7200a1f1bb2",
+			"verifyBarrierCrashRestartBothStores": "f27d33ea056b17b8d3e3d32f390ce46e58727ec2fa2da43df1991710017ab966",
 		}
 	case "internal/runtime/pipeline/fork_published_barrier_failure_external_test.go":
 		pins = map[string]string{"verifyPublishedBarrierCompletionFailure": "9f11b5dea9efb5084ffe34e8054132e92abab1862d80a84a50c2d24ff6d2f516"}
