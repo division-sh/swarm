@@ -14,31 +14,42 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 )
 
+func servedForkWebhook(t *testing.T) (string, string) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "flow")
+	writeForkWebhookSource(t, root)
+	credentialPath := filepath.Join(t.TempDir(), "credentials.json")
+	t.Setenv("SWARM_CREDENTIALS_FILE", credentialPath)
+	store, err := credentials.NewFileStore(credentialPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "settled-fork-fixture"
+	if err := store.Set(t.Context(), "simple.webhook_signing_secret", secret); err != nil {
+		t.Fatal(err)
+	}
+	return root, secret
+}
+
+func writeForkWebhookSource(t *testing.T, root string) {
+	t.Helper()
+	const manifest = "version: 1.0.0\nplatform_version: '*'\n"
+	for name, body := range map[string]string{
+		"manifest.yaml": manifest, "state.yaml": "seen: 0\n",
+		"schema.yaml":          "stages: []\ninputs: [inbound.simple.raw]\noutputs: [message.seen]\n",
+		"events.yaml":          "message.seen:\n",
+		"simple/manifest.yaml": manifest,
+		"simple/trigger.yaml":  "transport: webhook\npayload_object_required: true\nsecret: {required: true}\nsignature: {type: hmac_sha256, header: X-Signature, prefix: 'sha256=', signed_payload: raw_body}\ndelivery_id: {json_path: $.delivery_id, required: true}\nevent_type: {literal: update, required: true}\nevent_name: {literal: raw}\n",
+		"nodes.yaml":           "observer:\n  inbound.simple.raw:\n    data_accumulation:\n      writes: [{target_field: seen, value: state.seen + 1}]\n    emit: {event: message.seen}\n",
+	} {
+		writeWorkflowValidationFixtureFile(t, filepath.Join(root, name), body)
+	}
+}
+
 func proveServedSettledNamedFork(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
-			root := filepath.Join(t.TempDir(), "flow")
-			const manifest = "version: 1.0.0\nplatform_version: '*'\n"
-			for name, body := range map[string]string{
-				"manifest.yaml": manifest, "state.yaml": "seen: 0\n",
-				"schema.yaml":          "stages: []\ninputs: [inbound.simple.raw]\noutputs: [message.seen]\n",
-				"events.yaml":          "message.seen:\n",
-				"simple/manifest.yaml": manifest,
-				"simple/trigger.yaml":  "transport: webhook\npayload_object_required: true\nsecret: {required: true}\nsignature: {type: hmac_sha256, header: X-Signature, prefix: 'sha256=', signed_payload: raw_body}\ndelivery_id: {json_path: $.delivery_id, required: true}\nevent_type: {literal: update, required: true}\nevent_name: {literal: raw}\n",
-				"nodes.yaml":           "observer:\n  inbound.simple.raw:\n    data_accumulation:\n      writes: [{target_field: seen, value: state.seen + 1}]\n    emit: {event: message.seen}\n",
-			} {
-				writeWorkflowValidationFixtureFile(t, filepath.Join(root, name), body)
-			}
-			credentialPath := filepath.Join(t.TempDir(), "credentials.json")
-			t.Setenv("SWARM_CREDENTIALS_FILE", credentialPath)
-			store, err := credentials.NewFileStore(credentialPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			const secret = "settled-fork-fixture"
-			if err := store.Set(t.Context(), "simple.webhook_signing_secret", secret); err != nil {
-				t.Fatal(err)
-			}
+			root, secret := servedForkWebhook(t)
 			_, start := clockDeploymentHarness(t, backend, root)
 			process, rt := start()
 			defer func() {
