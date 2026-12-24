@@ -2494,9 +2494,9 @@ func (eb *EventBus) authorizePublishRecipientPlanning(ctx context.Context, evt e
 	if evt.RoutingSource().Kind() == events.RoutingSourceExternalIngress {
 		// A selected replay is not a new provider publication. Its original
 		// ingress and exact projected payload were checked by the fork owner.
-		input, selected := selectedInputValidationFromContext(ctx, evt)
+		_, selected := selectedProviderInputFromContext(ctx, evt)
 		_, authenticated := authenticatedProviderPublicationForEvent(ctx, evt)
-		if !authenticated && !(selected && input.original.RoutingSource() == evt.RoutingSource()) {
+		if !authenticated && !selected {
 			return errors.New("provider declaration publication requires its authenticated admission owner")
 		}
 	}

@@ -3,6 +3,7 @@ package serveapp
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 )
@@ -17,9 +19,21 @@ import (
 func TestSelectedForkTelegramInputBothStores(t *testing.T) {
 	for _, backend := range servedparity.RequiredBackends {
 		t.Run(string(backend), func(t *testing.T) {
+			denyProviderJourneyExternalNetwork(t)
 			h := newChannelOnboardingE2EHarness(t, backend, true)
 			h.opts.SourceRoot = canonicalrouting.CopyExample(t, canonicalrouting.TelegramAgent)
+			h.opts.TestLLMRuntime = nil
+			model := httptest.NewServer(&receptionistAnthropicDouble{t: t, history: map[string][]string{}})
+			t.Cleanup(model.Close)
+			redirectExternalHosts(t, map[string]string{"api.anthropic.com": model.URL})
 			writeChannelOnboardingLiveToolCredentials(t, h.credentialPath)
+			store, err := credentials.NewFileStore(h.credentialPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Set(t.Context(), "ANTHROPIC_API_KEY", "anthropic-key"); err != nil {
+				t.Fatal(err)
+			}
 			registerChannelFixtureAccount(t, h.opts.ConfigPath, "bot-token", "420079", h.provider)
 			h.start(t)
 			defer h.stop(t)
