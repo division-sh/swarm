@@ -13,6 +13,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/core/identitytest"
 	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
@@ -23,6 +24,7 @@ import (
 
 func TestServedChangedFilesRecoversClaimedNodeBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend+"/root_pending", func(t *testing.T) { proveChangedFilesClaimedNode(t, backend, "root_pending") })
 		for _, change := range []string{"unchanged", "prompt", "paused", "removed", "before_pass", "third_version", "after_commit", "write_error", "disabled_same", "disabled_change", "disabled_interrupted"} {
 			t.Run(backend+"/"+change, func(t *testing.T) { proveChangedFilesClaimedNode(t, backend, change) })
 		}
@@ -34,6 +36,17 @@ func proveChangedFilesClaimedNode(t *testing.T, backend, change string) {
 	isolateCLIAPIConfigEnv(t)
 	unsetStoreSelectorEnv(t)
 	root, source := t.TempDir(), canonicalrouting.CopyRootIngressServedFollowUp(t)
+	if change == "root_pending" {
+		writeWorkflowValidationFixtureFile(t, filepath.Join(source, "schema.yaml"), "stages: {ready: {}}\ninputs: [item.received, task.requested, side.noted]\noutputs: [proof.answered]\n")
+		writeWorkflowValidationFixtureFile(t, filepath.Join(source, "events.yaml"), "item.received:\n  item_id: text\ntask.requested:\n  item_id: text\nside.noted:\nproof.answered:\n  item_id: text\n")
+		writeWorkflowValidationFixtureFile(t, filepath.Join(source, "nodes.yaml"), `observer:
+  item.received: {guard: true}
+  task.requested:
+    emit:
+      event: proof.answered
+      fields: {item_id: payload.item_id}
+`)
+	}
 	disabled := strings.HasPrefix(change, "disabled_")
 	if change == "after_commit" || disabled {
 		writeWorkflowValidationFixtureFile(t, filepath.Join(source, "state.yaml"), "count: 0\n")
@@ -56,6 +69,10 @@ func proveChangedFilesClaimedNode(t *testing.T, backend, change string) {
 		t.Fatal(err)
 	}
 	env := []string{"SWARM_TEST_INTERNAL_MOCK_LIFECYCLE_REQUEST=" + string(request)}
+	if change == "root_pending" {
+		proveWaitingRootNode(t, env, root, source, backend, location, oldHash)
+		return
+	}
 	first, claims := startUncalledAgentTurnChild(t, append(env, uncalledAgentTurnChildEnv+"="+root, startupNodeCutEventEnv+"=item.processed"))
 	endpoint := first.endpoint(t) + "/v1/rpc"
 	hold := func(key string) uncalledAgentClaim {
@@ -249,6 +266,79 @@ func proveChangedFilesClaimedNode(t *testing.T, backend, change string) {
 		if after.version != 2 || after.status != "delivered" || after.closure != "settled" || after.outcome != "delivered" {
 			t.Fatalf("old claim was not expired and reclaimed exactly once: %+v", after)
 		}
+	}
+}
+
+func proveWaitingRootNode(t *testing.T, env []string, root, source, backend, location, oldHash string) {
+	t.Helper()
+	first, persisted := startUncalledAgentTurnChild(t, append(env, uncalledAgentTurnChildEnv+"="+root, startupNodeCutEventEnv+"=task.requested"))
+	endpoint := first.endpoint(t) + "/v1/rpc"
+	seed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{"event_name": "item.received",
+		"bundle_hash": oldHash, "payload": map[string]any{"item_id": "seed"}, "idempotency_key": "seed"})
+	waitProviderResumeSeedDelivery(t, endpoint, seed.EventID)
+	waiting := map[string]string{}
+	done := make(chan struct{}, 2)
+	for _, key := range []string{"first", "second"} {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			_ = publicationCompletionHTTPMethod(t.Context(), endpoint, "event.publish", map[string]any{
+				"event_name": "task.requested", "run_id": seed.RunID, "source_event_id": seed.EventID,
+				"payload": map[string]any{"item_id": key}, "idempotency_key": key})
+		}()
+		select {
+		case cut := <-persisted:
+			if cut.Event == "" {
+				t.Fatal("missing persisted task")
+			}
+			waiting[cut.Event] = key
+		case <-time.After(servedEventPublishLifecycleProbeWaitTimeout):
+			t.Fatal("task did not reach the persisted boundary")
+		}
+	}
+	if err := first.kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	<-done
+	reader, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	for id := range waiting {
+		requireAdoptionStamps(t, reader, seed.RunID, id, oldHash, oldHash, "pending", 0, 1)
+	}
+	path := filepath.Join(source, "nodes.yaml")
+	nodes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowValidationFixtureFile(t, path, string(nodes)+"  side.noted: {guard: true}\n")
+	hash := servedEventPublishFixtureBundleHash(t, source)
+	next := startServedCrashProcessBeforeReadiness(t, "TestOwnedMockLifecycleProcessEntry", env)
+	endpoint = next.endpoint(t) + "/v1/rpc"
+	for id := range waiting {
+		waitProviderResumeSeedDelivery(t, endpoint, id)
+		requireAdoptionStamps(t, reader, seed.RunID, id, hash, hash, "delivered", 1, 1)
+		var event operatorread.OperatorEventFull
+		requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": id}, &event)
+		if len(event.Deliveries) != 1 || event.Deliveries[0].RetryCount != 0 || event.Deliveries[0].SubscriberID != identitytest.RootNode(t, "observer").Key() {
+			t.Fatalf("unexpected root observer delivery: %+v", event.Deliveries)
+		}
+	}
+	var result operatorread.OperatorEventListResult
+	requireServedJSONRPCResult(t, endpoint, "event.list", map[string]any{"filter": map[string]any{"run_id": seed.RunID, "event_name": "proof.answered"}, "limit": 100}, &result)
+	if len(result.Events) != 2 {
+		t.Fatalf("expected exactly two answers: %+v", result.Events)
+	}
+	for _, event := range result.Events {
+		if waiting[event.SourceEventID] == "" || event.Payload["item_id"] != waiting[event.SourceEventID] {
+			t.Fatalf("wrong or duplicated root answer: %+v", event)
+		}
+		delete(waiting, event.SourceEventID)
+	}
+	if err := next.stop(); err != nil {
+		t.Fatal(err)
 	}
 }
 

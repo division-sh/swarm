@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/managedexecution"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
+	"github.com/division-sh/swarm/internal/runtime/diaglog"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
@@ -548,8 +549,12 @@ func (am *AgentManager) writeReceipt(ctx context.Context, evt events.Event, stat
 			RuleSelection: runtimedelivery.NotApplicableHandlerRuleObservation(),
 		})
 	case ReceiptStatusTerminal:
+		reason := "terminal_failure"
+		if failure != nil && failure.Detail.Code == "effect_recovery_outcome_unconfirmed" && failure.Operation == "compare_provider_resume" {
+			reason = failure.Detail.Code
+		}
 		snapshot, err = am.deliveryStore.SettleFailure(writeCtx, claim, runtimedelivery.Settlement{
-			Disposition: runtimedelivery.FailureDeadLetter, ReasonCode: "terminal_failure", Failure: failure,
+			Disposition: runtimedelivery.FailureDeadLetter, ReasonCode: reason, Failure: failure,
 			RuleSelection: runtimedelivery.NotApplicableHandlerRuleObservation(),
 		})
 	default:
@@ -602,6 +607,13 @@ func (am *AgentManager) writeReceipt(ctx context.Context, evt events.Event, stat
 	am.notifyTestDeliveryStatus(postCtx, evt, agentID, snapshot.Status)
 
 	if snapshot.Status == runtimedelivery.StatusDeadLetter {
+		if snapshot.ReasonCode == "effect_recovery_outcome_unconfirmed" && snapshot.Failure != nil && snapshot.Failure.Operation == "compare_provider_resume" {
+			text := "The model call was cut off, and the request would be a different one. To answer the message: swarm event replay %s."
+			if snapshot.Failure.Detail.Attributes["changed_files"] == true {
+				text = "The model call was cut off, and the files were changed since, so it isn't sent again. To answer the message with the new files: swarm event replay %s."
+			}
+			diaglog.ProcessLog(diaglog.LevelWarn, "startup-recovery", fmt.Sprintf(text, evt.ID())+" Tools the agent had already used for this message can run a second time.", nil)
+		}
 		am.maybeEscalateDeadLetter(postCtx, evt, route.AgentIdentity, snapshot)
 	}
 	return snapshot, nil

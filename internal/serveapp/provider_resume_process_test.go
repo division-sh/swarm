@@ -54,7 +54,7 @@ func TestServedInterruptedUncalledAgentTurnDeadLettersBothStores(t *testing.T) {
 		nodeEvent := os.Getenv(startupNodeCutEventEnv)
 		cut := os.Getenv(startupAdoptionCutEnv)
 		observer := issue2564H2CompletionObserver(func(ctx context.Context, s lifecycleprobe.Signal) {
-			if nodeEvent == "item.agent_hold" && s.Kind == lifecycleprobe.EventPersisted && s.EventType == nodeEvent {
+			if (nodeEvent == "item.agent_hold" || nodeEvent == "task.requested") && s.Kind == lifecycleprobe.EventPersisted && s.EventType == nodeEvent {
 				if err := json.NewEncoder(signal).Encode(uncalledAgentClaim{Event: s.EventID}); err != nil {
 					t.Error(err)
 				}
@@ -96,24 +96,57 @@ func TestServedInterruptedUncalledAgentTurnDeadLettersBothStores(t *testing.T) {
 		{"sqlite_paused", "sqlite", true, true}, {"postgres_paused", "postgres", true, true},
 		{"sqlite_waiting", "sqlite", true, false}, {"postgres_waiting", "postgres", true, false},
 		{"sqlite_waiting_paused", "sqlite", true, true}, {"postgres_waiting_paused", "postgres", true, true},
+		{"sqlite_retry", "sqlite", true, false}, {"postgres_retry", "postgres", true, false},
+		{"sqlite_retry_paused", "sqlite", true, true}, {"postgres_retry_paused", "postgres", true, true},
+		{"sqlite_retry_readme", "sqlite", true, false}, {"postgres_retry_readme", "postgres", true, false},
+		{"sqlite_retry_readme_paused", "sqlite", true, true}, {"postgres_retry_readme_paused", "postgres", true, true},
+		{"sqlite_retry_other", "sqlite", true, false}, {"postgres_retry_other", "postgres", true, false},
+		{"sqlite_retry_unchanged", "sqlite", false, false}, {"postgres_retry_unchanged", "postgres", false, false},
 	} {
 		t.Run(cell.name, func(t *testing.T) {
 			backend := cell.backend
 			waiting := strings.Contains(cell.name, "_waiting")
+			retry := strings.Contains(cell.name, "_retry")
+			var markers atomic.Int32
+			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(unblock)
 			isolateCLIAPIConfigEnv(t)
 			unsetStoreSelectorEnv(t)
-			provider := llmapi.New(t, llmapi.Protocol("openai_compatible"), "/v1/chat/completions", "restart-key", func(llmapi.Request) (llmapi.Reply, error) {
-				if waiting {
+			provider := llmapi.New(t, llmapi.Protocol("openai_compatible"), "/v1/chat/completions", "restart-key", func(request llmapi.Request) (llmapi.Reply, error) {
+				if retry && (request.Number == 1 || (cell.change && request.Number == 4)) {
+					return llmapi.Reply{ID: "tool", Model: "resume-model", Tools: []llmapi.ToolCall{{ID: "marker", Name: "record_marker", Arguments: json.RawMessage(`{"message":"once"}`)}}}, nil
+				}
+				if retry && request.Number == 2 {
+					close(entered)
+					<-release
+				}
+				if waiting || retry {
 					return llmapi.Reply{ID: "one", Model: "resume-model", Text: "answered once", InputTokens: 8, OutputTokens: 2, TotalTokens: 10}, nil
 				}
 				return llmapi.Reply{}, fmt.Errorf("uncalled agent turn reached its provider")
 			})
 			tool := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if retry {
+					markers.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, `{"receipt":"settled-marker-1"}`)
+					return
+				}
 				t.Error("uncalled agent turn reached its tool")
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}))
 			t.Cleanup(tool.Close)
 			source := writeProviderResumeSource(t, tool.URL, false)
+			if strings.HasSuffix(cell.name, "_other") {
+				path := filepath.Join(source, "hold", "agents.yaml")
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeWorkflowValidationFixtureFile(t, path, string(raw)+"other:\n  role: other\n  intent: prompts/other.md\n  model: resume-model\n  subscriptions: [item.processed]\n")
+				writeWorkflowValidationFixtureFile(t, filepath.Join(source, "hold", "prompts", "other.md"), "Handle the other event.\n")
+			}
 			root := t.TempDir()
 			location := filepath.Join(root, "resume.sqlite")
 			var config string
@@ -142,6 +175,10 @@ func TestServedInterruptedUncalledAgentTurnDeadLettersBothStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := []string{uncalledAgentTurnChildEnv + "=" + root, "SWARM_TEST_INTERNAL_MOCK_LIFECYCLE_REQUEST=" + string(request)}
+			if retry {
+				proveInterruptedRetry(t, env, source, provider, entered, unblock, &markers, cell.name, cell.change, cell.pause)
+				return
+			}
 			if waiting {
 				proveWaitingAgentAdoption(t, env, source, backend, location, cell.pause, provider)
 				return
@@ -231,6 +268,166 @@ func TestServedInterruptedUncalledAgentTurnDeadLettersBothStores(t *testing.T) {
 				requireUncalledAgentClaimStorage(t, reader, claim, deliverylifecycle.StatusDeadLetter)
 			}
 		})
+	}
+}
+
+func proveInterruptedRetry(t *testing.T, env []string, source string, provider *llmapi.Server, entered <-chan struct{}, unblock func(), markers *atomic.Int32, name string, changed, paused bool) {
+	t.Helper()
+	start := func() *channelOnboardingCrashServeProcess {
+		return startServedCrashProcessBeforeReadiness(t, "TestOwnedMockLifecycleProcessEntry", env)
+	}
+	first := start()
+	endpoint := first.endpoint(t) + "/v1/rpc"
+	old := servedEventPublishFixtureBundleHash(t, source)
+	seed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{"event_name": "item.received",
+		"bundle_hash": old, "payload": map[string]any{"item_id": "retry"}, "idempotency_key": "retry-seed"})
+	waitProviderResumeSeedDelivery(t, endpoint, seed.EventID)
+	input := requireServedEventPublishRPCResult(t, endpoint, map[string]any{"event_name": "item.agent_hold",
+		"run_id": seed.RunID, "source_event_id": seed.EventID, "payload": map[string]any{"note": "interrupted"}, "idempotency_key": "retry-input"})
+	select {
+	case <-entered:
+	case <-time.After(servedEventPublishLifecycleProbeWaitTimeout):
+		t.Fatal("provider call did not start")
+	}
+	original := provider.Requests()[1]
+	if markers.Load() != 1 || !bytes.Contains(original.Body, []byte("settled-marker-1")) {
+		t.Fatal("missing settled tool result")
+	}
+	var behind servedEventPublishRPCResult
+	if changed {
+		behind = requireServedEventPublishRPCResult(t, endpoint, map[string]any{"event_name": "item.agent_hold",
+			"run_id": seed.RunID, "source_event_id": seed.EventID, "payload": map[string]any{"note": "behind"}, "idempotency_key": "behind"})
+	}
+	if paused {
+		requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": seed.RunID, "idempotency_key": "pause"})
+	}
+	if err := first.kill(); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	readme, other := strings.Contains(name, "_readme"), strings.HasSuffix(name, "_other")
+	path := filepath.Join(source, "hold", "prompts", "load-agent.md")
+	if other {
+		path = filepath.Join(source, "hold", "prompts", "other.md")
+	}
+	var before []byte
+	if !readme {
+		var err error
+		before, err = os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		path = filepath.Join(source, "README.md")
+	}
+	if changed {
+		writeWorkflowValidationFixtureFile(t, path, "Changed files.\n")
+	}
+	hash := servedEventPublishFixtureBundleHash(t, source)
+	if (hash != old) != changed {
+		t.Fatal("wrong source change")
+	}
+	second := start()
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("restart logs: %s", second.output.String())
+		}
+	})
+	endpoint = second.endpoint(t) + "/v1/rpc"
+	var header struct{ Run operatorread.RunHeader }
+	requireServedJSONRPCResult(t, endpoint, "run.get", map[string]any{"run_id": seed.RunID}, &header)
+	if header.Run.BundleHash != hash {
+		t.Fatalf("wrong source after restart: %+v", header.Run)
+	}
+	if paused {
+		if header.Run.Status != "paused" || len(provider.Requests()) != 2 {
+			t.Fatal("the retry ran before Continue")
+		}
+		requireServedOKJSONRPC(t, endpoint, "run.continue", map[string]any{"run_id": seed.RunID, "idempotency_key": "continue"})
+	}
+	if !changed {
+		requireProviderResumeDelivery(t, endpoint, input.EventID, provider, original, markers, false, 3, 1)
+		if err := second.stop(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	limit := time.Now().Add(servedEventPublishLifecycleProbeWaitTimeout)
+	for {
+		var event operatorread.OperatorEventFull
+		requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": input.EventID}, &event)
+		var settled bool
+		for _, d := range event.Deliveries {
+			if d.SubscriberType == "agent" && d.Terminal {
+				if d.Status != "dead_letter" || d.RetryCount != 1 || d.ReasonCode != "effect_recovery_outcome_unconfirmed" || d.Failure == nil || d.Failure.Detail.Code != d.ReasonCode {
+					t.Fatalf("wrong interrupted delivery: %+v failure=%+v", d, d.Failure)
+				}
+				settled = true
+			}
+		}
+		if settled {
+			break
+		}
+		if time.Now().After(limit) {
+			t.Fatal("missing dead letter")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for {
+		var event operatorread.OperatorEventFull
+		requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": behind.EventID}, &event)
+		answered := false
+		for _, d := range event.Deliveries {
+			if d.SubscriberType == "agent" && d.Terminal {
+				if d.Status != "delivered" || d.RetryCount != 0 {
+					t.Fatalf("wrong delivery behind the interruption: %+v", d)
+				}
+				answered = true
+			}
+		}
+		if answered {
+			break
+		}
+		if time.Now().After(limit) {
+			t.Fatal("the following message was not answered")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(provider.Requests()) != 3 || markers.Load() != 1 || !bytes.Contains(provider.Requests()[2].Body, []byte("behind")) {
+		t.Fatal("the message behind the interrupted call was not answered")
+	}
+	notice := fmt.Sprintf("The model call was cut off, and the files were changed since, so it isn't sent again. To answer the message with the new files: swarm event replay %s. Tools the agent had already used for this message can run a second time.", input.EventID)
+	for !strings.Contains(second.output.String(), notice) && time.Now().Before(limit) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if strings.Count(second.output.String(), notice) != 1 {
+		t.Fatalf("missing replay advice: %s", second.output.String())
+	}
+	out, stderr, code := runServedCLICommand(t, endpoint, []string{"event", "replay", input.EventID})
+	if code != 0 || !strings.Contains(out, "new_deliveries=1") {
+		t.Fatalf("event replay: %d %s %s", code, out, stderr)
+	}
+	_, tail, _ := strings.Cut(out, "replay_event_id=")
+	replay, _, _ := strings.Cut(tail, " ")
+	requireProviderResumeDelivery(t, endpoint, replay, provider, llmapi.Request{}, markers, false, 5, 2)
+	if !bytes.Contains(provider.Requests()[3].Body, []byte("interrupted")) || (!other && !readme && !bytes.Contains(provider.Requests()[3].Body, []byte("Changed files."))) {
+		t.Fatal("replay did not use the changed instructions")
+	}
+	if err := second.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if readme {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		writeWorkflowValidationFixtureFile(t, path, string(before))
+	}
+	last := start()
+	endpoint = last.endpoint(t) + "/v1/rpc"
+	requireProviderResumeDelivery(t, endpoint, replay, provider, llmapi.Request{}, markers, false, 5, 2)
+	if err := last.stop(); err != nil {
+		t.Fatal(err)
 	}
 }
 

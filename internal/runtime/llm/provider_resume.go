@@ -10,7 +10,13 @@ import (
 
 	"github.com/division-sh/swarm/internal/runtime/agentframe"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
+	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 )
+
+func resumeMismatch(call *managedProviderCall) error {
+	return runtimefailures.NewDetail("effect_recovery_outcome_unconfirmed", "llm-conversation", "compare_provider_resume",
+		map[string]any{"changed_files": call.resume.Journal.SourceHash != call.frame.Session.SourceArtifact.Hash})
+}
 
 func freezeManagedProviderInput(session *Session, call *managedProviderCall, contract ProviderContract) error {
 	if call == nil {
@@ -29,7 +35,7 @@ func freezeManagedProviderInput(session *Session, call *managedProviderCall, con
 	if call.resume != nil {
 		old := call.resume.Journal.Call
 		if !bytes.Equal(messages, old.Messages) || !bytes.Equal(rawContract, old.ProviderContract) || session.TurnCount != old.TurnCount {
-			return fmt.Errorf("provider resume input differs from its recorded call")
+			return resumeMismatch(call)
 		}
 		call.frozen.PredecessorAttemptID = call.resume.Journal.AttemptID
 	}
@@ -60,7 +66,7 @@ func managedHTTPProviderCall(payload []byte, request *http.Request, managed *man
 		}
 		previous, err := managed.resume.Journal.Call.Request.Fingerprint()
 		if err != nil || previous != fingerprint {
-			return runtimeeffects.ProviderCall{}, fmt.Errorf("provider resume rendering differs from its recorded request")
+			return runtimeeffects.ProviderCall{}, resumeMismatch(managed)
 		}
 	}
 	return call, nil
