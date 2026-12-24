@@ -19,9 +19,15 @@ import (
 	"github.com/division-sh/swarm/internal/store/internal/workflowheader"
 )
 
-// Called only after the native takeover locked and advanced this exact actor
-// and recovered its calls. The successor cannot acquire a lease until commit.
-func RetireTakenOverSessionLeaseTx(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, identity runtimeagentidentity.Identity, now time.Time, postgres bool) error {
+// RetireTakenOverSessionLease uses the takeover's existing mutation after
+// recovery. The successor cannot acquire a lease until commit.
+func RetireTakenOverSessionLease(ctx context.Context, attempt *mutationprotocol.Attempt, identity runtimeagentidentity.Identity, now time.Time, postgres bool) error {
+	return attempt.WithSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return retireTakenOverSessionLeaseTx(ctx, tx, attempt, identity, now, postgres)
+	})
+}
+
+func retireTakenOverSessionLeaseTx(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, identity runtimeagentidentity.Identity, now time.Time, postgres bool) error {
 	fields, err := storeagent.IdentityFields(identity)
 	if err != nil {
 		return err

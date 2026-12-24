@@ -221,7 +221,7 @@ func (s *EffectPostgresOwner) RecoverStartupProviderAttemptsPostgresTx(ctx conte
 		if err := finishStartupProviderRecovery(ctx, tx, mutation, s.lifecycle, request, attempts, true); err != nil {
 			return err
 		}
-		return storellm.RetireTakenOverSessionLeaseTx(ctx, tx, mutation, request.Identity, request.Now, true)
+		return storellm.RetireTakenOverSessionLease(ctx, mutation, request.Identity, request.Now, true)
 	})
 }
 
@@ -243,7 +243,7 @@ func (s *EffectSQLiteOwner) RecoverStartupProviderAttemptsSQLiteTx(ctx context.C
 		if err := finishStartupProviderRecovery(ctx, tx, mutation, s.lifecycle, request, attempts, false); err != nil {
 			return err
 		}
-		return storellm.RetireTakenOverSessionLeaseTx(ctx, tx, mutation, request.Identity, request.Now, false)
+		return storellm.RetireTakenOverSessionLease(ctx, mutation, request.Identity, request.Now, false)
 	})
 }
 
