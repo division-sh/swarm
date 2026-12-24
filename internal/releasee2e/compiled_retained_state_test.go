@@ -66,6 +66,14 @@ func TestCompiledProcessFullLifecycleRetainedStateBothStores(t *testing.T) {
 					break
 				}
 			}
+			// Open HTTP activities have a different recovery rule from model calls.
+			t.Run("open-activity", func(t *testing.T) {
+				for _, cut := range []string{"shutdown", "kill"} {
+					t.Run(cut, func(t *testing.T) {
+						proveHTTPActivityStartupRecovery(t, binary, nil, backend, "joined_"+cut, false)
+					})
+				}
+			})
 		})
 	}
 }

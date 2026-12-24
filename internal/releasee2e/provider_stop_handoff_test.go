@@ -833,6 +833,7 @@ func TestApprovedHTTPActivityStartupRecoveryBothStores(t *testing.T) {
 
 func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary func() string, backend, cut string, approved bool) {
 	t.Helper()
+	joined := cut == "joined_shutdown" || cut == "joined_kill"
 	var nativeCutBinary string
 	if cut == "recovery_kill" {
 		nativeCutBinary = cutBinary()
@@ -855,6 +856,7 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 		wantCalls = 2
 	}
 	entered, release := make(chan struct{}, wantCalls), make(chan struct{})
+	replied := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	var calls atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -884,11 +886,19 @@ func proveHTTPActivityStartupRecovery(t *testing.T, binary string, cutBinary fun
 			_, _ = io.WriteString(w, `{"delivered":true}`)
 			return
 		}
+		clientDone := r.Context().Done()
+		if joined {
+			// The external service finishes even after its client has gone away.
+			clientDone = nil
+		}
 		select {
 		case <-release:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"delivered":true}`)
-		case <-r.Context().Done():
+			if joined {
+				close(replied)
+			}
+		case <-clientDone:
 		}
 	}))
 	defer func() { unblock(); provider.Close() }()
@@ -1217,7 +1227,16 @@ event_name: {literal: raw}
 	}
 	prior := started
 	resultName := "send.failed"
+	if joined {
+		select {
+		case <-p.exited:
+			t.Fatalf("serve exited before the held-activity cut: %v", p.waitError())
+		default:
+		}
+	}
 	switch cut {
+	case "joined_shutdown":
+		stopHeldActivityProcess(t, p)
 	case "paused_shutdown":
 		control(p, "pause")
 		waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
@@ -1299,12 +1318,25 @@ event_name: {literal: raw}
 			t.Fatal(err)
 		}
 	}
+	if cut == "joined_kill" {
+		status, ok := p.cmd.ProcessState.Sys().(syscall.WaitStatus)
+		if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+			t.Fatalf("serve did not end by SIGKILL: %v", p.waitError())
+		}
+	}
 	afterShutdown, found, err := readAttempt(ctx)
 	if err != nil || !found || !reflect.DeepEqual(prior, afterShutdown) || calls.Load() != wantCalls {
 		t.Fatalf("shutdown changed the intended recovery cut: %+v found=%t err=%v", afterShutdown, found, err)
 	}
 	t.Logf("original writer cut: request=%s case=%s status=%s calls=%d", request.EventID, cut, prior.Status, calls.Load())
 	unblock()
+	if joined {
+		select {
+		case <-replied:
+		case <-ctx.Done():
+			t.Fatal("local service did not finish its late reply")
+		}
+	}
 
 	if cut == "foreign_decision" {
 		if err := storetest.ReplaceServedActivityFixtureDecision(ctx, backend, location, run, request.EventID, parent, foreignParent); err != nil {
@@ -1379,7 +1411,11 @@ event_name: {literal: raw}
 	}
 
 	var recovered fullLifecycleEvent
-	for restart := 1; restart <= 2; restart++ {
+	restarts := 2
+	if joined {
+		restarts = 1
+	}
+	for restart := 1; restart <= restarts; restart++ {
 		p = start()
 		if cut == "paused_shutdown" && restart == 1 {
 			waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
@@ -1435,10 +1471,15 @@ event_name: {literal: raw}
 				}
 				control(p, "continue")
 			}
-			await("Continue delivered the recovered outcome once", func() (bool, error) {
+		}
+		if cut == "paused_shutdown" || joined {
+			await("activity flow handled the recovered outcome once", func() (bool, error) {
 				seen := eventsOf(p, run, "activity.observed")
 				return len(seen) == 1 && seen[0].SourceEventID == recovered.EventID, nil
 			})
+		}
+		if joined && (len(eventsOf(p, run, resultName)) != 1 || len(eventsOf(p, run, "send.succeeded")) != 0 || calls.Load() != 1) {
+			t.Fatal("late reply changed the sole uncertain outcome or repeated the HTTP request")
 		}
 		if err := p.stopAndWait(12 * time.Second); err != nil {
 			t.Fatal(err)
