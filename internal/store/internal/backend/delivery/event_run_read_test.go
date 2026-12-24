@@ -23,20 +23,21 @@ func TestRecoveryInventoryIncludesOnlyEligibleMovedWorkBothStores(t *testing.T) 
 				t.Fatal(err)
 			}
 			for _, ddl := range []string{
-				`CREATE TABLE runs (run_id TEXT, bundle_hash TEXT, status TEXT, flow_path TEXT)`,
+				// InspectRecovery reads a snapshot; this fixture never creates or mutates a run.
+				`CREATE VIEW runs (run_id, bundle_hash, status, flow_path) AS VALUES
+					('moved','` + current + `','running',NULL),
+					('same','` + current + `','running',NULL),
+					('standing','` + current + `','live','root'),
+					('foreign','other','running',NULL),
+					('fork','` + current + `','running',NULL),
+					('ended','` + current + `','ended',NULL)`,
 				`CREATE TABLE event_deliveries (run_id TEXT, authority_bundle_hash TEXT, status TEXT, execution_authority_kind TEXT)`,
 				`CREATE TABLE run_fork_selected_contract_bindings (fork_run_id TEXT)`,
-				`INSERT INTO runs VALUES ('moved',$1,'running',NULL),('same',$1,'running',NULL),
-					('standing',$1,'live','root'),('foreign','other','running',NULL),('fork',$1,'running',NULL),('ended',$1,'ended',NULL)`,
 				`INSERT INTO event_deliveries SELECT run_id, CASE WHEN run_id='same' THEN bundle_hash ELSE 'old' END,
 					'in_progress','normal_runtime' FROM runs`,
 				`INSERT INTO run_fork_selected_contract_bindings VALUES ('fork')`,
 			} {
-				var args []any
-				if strings.Contains(ddl, "$1") {
-					args = append(args, current)
-				}
-				if _, err := db.ExecContext(t.Context(), ddl, args...); err != nil {
+				if _, err := db.ExecContext(t.Context(), ddl); err != nil {
 					t.Fatal(err)
 				}
 			}
