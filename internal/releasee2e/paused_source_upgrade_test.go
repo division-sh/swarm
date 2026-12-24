@@ -95,7 +95,7 @@ inputs: [probe.seed, probe.review]
 			writeStage("other", "done", "accepted")
 			refused := func(err error, output string) {
 				if err == nil || !strings.Contains(output, "run "+run+" instance ") ||
-					!strings.Contains(output, "stage_removed (pending) at schema.yaml:1:") {
+					!strings.Contains(output, "stage_removed (pending) at schema.yaml:2:3") {
 					t.Fatalf("expected exact removed-stage refusal for %s: %v\n%s", run, err, output)
 				}
 			}
