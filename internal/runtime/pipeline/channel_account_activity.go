@@ -9,7 +9,6 @@ import (
 	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/operatorchannel"
 	"github.com/division-sh/swarm/internal/packadmission"
-	"github.com/division-sh/swarm/internal/packs"
 	contracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/engine"
@@ -19,8 +18,8 @@ import (
 
 // ResolveActivityAccountConnector selects the exact channel-backed declaration
 // for an activity. It does not read registrations or credentials.
-func ResolveActivityAccountConnector(source semanticview.Source, flowPath, toolID string, tool contracts.ToolSchemaEntry) (packs.SatisfactionPlan, bool, error) {
-	var absent packs.SatisfactionPlan
+func ResolveActivityAccountConnector(source semanticview.Source, flowPath, toolID string, tool contracts.ToolSchemaEntry) (packadmission.ProviderDefinition, bool, error) {
+	var absent packadmission.ProviderDefinition
 	if tool.Category() != contracts.ToolCategoryProviderConnector || source == nil {
 		return absent, false, nil
 	}
@@ -36,7 +35,7 @@ func ResolveActivityAccountConnector(source semanticview.Source, flowPath, toolI
 	if err != nil {
 		return absent, false, err
 	}
-	plan, declared, matched, err := exactAccountActivityConnector(scope, toolID)
+	definition, declared, matched, err := exactAccountActivityConnector(scope, toolID)
 	if err != nil || !matched {
 		return absent, matched, err
 	}
@@ -45,7 +44,7 @@ func ResolveActivityAccountConnector(source semanticview.Source, flowPath, toolI
 	if err != nil || actualErr != nil || want != actual {
 		return absent, true, fmt.Errorf("account activity differs from its exact admitted connector")
 	}
-	return plan, true, nil
+	return definition, true, nil
 }
 
 // Authored connection-provider sends select one registered account, never a
@@ -54,10 +53,11 @@ func (pc *PipelineCoordinator) accountActivityCredentials(ctx context.Context, i
 	if pc == nil {
 		return nil, nil, nil, false, nil
 	}
-	plan, matched, err := ResolveActivityAccountConnector(pc.SemanticSource(), intent.ExecutionFlowID.String(), intent.Tool, tool)
+	definition, matched, err := ResolveActivityAccountConnector(pc.SemanticSource(), intent.ExecutionFlowID.String(), intent.Tool, tool)
 	if err != nil || !matched {
 		return nil, nil, nil, matched, err
 	}
+	plan, _ := definition.ChannelPlan()
 	profile, admitted := plan.OnboardingProfile()
 	input, object := intent.Input.ObjectMap()
 	account, supplied := input["account"].String()
@@ -105,12 +105,12 @@ func (pc *PipelineCoordinator) activityAccountRegistration(ctx context.Context, 
 	return op, err
 }
 
-func exactAccountActivityConnector(scope packadmission.ProviderScope, toolID string) (packs.SatisfactionPlan, contracts.ToolSchemaEntry, bool, error) {
-	var plan packs.SatisfactionPlan
+func exactAccountActivityConnector(scope packadmission.ProviderScope, toolID string) (packadmission.ProviderDefinition, contracts.ToolSchemaEntry, bool, error) {
+	var selected packadmission.ProviderDefinition
 	var declared contracts.ToolSchemaEntry
 	matched := false
 	for _, definition := range scope.Providers() {
-		candidate, connected := definition.ChannelPlan()
+		_, connected := definition.ChannelPlan()
 		connector, present := definition.ConnectorDescriptor()
 		if !connected || !present {
 			continue
@@ -120,11 +120,11 @@ func exactAccountActivityConnector(scope packadmission.ProviderScope, toolID str
 			continue
 		}
 		if matched {
-			return plan, declared, true, fmt.Errorf("account activity has competing connector owners")
+			return selected, declared, true, fmt.Errorf("account activity has competing connector owners")
 		}
-		plan, declared, matched = candidate, tool, true
+		selected, declared, matched = definition, tool, true
 	}
-	return plan, declared, matched, nil
+	return selected, declared, matched, nil
 }
 
 // Resolve only the selected account's admitted roles through the existing
