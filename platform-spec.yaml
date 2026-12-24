@@ -43808,6 +43808,14 @@ filesystem_source_model:
         names every blocked instance and source location using verify's text, and exits 3 without starting serve.
         One blocked instance prevents deployment startup until the directory is fixed. The admitted run source and
         retained state remain unchanged on refusal; held values are validated, never migrated by this policy.
+        This check and the ordinary move also apply to paused landing runs that serve would move, not to paused runs
+        that keep their source. A still-owed HTTP activity prevents the move if its activity identity, outcome handler,
+        or outcome event schema would no longer accept the result. Verify checks both possible events for an open
+        call; startup checks the event it must publish. An ordinary request not yet started requires both outcomes.
+        An approved request not yet started retains its exact issued source pins; a refusal names the run and card.
+        A published outcome or ended run does not block the move. For a recovered outcome, the original grant and
+        request prove origin; publication uses the run's current source and authority, with the original result
+        identity, time and content. Recovery never sends the original external call again.
         The retained source-set transition rechecks native state before writing. Run source bindings, removed-rule
         workflow timer cancellation and their facts commit or roll back with the source head. Removed-rule timers
         are canceled with cause rule_removed, not blockers; parked instances retain their existing timer holds.
