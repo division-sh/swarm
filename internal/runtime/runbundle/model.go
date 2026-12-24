@@ -32,6 +32,7 @@ var (
 type Availability struct {
 	RunID                 string
 	Status                string
+	LandingFlowPath       string `json:"-"`
 	BundleHash            string
 	RootReference         sourceartifact.RootAdmissionReference `json:"-"`
 	RootAdmissionPresent  bool                                  `json:"-"`
