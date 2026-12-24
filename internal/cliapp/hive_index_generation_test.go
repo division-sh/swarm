@@ -98,6 +98,12 @@ func TestGeneratedHiveIndexSharesDeclarationOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFixture("automations/tiny-flow/schema.yaml", string(schema)+"\noutputs: [item.processed]\n")
+	writeFixture("automations/tiny-flow/events.yaml", `item.received:
+  note: text?
+  item_id: text
+item.processed:
+  item_id: text?
+`)
 	writeFixture("automations/tiny-flow/tools.yaml", `lookup:
   handler_type: http
   credentials: [lookup_key]
@@ -163,7 +169,9 @@ func TestGeneratedHiveIndexSharesDeclarationOwners(t *testing.T) {
 		}
 	}
 	wantPins := []packartifact.PackageEvent{
-		{Name: "item.received", Flow: ".", Direction: "input", Fields: []packartifact.PackageEventField{{Name: "item_id", Type: "text", Required: true}}},
+		{Name: "item.received", Flow: ".", Direction: "input", Fields: []packartifact.PackageEventField{
+			{Name: "item_id", Type: "text", Required: true}, {Name: "note", Type: "text"},
+		}},
 		{Name: "item.processed", Flow: ".", Direction: "output", Fields: []packartifact.PackageEventField{{Name: "item_id", Type: "text"}}},
 	}
 	if !reflect.DeepEqual(pins, wantPins) || provider.Name != "sms-demo" || provider.Category() != "messaging" || len(provider.Events) == 0 || provider.Events[0].Direction != "output" {

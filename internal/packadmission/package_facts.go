@@ -132,10 +132,10 @@ func addRequirement(facts *packartifact.PackageFacts, kind, name, directory stri
 }
 
 func PackageEventFields(entry contracts.EventCatalogEntry) []packartifact.PackageEventField {
-	fields := make([]packartifact.PackageEventField, 0, len(entry.Payload.Properties))
-	for _, name := range slices.Sorted(maps.Keys(entry.Payload.Properties)) {
-		fields = append(fields, packartifact.PackageEventField{Name: name, Type: entry.Payload.Properties[name].Type,
-			Required: slices.Contains(entry.Payload.Required, name)})
+	declared := contracts.DeclaredEventFields(entry)
+	fields := make([]packartifact.PackageEventField, 0, len(declared))
+	for _, field := range declared {
+		fields = append(fields, packartifact.PackageEventField{Name: field.Name, Type: field.Type, Required: field.Required})
 	}
 	return fields
 }
