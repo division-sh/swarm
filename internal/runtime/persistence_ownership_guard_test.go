@@ -254,7 +254,9 @@ func TestSelectedContractExecutionUsesSemanticPorts(t *testing.T) {
 	preparation := readOwnershipSource(t, root, "internal/runtime/runforkexecution/preparation.go")
 	// #642 6186323965: fresh and reserved recovery share the same opaque owner.
 	assertOwnershipSourceContains(t, preparation,
-		"return o.prepareWithOperation(ctx, req, nil)",
+		"return o.prepareWithOperationForRefresh(ctx, req, nil, nil, false)",
+		"return o.prepareWithOperationForRefresh(ctx, req, operation, nil, req.Recovery == nil)",
+		"return o.prepareWithOperationForRefresh(ctx, req, previous.operation, previous, false)",
 		"ports, err := o.require()",
 		"operation, err = o.admitPreparationOperation(ctx, req, ports, operation, previous)",
 		"return o.beginPreparation(ctx)",
