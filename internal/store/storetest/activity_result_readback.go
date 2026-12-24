@@ -13,6 +13,10 @@ func SetServedActivityResultPublicationFault(ctx context.Context, backend, locat
 	return eventpersistence.SetServedActivityResultPublicationFaultForTest(ctx, backend, location, runID, success, enabled)
 }
 
+func SetServedActivityStartFault(ctx context.Context, backend, location, runID string, enabled bool) error {
+	return eventpersistence.SetServedActivityStartFaultForTest(ctx, backend, location, runID, enabled)
+}
+
 func ReplaceServedActivityFixtureDecision(ctx context.Context, backend, location, run, request, old, replacement string) error {
 	return eventpersistence.ReplaceServedActivityFixtureDecisionForTest(ctx, backend, location, run, request, old, replacement)
 }
