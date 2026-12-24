@@ -3,16 +3,105 @@ package apiv1
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/tests/support/testutil/sourceartifactfixture"
 )
 
 const unrevisionedEventFacts = "run 11111111-1111-1111-1111-111111111111 has unsupported unrevisioned entity_metadata facts; recreate the store and retry"
+
+func TestForkRefusalWireReasons(t *testing.T) {
+	const prefix = "selected-contract fork execution materialization blocked: "
+	const hidden = "unknown internal message content"
+	timer := errors.New("timer_history_unproven")
+	mapped := errors.Join(fmt.Errorf("%s: exact selected source is missing", BundleUnavailableCode), timer)
+	root, _ := sourceartifactfixture.Rooted(t, "selected-target", runForkTestArtifact)
+	openRPC, _ := loadComplianceOpenRPC(t, complianceOpenRPCPath(repoRoot(t)))
+	validator := newOpenRPCResultSchemaValidator(t, openRPC)
+	for _, tc := range []struct {
+		name               string
+		err                error
+		names              []any
+		contains, excludes string
+	}{
+		{"records_point", errors.Join(errors.New(prefix+"timer_history_unproven, entity_snapshot_metadata_unproven"), errors.New(hidden)), []any{"entity_snapshot_metadata_unproven", "timer_history_unproven", "unlisted"}, forkRecordsLead, "Choose another point"},
+		{"point_files", errors.New(prefix + "contract_frontier_route_unresolved, timer_history_unproven, timer_history_unproven"), []any{"timer_history_unproven", "contract_frontier_route_unresolved"}, "Choose another point. Or leave the point out", "The records"},
+		{"unlisted", errors.New(hidden), []any{"unlisted"}, "internal error\n", hidden},
+		{"mapped", mapped, []any{"timer_history_unproven", BundleUnavailableCode}, "required flow files are not available", "exact selected source is missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := RunForkHandlerOptions{
+				Availability: &recordingRunForkAvailability{rows: map[string]runbundle.Availability{runForkTestSourceRunID: runForkAvailable(runForkTestSourceRunID, root.Admission())}},
+				Operations:   newRecordingRunForkOperations(),
+				Executor:     &recordingRunForkExecutor{selectedSource: root, err: tc.err},
+				ReadLanding: func(context.Context, string) (runlifecycle.LandingRun, bool, error) {
+					return runlifecycle.LandingRun{}, false, nil
+				},
+			}
+			handler := testHandler(t, Options{AuthTokens: []string{testToken}, Handlers: OperatorRunForkHandlers(opts)})
+			resp := rpcCall(t, handler, fmt.Sprintf(`{"jsonrpc":"2.0","id":"fork","method":"run.fork","params":{"source_run_id":%q,"fork_event_id":%q}}`, runForkTestSourceRunID, runForkTestEventID))
+			if resp.Error == nil {
+				t.Fatal("expected a refusal")
+			}
+			data := asMap(t, resp.Error.Data)
+			details := asMap(t, data["details"])
+			notice, _ := details["remediation"].(string)
+			if !reflect.DeepEqual(details["reasons"], tc.names) || !strings.Contains(notice, tc.contains) || strings.Contains(notice, tc.excludes) || strings.Contains(compactJSON(details), hidden) {
+				t.Fatalf("wire details = %#v, want names %v and safe remediation", details, tc.names)
+			}
+			if tc.name == "mapped" {
+				validator.validateMethodErrorData(t, "run.fork", resp.Error.Code, data)
+				if data["code"] != BundleUnavailableCode || data["retryable"] != false || details["reason"] != mapped.Error() || details["event_id"] != runForkTestEventID || details["run_id"] != runForkTestSourceRunID {
+					t.Fatalf("mapped error identity or details changed: %#v", data)
+				}
+			} else if resp.Error.Code != codeInternalError || asMap(t, asMap(t, details["failure"])["detail"])["code"] != "unclassified_runtime_error" {
+				t.Fatalf("internal error identity changed: %#v", resp.Error)
+			}
+		})
+	}
+}
+
+func TestForkRefusalTypedSourcesAndLostPause(t *testing.T) {
+	const landing = "22222222-2222-2222-2222-222222222222"
+	const unknown = "It isn't known whether run " + landing + " is paused. Check with `swarm run status " + landing + "`."
+	req := Request{Params: map[string]any{"source_run_id": runForkTestSourceRunID}}
+	opts := RunForkHandlerOptions{ReadLanding: func(context.Context, string) (runlifecycle.LandingRun, bool, error) {
+		return runlifecycle.LandingRun{LiveRun: runlifecycle.LiveRun{RunID: landing}, State: runlifecycle.StatePaused}, true, nil
+	}}
+	for _, tc := range []struct {
+		code, want string
+	}{
+		{runfork.RefusalSourceWorkUnavailable, "it can't tell which work of this run is still running"},
+		{runfork.RefusalPauseReadFailed, "it couldn't check whether the run is still paused"},
+		{runfork.RefusalSourceNoLongerPaused, "the run was continued or stopped while the fork was being made"},
+		{runfork.RefusalStartProjectionAbsent, forkRecordsLead},
+		{runfork.RefusalStartProjectionRead, "it couldn't read how the run started"},
+		{runlifecycle.DispatchPausedControlMissing, forkRecordsLead},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			cause := errors.New("same private diagnostic for all cases")
+			var err error = &runfork.RefusalError{Name: tc.code, Cause: cause}
+			if tc.code == runlifecycle.DispatchPausedControlMissing {
+				err = &runlifecycle.DispatchRecordsError{Name: tc.code, Cause: cause}
+			}
+			report := reportRunForkRefusal(t.Context(), req, opts, false, err, nil).(*runForkReportedRefusal)
+			if !reflect.DeepEqual(report.reasons, []string{tc.code}) || !strings.Contains(report.remediation, tc.want) || strings.Contains(report.remediation, cause.Error()) {
+				t.Fatalf("unexpected report: %q, reasons %v", report.remediation, report.reasons)
+			}
+			if tc.code == runfork.RefusalSourceNoLongerPaused && !strings.HasSuffix(report.remediation, unknown) {
+				t.Fatalf("lost pause was reported as checked: %s", report.remediation)
+			}
+		})
+	}
+}
 
 func TestForkRefusalUsesExactWordsAndCheckedLanding(t *testing.T) {
 	const sourceID = "11111111-1111-1111-1111-111111111111"

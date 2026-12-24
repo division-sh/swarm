@@ -327,6 +327,21 @@ type SourceArtifactUnavailableError struct {
 	Cause      string
 }
 
+const (
+	DispatchRunningControlConflict = "run_dispatch_running_control_conflict"
+	DispatchPausedControlMissing   = "run_dispatch_paused_control_missing"
+	DispatchStateInvalid           = "run_dispatch_state_invalid"
+)
+
+// DispatchRecordsError identifies a contradiction in the native dispatch read.
+type DispatchRecordsError struct {
+	Name  string
+	Cause error
+}
+
+func (e *DispatchRecordsError) Error() string { return e.Cause.Error() }
+func (e *DispatchRecordsError) Unwrap() error { return e.Cause }
+
 func (e *SourceArtifactUnavailableError) Error() string {
 	if e == nil {
 		return ErrSourceArtifactUnavailable.Error()

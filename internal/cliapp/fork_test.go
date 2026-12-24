@@ -29,7 +29,7 @@ func TestForkCommandRefusalRendersOneStateAfterReasons(t *testing.T) {
 	}{
 		{"internal error", `{"correlation_id":"fork1","details":{"remediation":` + quotedForkRefusal(t, point+"\ninternal error\n"+state) + `}}`,
 			point + "\nJSON-RPC -32603: internal error (correlation_id=fork1)\n" + state, -32603},
-		{"Application error: RUN_NOT_FOUND", `{"code":"RUN_NOT_FOUND","details":{"run_id":"requested","remediation":` + quotedForkRefusal(t, "Application error: RUN_NOT_FOUND\n"+state) + `}}`,
+		{"Application error: RUN_NOT_FOUND", `{"code":"RUN_NOT_FOUND","details":{"run_id":"requested","reasons":["unlisted"],"remediation":` + quotedForkRefusal(t, "Application error: RUN_NOT_FOUND\n"+state) + `}}`,
 			"RUN_NOT_FOUND: Application error: RUN_NOT_FOUND (details: run_id=requested)\n" + state, -32001},
 		{"Application error: BUNDLE_DATA_INTEGRITY_ERROR", `{"code":"BUNDLE_DATA_INTEGRITY_ERROR","details":{"reason":"recreate the store and retry","remediation":` + quotedForkRefusal(t, records+"\n"+state) + `}}`,
 			records + "\n" + state, -32001},

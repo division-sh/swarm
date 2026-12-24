@@ -80,16 +80,22 @@ func DispatchParked(ctx context.Context, q RowQueryer, postgres bool, runID stri
 	switch status {
 	case string(runtimerunlifecycle.StateRunning), string(runtimerunlifecycle.StateLive):
 		if control != "" && control != string(runtimerunlifecycle.StateRunning) {
-			return false, fmt.Errorf("run %s has contradictory running/control state %q", runID, control)
+			return false, &runtimerunlifecycle.DispatchRecordsError{
+				Name: runtimerunlifecycle.DispatchRunningControlConflict, Cause: fmt.Errorf("run %s has contradictory running/control state %q", runID, control),
+			}
 		}
 		return false, nil
 	case string(runtimerunlifecycle.StatePaused):
 		if control != string(runtimerunlifecycle.StatePaused) {
-			return false, fmt.Errorf("run %s has no admitted paused control", runID)
+			return false, &runtimerunlifecycle.DispatchRecordsError{
+				Name: runtimerunlifecycle.DispatchPausedControlMissing, Cause: fmt.Errorf("run %s has no admitted paused control", runID),
+			}
 		}
 		return true, nil
 	default:
-		return false, fmt.Errorf("run %s has invalid dispatch lifecycle %q", runID, status)
+		return false, &runtimerunlifecycle.DispatchRecordsError{
+			Name: runtimerunlifecycle.DispatchStateInvalid, Cause: fmt.Errorf("run %s has invalid dispatch lifecycle %q", runID, status),
+		}
 	}
 }
 
