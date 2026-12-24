@@ -407,7 +407,7 @@ func TestWhatsAppRuntimeIncomingOperatorIntentAckAndRestartBothStores(t *testing
 				repeated.OutputCount != 0 {
 				t.Fatal("redelivery adopted the successor sequence or changed operator evidence", repeated, err)
 			}
-			texts, err := f.selected.(channeldelivery.Store).ListPendingChannelTexts(f.ctx, "", 10)
+			texts, err := f.selected.(channeldelivery.Store).ListPendingChannelTexts(f.ctx, channeldelivery.PendingInputPosition{}, 10)
 			if err != nil || len(texts) != 1 || texts[0].Fact.ReplyToReference != "summary-delivery" || texts[0].Fact.Text != "Open inbox" {
 				t.Fatal("restart duplicated or changed the operator intent", texts, err)
 			}

@@ -109,7 +109,7 @@ func TestChannelSelectedForkInputAcquiresOwnTurnBeforePreviewOrWrite(t *testing.
 			case "chosen":
 				err = d.processDraftChoice(context.Background(), channeldelivery.PendingAction{}, resolved)
 			default:
-				err = d.processPendingInputText(context.Background(), channeldelivery.PendingText{})
+				err = d.processPendingInputText(context.Background(), channeldelivery.PendingText{}, nil)
 			}
 			if !errors.Is(err, f.refusal) || f.acquired != 1 || f.committed != 0 {
 				t.Fatalf("input proceeded without its exact current turn: acquired=%d committed=%d error=%v", f.acquired, f.committed, err)

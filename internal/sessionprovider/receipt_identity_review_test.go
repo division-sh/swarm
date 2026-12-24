@@ -106,7 +106,7 @@ func TestReviewerOperatorReceiptBoundariesBothStores(t *testing.T) {
 			if result, err := prepared.commitAndDispatch(); err != nil || !result.Acknowledged {
 				t.Fatal("original positive commit", result, err)
 			}
-			texts, err := f.selected.(channeldelivery.Store).ListPendingChannelTexts(f.ctx, "", 10)
+			texts, err := f.selected.(channeldelivery.Store).ListPendingChannelTexts(f.ctx, channeldelivery.PendingInputPosition{}, 10)
 			if err != nil {
 				t.Fatal(err)
 			}

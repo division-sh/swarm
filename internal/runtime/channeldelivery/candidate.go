@@ -101,6 +101,20 @@ type PendingText struct {
 	ReceivedAt    time.Time
 }
 
+type PendingInputPosition struct {
+	ReceivedAt    time.Time
+	PublicationID string
+}
+
+func (p PendingInputPosition) After(other PendingInputPosition) bool {
+	return p.ReceivedAt.After(other.ReceivedAt) || p.ReceivedAt.Equal(other.ReceivedAt) && p.PublicationID > other.PublicationID
+}
+
+type PendingInputPage struct {
+	Actions []PendingAction
+	Texts   []PendingText
+}
+
 type ResolvedText struct {
 	Parent          channelnative.TransportParent
 	PrincipalID     string
@@ -187,11 +201,12 @@ type Store interface {
 	AdvanceChannelActionPage(context.Context, operatorchannel.InboundAction, ResolvedAction, ControlPageMode) error
 	ResolveChannelActionFact(context.Context, operatorchannel.ActionFact) (ResolvedAction, bool, error)
 	AdmitChannelReplyAction(context.Context, operatorchannel.InboundText) (PendingAction, bool, error)
-	ListPendingChannelActions(context.Context, string, int) ([]PendingAction, error)
+	ListPendingChannelActions(context.Context, PendingInputPosition, int) ([]PendingAction, error)
 	SettleUnappliedChannelAction(context.Context, operatorchannel.InboundAction, ActionDisposition) error
 	SettleUnsupportedChannelText(context.Context, operatorchannel.InboundText) error
 	RejectUnboundChannelText(context.Context, operatorchannel.InboundText) error
-	ListPendingChannelTexts(context.Context, string, int) ([]PendingText, error)
+	ListPendingChannelTexts(context.Context, PendingInputPosition, int) ([]PendingText, error)
+	ListPendingChannelInputs(context.Context, PendingInputPosition, int) (PendingInputPage, error)
 	ResolveCurrentChannelText(context.Context, operatorchannel.InboundText) (ResolvedText, bool, error)
 	ListCurrentChannelInputDrafts(context.Context, operatorchannel.InboundText, time.Time, string, int) ([]InputDraftCandidate, string, error)
 	PreviewCurrentChannelInputDraftText(context.Context, operatorchannel.InboundText, time.Time, string) (decisioncard.InputFieldProgress, string, error)

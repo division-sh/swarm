@@ -74,27 +74,27 @@ func InsertTextIntentTx(ctx context.Context, tx *sql.Tx, text operatorchannel.In
 	return nil
 }
 
-func ListPendingActionIntents(ctx context.Context, tx *sql.Tx, afterPublicationID string, limit int, postgres bool) ([]render.PendingAction, error) {
-	if tx == nil || limit < 1 || limit > 500 || (afterPublicationID != "" && uuid.Validate(afterPublicationID) != nil) {
+func ListPendingActionIntents(ctx context.Context, tx *sql.Tx, after render.PendingInputPosition, limit int, postgres bool) ([]render.PendingAction, error) {
+	if tx == nil || limit < 1 || limit > 500 || !validPendingInputPosition(after) {
 		return nil, fmt.Errorf("channel action scan requires a store, valid cursor and bounded limit")
 	}
-	cursor := afterPublicationID
+	cursor := after.PublicationID
 	if cursor == "" {
 		cursor = "00000000-0000-0000-0000-000000000000"
 	}
 	query := `SELECT intent.publication_id, intent.provider, intent.provider_event_id,
 		intent.interface_key, intent.fact, intent.provider_authorization, intent.recorded_at
 		FROM operator_channel_action_intents intent
-		WHERE intent.state='pending' AND intent.publication_id>?
-		ORDER BY intent.publication_id LIMIT ?`
+		WHERE intent.state='pending' AND (intent.recorded_at,intent.publication_id)>(?,?)
+		ORDER BY intent.recorded_at,intent.publication_id LIMIT ?`
 	if postgres {
 		query = `SELECT intent.publication_id::text, intent.provider, intent.provider_event_id,
 			intent.interface_key, intent.fact, intent.provider_authorization, intent.recorded_at
 			FROM operator_channel_action_intents intent
-			WHERE intent.state='pending' AND intent.publication_id>$1::uuid
-			ORDER BY intent.publication_id LIMIT $2`
+			WHERE intent.state='pending' AND (intent.recorded_at,intent.publication_id)>($1,$2::uuid)
+			ORDER BY intent.recorded_at,intent.publication_id LIMIT $3`
 	}
-	rows, err := tx.QueryContext(ctx, query, cursor, limit)
+	rows, err := tx.QueryContext(ctx, query, after.ReceivedAt.UTC(), cursor, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -129,27 +129,40 @@ func ListPendingActionIntents(ctx context.Context, tx *sql.Tx, afterPublicationI
 	return pending, rows.Err()
 }
 
-func ListPendingTextIntents(ctx context.Context, tx *sql.Tx, afterPublicationID string, limit int, postgres bool) ([]render.PendingText, error) {
-	if tx == nil || limit < 1 || limit > 500 || (afterPublicationID != "" && uuid.Validate(afterPublicationID) != nil) {
+func validPendingInputPosition(after render.PendingInputPosition) bool {
+	if after.ReceivedAt.IsZero() {
+		return after.PublicationID == ""
+	}
+	return uuid.Validate(after.PublicationID) == nil
+}
+
+func ListPendingInputPage(ctx context.Context, tx *sql.Tx, after render.PendingInputPosition, limit int, postgres bool) (render.PendingInputPage, error) {
+	actions, actionErr := ListPendingActionIntents(ctx, tx, after, limit, postgres)
+	texts, textErr := ListPendingTextIntents(ctx, tx, after, limit, postgres)
+	return render.PendingInputPage{Actions: actions, Texts: texts}, errors.Join(actionErr, textErr)
+}
+
+func ListPendingTextIntents(ctx context.Context, tx *sql.Tx, after render.PendingInputPosition, limit int, postgres bool) ([]render.PendingText, error) {
+	if tx == nil || limit < 1 || limit > 500 || !validPendingInputPosition(after) {
 		return nil, fmt.Errorf("channel text scan requires a store, valid cursor and bounded limit")
 	}
-	cursor := afterPublicationID
+	cursor := after.PublicationID
 	if cursor == "" {
 		cursor = "00000000-0000-0000-0000-000000000000"
 	}
 	query := `SELECT intent.publication_id, intent.provider, intent.provider_event_id,
 		intent.interface_key, intent.fact, intent.provider_authorization, intent.recorded_at
 		FROM operator_channel_text_intents intent
-		WHERE intent.state='pending' AND intent.publication_id>?
-		ORDER BY intent.publication_id LIMIT ?`
+		WHERE intent.state='pending' AND (intent.recorded_at,intent.publication_id)>(?,?)
+		ORDER BY intent.recorded_at,intent.publication_id LIMIT ?`
 	if postgres {
 		query = `SELECT intent.publication_id::text, intent.provider, intent.provider_event_id,
 			intent.interface_key, intent.fact, intent.provider_authorization, intent.recorded_at
 			FROM operator_channel_text_intents intent
-			WHERE intent.state='pending' AND intent.publication_id>$1::uuid
-			ORDER BY intent.publication_id LIMIT $2`
+			WHERE intent.state='pending' AND (intent.recorded_at,intent.publication_id)>($1,$2::uuid)
+			ORDER BY intent.recorded_at,intent.publication_id LIMIT $3`
 	}
-	rows, err := tx.QueryContext(ctx, query, cursor, limit)
+	rows, err := tx.QueryContext(ctx, query, after.ReceivedAt.UTC(), cursor, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -418,13 +418,13 @@ func runInboundPublicationOperatorChannelActionProof(t *testing.T, ctx context.C
 	assertInboundPublicationProofCount(t, db, sqlite, `SELECT COUNT(*) FROM operator_channel_action_intents WHERE publication_id = `, fault.Request.PublicationID, 1)
 	assertInboundPublicationProofCount(t, db, sqlite, `SELECT COUNT(*) FROM inbound_publication_events WHERE publication_id = `, fault.Request.PublicationID, 0)
 	actions, ok := any(store).(interface {
-		ListPendingChannelActions(context.Context, string, int) ([]runtimechanneldelivery.PendingAction, error)
+		ListPendingChannelActions(context.Context, runtimechanneldelivery.PendingInputPosition, int) ([]runtimechanneldelivery.PendingAction, error)
 		SettleUnappliedChannelAction(context.Context, operatorchannel.InboundAction, runtimechanneldelivery.ActionDisposition) error
 	})
 	if !ok {
 		t.Fatalf("selected store %T lacks pending channel action readback", store)
 	}
-	pending, err := actions.ListPendingChannelActions(ctx, "", 500)
+	pending, err := actions.ListPendingChannelActions(ctx, runtimechanneldelivery.PendingInputPosition{}, 500)
 	if err != nil || len(pending) != 1 || pending[0].PublicationID != fault.Request.PublicationID ||
 		pending[0].Fact.ActionFact != fault.OperatorChannelAction.ActionFact {
 		t.Fatalf("pending verified channel action = %#v, err=%v", pending, err)
@@ -453,7 +453,7 @@ func runInboundPublicationOperatorChannelActionProof(t *testing.T, ctx context.C
 	if err := actions.SettleUnappliedChannelAction(ctx, *fault.OperatorChannelAction, runtimechanneldelivery.ActionStale); err == nil {
 		t.Fatal("settled callback changed disposition")
 	}
-	pending, err = actions.ListPendingChannelActions(ctx, "", 500)
+	pending, err = actions.ListPendingChannelActions(ctx, runtimechanneldelivery.PendingInputPosition{}, 500)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("settled callback remains pending = %#v, err=%v", pending, err)
 	}
@@ -482,13 +482,13 @@ func runInboundPublicationOperatorChannelTextProof(t *testing.T, ctx context.Con
 	assertInboundPublicationProofCount(t, db, sqlite, `SELECT COUNT(*) FROM operator_channel_text_intents WHERE publication_id = `, request.PublicationID, 1)
 	assertInboundPublicationProofCount(t, db, sqlite, `SELECT COUNT(*) FROM inbound_publication_events WHERE publication_id = `, request.PublicationID, 0)
 	texts, ok := any(store).(interface {
-		ListPendingChannelTexts(context.Context, string, int) ([]runtimechanneldelivery.PendingText, error)
+		ListPendingChannelTexts(context.Context, runtimechanneldelivery.PendingInputPosition, int) ([]runtimechanneldelivery.PendingText, error)
 		SettleUnsupportedChannelText(context.Context, operatorchannel.InboundText) error
 	})
 	if !ok {
 		t.Fatalf("selected store %T lacks pending channel text readback", store)
 	}
-	pending, err := texts.ListPendingChannelTexts(ctx, "", 500)
+	pending, err := texts.ListPendingChannelTexts(ctx, runtimechanneldelivery.PendingInputPosition{}, 500)
 	if err != nil || len(pending) != 1 || pending[0].PublicationID != request.PublicationID || pending[0].Fact.TextFact != fact {
 		t.Fatalf("pending verified channel text = %#v, err=%v", pending, err)
 	}
@@ -520,7 +520,7 @@ func runInboundPublicationOperatorChannelTextProof(t *testing.T, ctx context.Con
 			t.Fatalf("unsupported exact text settlement/replay %d: %v", i, err)
 		}
 	}
-	pending, err = texts.ListPendingChannelTexts(ctx, "", 500)
+	pending, err = texts.ListPendingChannelTexts(ctx, runtimechanneldelivery.PendingInputPosition{}, 500)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("unsupported text remains pending: %#v, %v", pending, err)
 	}

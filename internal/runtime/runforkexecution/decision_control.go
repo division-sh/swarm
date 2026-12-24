@@ -73,6 +73,12 @@ func (o SelectedContractExecutionOwner) AcquireSelectedDecisionCardControl(ctx c
 		return nil, false, err
 	}
 	use, err := o.acquireDecisionControl(ctx, binding, operation)
+	if _, refused := err.(*runfork.SelectedForkControlUnsupported); refused {
+		// Ordinary ownership may commit and remove the selected context between reads.
+		if ordinary, readErr := o.ordinaryHandoff(ctx, runID, binding); readErr != nil || ordinary {
+			return nil, false, readErr
+		}
+	}
 	return use, true, err
 }
 
@@ -113,24 +119,26 @@ func (o SelectedContractExecutionOwner) acquireDecisionControl(caller context.Co
 	if contexts.retired || !contexts.recovered {
 		return nil, worklifetime.ErrRetired
 	}
-	var runtime *selectedContractAgentRuntime
-	found := false
-	for _, entry := range contexts.entries {
-		if entry.binding.ForkRunID != binding.ForkRunID {
+	var entry *selectedForkContext
+	for _, candidate := range contexts.entries {
+		if candidate.binding.ForkRunID != binding.ForkRunID {
 			continue
 		}
-		if found || entry.binding.BindingID != binding.BindingID {
+		if entry != nil || candidate.binding != binding {
 			return nil, fmt.Errorf("selected decision control requires one current retained fork")
 		}
-		if entry.retiring || entry.closed || entry.retained == nil {
-			return nil, refusal
-		}
-		found = true
-		runtime = entry.retained.retainedRuntime
+		entry = candidate
 	}
-	if runtime == nil {
+	if entry == nil || entry.retiring || entry.closed {
 		return nil, refusal
 	}
+	if entry.orchestrating {
+		refusal = &runfork.SelectedForkDecisionTakeoverPending{SelectedForkControlUnsupported: *unsupported}
+	}
+	if entry.retained == nil || entry.retained.retainedRuntime == nil {
+		return nil, refusal
+	}
+	runtime := entry.retained.retainedRuntime
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	owned, coordinator := runtime.controlContext, runtime.timerLifecycle

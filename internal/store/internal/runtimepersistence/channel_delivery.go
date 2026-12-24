@@ -204,7 +204,7 @@ func (s *PostgresStore) AdmitChannelReplyAction(ctx context.Context, text operat
 	return action, found, errors.Join(err, s.channelChanges.PublishAcknowledged(acknowledged && changed, render.ReconcileOrdinary))
 }
 
-func (s *PostgresStore) ListPendingChannelActions(ctx context.Context, cursor string, limit int) ([]render.PendingAction, error) {
+func (s *PostgresStore) ListPendingChannelActions(ctx context.Context, cursor render.PendingInputPosition, limit int) ([]render.PendingAction, error) {
 	if s == nil || s.backend == nil {
 		return nil, fmt.Errorf("postgres channel action store is unavailable")
 	}
@@ -252,7 +252,7 @@ func (s *PostgresStore) SettleUnsupportedChannelText(ctx context.Context, text o
 	return errors.Join(err, s.channelChanges.PublishAcknowledged(acknowledged && changed, render.ReconcileOrdinary))
 }
 
-func (s *PostgresStore) ListPendingChannelTexts(ctx context.Context, cursor string, limit int) ([]render.PendingText, error) {
+func (s *PostgresStore) ListPendingChannelTexts(ctx context.Context, cursor render.PendingInputPosition, limit int) ([]render.PendingText, error) {
 	if s == nil || s.backend == nil {
 		return nil, fmt.Errorf("postgres channel text store is unavailable")
 	}
@@ -266,6 +266,16 @@ func (s *PostgresStore) ListPendingChannelTexts(ctx context.Context, cursor stri
 		return err
 	})
 	return pending, err
+}
+
+func (s *PostgresStore) ListPendingChannelInputs(ctx context.Context, cursor render.PendingInputPosition, limit int) (render.PendingInputPage, error) {
+	if s == nil || s.backend == nil {
+		return render.PendingInputPage{}, fmt.Errorf("postgres channel input store is unavailable")
+	}
+	if err := s.requireCurrentSchema(); err != nil {
+		return render.PendingInputPage{}, err
+	}
+	return listPendingChannelInputs(ctx, s.backend.RunReadTransaction, cursor, limit, true)
 }
 
 func (s *PostgresStore) RejectUnboundChannelText(ctx context.Context, text operatorchannel.InboundText) error {
@@ -786,7 +796,7 @@ func (s *SQLiteRuntimeStore) AdmitChannelReplyAction(ctx context.Context, text o
 	return action, found, errors.Join(err, s.channelChanges.PublishAcknowledged(acknowledged && changed, render.ReconcileOrdinary))
 }
 
-func (s *SQLiteRuntimeStore) ListPendingChannelActions(ctx context.Context, cursor string, limit int) ([]render.PendingAction, error) {
+func (s *SQLiteRuntimeStore) ListPendingChannelActions(ctx context.Context, cursor render.PendingInputPosition, limit int) ([]render.PendingAction, error) {
 	if s == nil || s.backend == nil {
 		return nil, fmt.Errorf("sqlite channel action store is unavailable")
 	}
@@ -834,7 +844,7 @@ func (s *SQLiteRuntimeStore) SettleUnsupportedChannelText(ctx context.Context, t
 	return errors.Join(err, s.channelChanges.PublishAcknowledged(acknowledged && changed, render.ReconcileOrdinary))
 }
 
-func (s *SQLiteRuntimeStore) ListPendingChannelTexts(ctx context.Context, cursor string, limit int) ([]render.PendingText, error) {
+func (s *SQLiteRuntimeStore) ListPendingChannelTexts(ctx context.Context, cursor render.PendingInputPosition, limit int) ([]render.PendingText, error) {
 	if s == nil || s.backend == nil {
 		return nil, fmt.Errorf("sqlite channel text store is unavailable")
 	}
@@ -848,6 +858,26 @@ func (s *SQLiteRuntimeStore) ListPendingChannelTexts(ctx context.Context, cursor
 		return err
 	})
 	return pending, err
+}
+
+func (s *SQLiteRuntimeStore) ListPendingChannelInputs(ctx context.Context, cursor render.PendingInputPosition, limit int) (render.PendingInputPage, error) {
+	if s == nil || s.backend == nil {
+		return render.PendingInputPage{}, fmt.Errorf("sqlite channel input store is unavailable")
+	}
+	if err := s.requireCurrentSchema(); err != nil {
+		return render.PendingInputPage{}, err
+	}
+	return listPendingChannelInputs(ctx, s.backend.RunReadTransaction, cursor, limit, false)
+}
+
+func listPendingChannelInputs(ctx context.Context, read func(context.Context, func(context.Context, *sql.Tx) error) error, cursor render.PendingInputPosition, limit int, postgres bool) (render.PendingInputPage, error) {
+	var page render.PendingInputPage
+	err := read(ctx, func(txctx context.Context, tx *sql.Tx) error {
+		var err error
+		page, err = channeldelivery.ListPendingInputPage(txctx, tx, cursor, limit, postgres)
+		return err
+	})
+	return page, err
 }
 
 func (s *SQLiteRuntimeStore) RejectUnboundChannelText(ctx context.Context, text operatorchannel.InboundText) error {
