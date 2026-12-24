@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/division-sh/swarm/internal/apiv1"
 )
 
 func TestCommandProjectWritesTargetTheirOwnServers(t *testing.T) {
@@ -38,7 +36,7 @@ func proveCommandProjectTargets(t *testing.T, root, binary, backend string) {
 		}
 		spec := releaseProcessSpec{
 			BinaryPath: binary, WorkingDir: working, Source: child, Store: "sqlite", Dev: dev, APIPort: port,
-			DefaultExecutionSelection: true, Token: apiv1.DefaultLoopbackAPIToken, Env: env,
+			DefaultExecutionSelection: true, Env: env,
 		}
 		// Dev registration is only supported on the project-local SQLite scratch store.
 		if !dev && backend == "postgres" {
