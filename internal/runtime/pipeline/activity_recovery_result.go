@@ -74,19 +74,8 @@ func admitActivityRecoveryRequest(recovered RecoveredHTTPActivity) (runtimeengin
 		}
 		expected = constructed.Event
 	}
-	actualPayload, err := canonicaljson.Decode(request.Payload())
-	if err != nil {
+	if err := validateActivityRecoveryRequestEvent(request, expected); err != nil {
 		return runtimeengine.ActivityIntent{}, err
-	}
-	canonicalPayload, err := canonicaljson.Encode(actualPayload)
-	if err != nil {
-		return runtimeengine.ActivityIntent{}, err
-	}
-	if request.ID() != expected.ID() || request.RunID() != expected.RunID() || request.ParentEventID() != expected.ParentEventID() ||
-		request.ExecutionMode() != expected.ExecutionMode() ||
-		request.TaskID() != expected.TaskID() || request.ChainDepth() != expected.ChainDepth() || !request.Producer().Equal(expected.Producer()) ||
-		request.RoutingSource() != expected.RoutingSource() || !bytes.Equal(canonicalPayload, expected.Payload()) {
-		return runtimeengine.ActivityIntent{}, fmt.Errorf("activity recovery request differs from canonical construction")
 	}
 	expectedRecord := activityAttemptStartRecord(intent, activityInputHash(intent.Input))
 	expectedRecord.ExecutionBinding = record.ExecutionBinding
@@ -99,8 +88,29 @@ func admitActivityRecoveryRequest(recovered RecoveredHTTPActivity) (runtimeengin
 	return intent, nil
 }
 
+func validateActivityRecoveryRequestEvent(request, expected events.Event) error {
+	actualPayload, err := canonicaljson.Decode(request.Payload())
+	if err != nil {
+		return err
+	}
+	canonicalPayload, err := canonicaljson.Encode(actualPayload)
+	if err != nil {
+		return err
+	}
+	if request.ID() != expected.ID() || request.RunID() != expected.RunID() || request.ParentEventID() != expected.ParentEventID() ||
+		request.ExecutionMode() != expected.ExecutionMode() ||
+		request.TaskID() != expected.TaskID() || request.ChainDepth() != expected.ChainDepth() || !request.Producer().Equal(expected.Producer()) ||
+		request.RoutingSource() != expected.RoutingSource() || !bytes.Equal(canonicalPayload, expected.Payload()) {
+		return fmt.Errorf("activity recovery request differs from canonical construction")
+	}
+	return nil
+}
+
 // ActivityRecoveryApproval freezes the expected request for both comparisons.
-type ActivityRecoveryApproval struct{ request events.Event }
+type ActivityRecoveryApproval struct {
+	request events.Event
+	cardID  string
+}
 
 func ProveActivityRecoveryApproval(decision events.Event, card decisioncard.Card, effect decisioncard.ProposedEffectContinuation) (*ActivityRecoveryApproval, error) {
 	if decision.Type() != workflowGateDecisionEventType || decision.RunID() != card.RunID || decision.RunID() != effect.SourceRunID ||
@@ -128,7 +138,7 @@ func ProveActivityRecoveryApproval(decision events.Event, card decisioncard.Card
 	if request.Event.ID() != effect.RequestEventID {
 		return nil, fmt.Errorf("activity recovery request differs from canonical construction")
 	}
-	return &ActivityRecoveryApproval{request: request.Event}, nil
+	return &ActivityRecoveryApproval{request: request.Event, cardID: card.CardID}, nil
 }
 
 func validateActivityRecoveryTerminal(intent runtimeengine.ActivityIntent, record ActivityAttemptRecord) error {

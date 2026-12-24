@@ -31,6 +31,10 @@ func (r admissionAvailabilityReader) ReadBundleUpgradeState(_ context.Context, r
 	return UpgradeState{RunID: runID}, nil
 }
 
+func (r admissionAvailabilityReader) ReadBundleUpgradeActivities(context.Context, string, semanticview.Source, bool) ([]UpgradeActivity, error) {
+	return nil, nil
+}
+
 func admittedUpgradeSource(t *testing.T, label string) semanticview.Source {
 	t.Helper()
 	artifact, err := sourceartifact.AdmitMembers(map[string][]byte{

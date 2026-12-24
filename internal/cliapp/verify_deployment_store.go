@@ -237,7 +237,7 @@ func inspectVerifyRecoverySnapshot(ctx context.Context, snapshot *storeselected.
 		return startupownership.AdmitAuthorityInspection(inspection)
 	})
 	verifyDeploymentObservation(ctx, result, "pinned_source_admission", "internal/runtime/runbundle.AdmitPinnedSources", subject, failures.ClassLifecycleConflict, func(ctx context.Context) error {
-		_, err := PrepareBundleUpgrade(ctx, snapshot, snapshot, repo, source, packBases)
+		_, err := PrepareBundleUpgrade(ctx, snapshot, snapshot, repo, source, packBases, true)
 		return err
 	})
 	inspectVerifyRetainedSources(ctx, snapshot, repo, subject, packBases, result)
@@ -317,8 +317,12 @@ func inspectVerifyRecoverySnapshot(ctx context.Context, snapshot *storeselected.
 	return retained
 }
 
-func PrepareBundleUpgrade(ctx context.Context, reader runbundle.UpgradeReader, artifacts runforkexecution.SourceArtifactSelectedContractSourceStore, repo string, candidate semanticview.Source, packBases packartifact.PlatformPackBaseResolver) (*runbundle.UpgradePlan, error) {
-	return runbundle.AdmitPinnedSources(ctx, reader, candidate, func(ctx context.Context, reference sourceartifact.RootAdmissionReference) (semanticview.Source, error) {
+func PrepareBundleUpgrade(ctx context.Context, reader runbundle.UpgradeReader, artifacts runforkexecution.SourceArtifactSelectedContractSourceStore, repo string, candidate semanticview.Source, packBases packartifact.PlatformPackBaseResolver, observeOpen bool) (*runbundle.UpgradePlan, error) {
+	admit := runbundle.AdmitStartupPinnedSources
+	if observeOpen {
+		admit = runbundle.AdmitPinnedSources
+	}
+	return admit(ctx, reader, candidate, func(ctx context.Context, reference sourceartifact.RootAdmissionReference) (semanticview.Source, error) {
 		rooted, err := artifacts.GetRootedSource(ctx, reference)
 		if err != nil {
 			return nil, err

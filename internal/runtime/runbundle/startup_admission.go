@@ -30,6 +30,7 @@ import (
 type UpgradeReader interface {
 	ActiveAvailabilityReader
 	ReadBundleUpgradeState(context.Context, string, semanticview.Source) (UpgradeState, error)
+	ReadBundleUpgradeActivities(context.Context, string, semanticview.Source, bool) ([]UpgradeActivity, error)
 }
 
 // Sources retain declarations, not an admission result. The transition rereads
@@ -42,6 +43,14 @@ type UpgradePlan struct {
 }
 
 func AdmitPinnedSources(ctx context.Context, reader UpgradeReader, candidate semanticview.Source, load func(context.Context, sourceartifact.RootAdmissionReference) (semanticview.Source, error)) (*UpgradePlan, error) {
+	return admitPinnedSources(ctx, reader, candidate, load, true)
+}
+
+func AdmitStartupPinnedSources(ctx context.Context, reader UpgradeReader, candidate semanticview.Source, load func(context.Context, sourceartifact.RootAdmissionReference) (semanticview.Source, error)) (*UpgradePlan, error) {
+	return admitPinnedSources(ctx, reader, candidate, load, false)
+}
+
+func admitPinnedSources(ctx context.Context, reader UpgradeReader, candidate semanticview.Source, load func(context.Context, sourceartifact.RootAdmissionReference) (semanticview.Source, error), observeOpen bool) (*UpgradePlan, error) {
 	if ctx == nil {
 		return nil, errors.New("bundle upgrade context is required")
 	}
@@ -89,7 +98,17 @@ func AdmitPinnedSources(ctx context.Context, reader UpgradeReader, candidate sem
 			return nil, runtimefailures.Wrap(runtimefailures.ClassSchemaInvalid, "pinned_source_hash_invalid", "run-bundle", "admit_sources", nil, errors.Join(fmt.Errorf("bundle upgrade source differs from run %s", available.RunID), err))
 		}
 		plan.Sources[available.BundleHash] = current
-		if available.BundleHash == hash {
+		moved := available.BundleHash != hash
+		activities, err := reader.ReadBundleUpgradeActivities(ctx, available.RunID, current, moved)
+		if err != nil {
+			return nil, err
+		}
+		strandedActivities, err := checkUpgradeActivities(current, candidate, available.RunID, hash, activities, moved, observeOpen)
+		if err != nil {
+			return nil, err
+		}
+		blockers = append(blockers, strandedActivities...)
+		if !moved {
 			continue
 		}
 		state, err := reader.ReadBundleUpgradeState(ctx, available.RunID, current)
@@ -479,7 +498,7 @@ func upgradeLocation(source semanticview.Source, flow, family, member string) st
 	if !found {
 		flow, declaration, member = ".", bundle.FlowSources["."], ""
 	}
-	file := map[string]string{"schema": declaration.Schema, "state": declaration.State, "events": declaration.Events, "nodes": declaration.Nodes}[family]
+	file := map[string]string{"schema": declaration.Schema, "state": declaration.State, "events": declaration.Events, "nodes": declaration.Nodes, "tools": declaration.Tools}[family]
 	if file == "" {
 		file, member = declaration.Schema, ""
 	}
