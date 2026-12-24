@@ -96,6 +96,9 @@ func commitBundleUpgrade(ctx context.Context, attempt *mutationprotocol.Attempt,
 		if fresh.BundleHash != plan.BundleHash {
 			return errors.New("bundle upgrade candidate identity changed before admission")
 		}
+		if err := fresh.CheckDeliveryRecovery(plan.RecoveryDisabled); err != nil {
+			return err
+		}
 		source, err := correlation.NewSourceArtifactFact(fresh.BundleHash)
 		if err != nil {
 			return err

@@ -119,6 +119,14 @@ func readBundleUpgradeStateTx(ctx context.Context, tx *sql.Tx, owner bundleUpgra
 	if err != nil {
 		return runbundle.UpgradeState{}, err
 	}
+	if len(state.Deliveries) != 0 {
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(r.flow_path,'')='' AND NOT EXISTS
+			(SELECT 1 FROM run_fork_selected_contract_bindings b WHERE b.fork_run_id=r.run_id)
+			FROM runs r WHERE r.run_id=$1`, runID).Scan(&state.NonStanding)
+		if err != nil {
+			return runbundle.UpgradeState{}, err
+		}
+	}
 	for cursor := ""; ; {
 		cards, next, err := owner.ListDecisionCardsTx(ctx, tx, decisioncard.ListOptions{RunID: runID, Cursor: cursor, Limit: 200})
 		if err != nil {

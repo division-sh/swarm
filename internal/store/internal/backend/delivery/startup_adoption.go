@@ -141,8 +141,7 @@ func (a *Adapter) adoptRunDeliveries(ctx context.Context, tx *sql.Tx, attempt *m
 		if err != nil {
 			return nil, err
 		}
-		claimedNode := record.Status == deliverylifecycle.StatusInProgress && record.SubscriberClass == deliverylifecycle.SubscriberNode
-		if record.Status != deliverylifecycle.StatusPending && record.Status != deliverylifecycle.StatusFailed && !claimedNode {
+		if !runbundle.AwaitingAdoption(record.Snapshot) {
 			continue
 		}
 		event, reason, err := adoptionEligibility(ctx, tx, sqlite, source, record, runID)
@@ -156,7 +155,7 @@ func (a *Adapter) adoptRunDeliveries(ctx context.Context, tx *sql.Tx, attempt *m
 			count++
 			continue
 		}
-		if err := a.adoptDelivery(ctx, tx, authority, record, claimedNode); err != nil {
+		if err := a.adoptDelivery(ctx, tx, authority, record, record.Status == deliverylifecycle.StatusInProgress); err != nil {
 			return nil, err
 		}
 		adopted = true
