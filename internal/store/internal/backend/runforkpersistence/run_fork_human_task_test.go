@@ -67,7 +67,7 @@ func TestHistoricalHumanTaskSelectionBothStores(t *testing.T) {
 				"created_at": now, "source_execution_at_cut": deliverylifecycle.SourceExecutionAtCut{Started: true},
 				"status": "failed", "max_retries": deliverylifecycle.SubscriberAgent.MaxRetries(), "retry_count": 1,
 				"final_selection": deliverylifecycle.AbsentSelection(),
-				"retry_decision": deliverylifecycle.CommittedRetryDecision{ClaimVersion: 1, SettledAt: now, EligibleAt: now.Add(time.Second)},
+				"retry_decision":  deliverylifecycle.CommittedRetryDecision{ClaimVersion: 1, SettledAt: now, EligibleAt: now.Add(time.Second)},
 			}
 			insert("event_deliveries", id, 1, fact)
 			delete(fact, "retry_decision")
