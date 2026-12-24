@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/division-sh/swarm/internal/cliapp"
+	"github.com/division-sh/swarm/internal/operatorread"
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
@@ -135,6 +136,7 @@ event_name: {literal: raw}
 	}
 	p, endpoint := h.start()
 	seed := h.send(endpoint, "first", "worker")
+	var waiting string
 	params := map[string]any{"source_run_id": h.run, "fork_event_id": seed, "idempotency_key": "handoff"}
 	if cell == "failure" {
 		result := publicationCompletionHTTPMethod(t.Context(), endpoint, "run.fork", params)
@@ -158,7 +160,7 @@ event_name: {literal: raw}
 		}
 		h.stop(p)
 	} else {
-		h.cutFork(p, endpoint, cell, params)
+		waiting = h.cutFork(p, endpoint, cell, params)
 		h.cut = ""
 		if cell == "kill_turn" {
 			p, _ = h.start()
@@ -204,6 +206,12 @@ event_name: {literal: raw}
 			h.control(endpoint, "continue")
 		}
 		requireServedRunStatus(t, endpoint, h.run, "live")
+		if waiting != "" {
+			h.waitMessage(endpoint, waiting, []string{"worker"})
+			if i == 0 {
+				calls++
+			}
+		}
 		h.send(endpoint, fmt.Sprintf("next-%d", i), "worker")
 		if len(agents) == 2 {
 			h.sendEvent(endpoint, "other.requested", fmt.Sprintf("helper-%d", i), "helper")
@@ -219,7 +227,7 @@ event_name: {literal: raw}
 	}
 }
 
-func (h *agentMoveFixture) cutFork(p *channelOnboardingCrashServeProcess, endpoint, cell string, params map[string]any) {
+func (h *agentMoveFixture) cutFork(p *channelOnboardingCrashServeProcess, endpoint, cell string, params map[string]any) string {
 	t := h.t
 	h.hold.Store(h.cut == "")
 	done := make(chan publicationAuditHTTPResult, 1)
@@ -250,10 +258,23 @@ func (h *agentMoveFixture) cutFork(p *channelOnboardingCrashServeProcess, endpoi
 		}
 	}
 	if cell == "kill_gap" || cell == "kill_turn" {
+		var waiting string
+		if cell == "kill_gap" {
+			original := h.run
+			h.run = h.handoffChild(false, "selected_fork_declaration_plan")
+			waiting = h.send(endpoint, "waiting-at-handoff")
+			var event operatorread.OperatorEventFull
+			requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": waiting}, &event)
+			if len(event.Deliveries) != 1 || event.Deliveries[0].SubscriberType != "agent" ||
+				event.Deliveries[0].SubscriberID != "worker" || event.Deliveries[0].Status != "pending" || event.Deliveries[0].Terminal {
+				t.Fatalf("expected one pending fork worker before kill: %+v", event.Deliveries)
+			}
+			h.run = original
+		}
 		if err := p.kill(); err != nil {
 			t.Fatal(err)
 		}
-		return
+		return waiting
 	}
 	if cell == "pause_during" {
 		child := h.handoffChild(true, "selected_fork_declaration_plan")
@@ -276,6 +297,7 @@ func (h *agentMoveFixture) cutFork(p *channelOnboardingCrashServeProcess, endpoi
 	if err := p.waitErrorAfterExit(t); err != nil {
 		t.Fatalf("stop: %v: %s", err, p.output.String())
 	}
+	return ""
 }
 
 func (p *channelOnboardingCrashServeProcess) waitErrorAfterExit(t *testing.T) error {

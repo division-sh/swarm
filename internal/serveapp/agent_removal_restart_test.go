@@ -379,6 +379,11 @@ func (h *agentMoveFixture) exercise(cell string) {
 		case <-time.After(serveRuntimeReadyTimeout):
 			h.t.Fatal("model call not reached")
 		}
+		var event operatorread.OperatorEventFull
+		requireServedJSONRPCResult(h.t, endpoint, "event.get", map[string]any{"event_id": waiting}, &event)
+		if len(event.Deliveries) != 1 || event.Deliveries[0].SubscriberID != "helper" || event.Deliveries[0].Status != "in_progress" {
+			h.t.Fatalf("expected the removed agent's claimed delivery: %+v", event.Deliveries)
+		}
 		if err := p.kill(); err != nil {
 			h.t.Fatal(err)
 		}
@@ -398,7 +403,11 @@ func (h *agentMoveFixture) exercise(cell string) {
 	switch cell {
 	case "question", "waiting", "interrupted":
 		reason := map[string]string{"question": "open question", "waiting": "pending", "interrupted": "unfinished turn or provider call"}[cell]
-		h.refused(old, before[0], reason)
+		if cell == "interrupted" {
+			h.refused(old, before[0], reason, "in_progress", "task.requested")
+		} else {
+			h.refused(old, before[0], reason)
+		}
 		h.put("agents.yaml", h.agents(before...))
 		p, endpoint = h.start()
 		if cell == "waiting" {
