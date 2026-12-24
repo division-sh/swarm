@@ -24319,7 +24319,7 @@ configuration_source_authority:
           owner: provider_trigger_adapters.pack_envelope_source_authority
           path_rule: >
             The per-kind provider-trigger pack keys are retired and fail closed with guidance to the embedded default,
-            `swarm import <pack-id>`, or `platform.packs.platform_dirs`. They confer no compatibility behavior.
+            `swarm import <name>`, or `platform.packs.platform_dirs`. They confer no compatibility behavior.
         budget:
           keys:
             global_monthly_cap: supported
@@ -27681,7 +27681,7 @@ cli_specification:
           event_list_subscriber: {command: swarm event list, selector: 'flag:subscriber-id', family: subscriber, mode: full_only}
           event_follow_subscriber: {command: swarm event follow, selector: 'flag:subscriber-id', family: subscriber, mode: full_only}
           run_trace_subscriber: {command: swarm run trace, selector: 'flag:subscriber-id', family: subscriber, mode: full_only}
-          import_pack: {command: swarm import, selector: 'arg:pack-id', family: pack, mode: full_only, safety: mutating}
+          import_pack: {command: swarm import, selector: 'arg:name', family: pack, mode: full_only, safety: mutating}
           packs_show_pack: {command: swarm packs show, selector: 'arg:pack-id', family: pack, mode: full_only}
           channel_connect_provider: {command: swarm channel connect, selector: 'arg:provider', family: none, mode: different_concept, scope_rule: admitted provider shorthand resolved through the exact onboarding candidate catalog, safety: mutating}
           channel_connect_source: {command: swarm channel connect, selector: 'flag:source', family: none, mode: different_concept, scope_rule: explicit local directory admitted once for exact source identity, safety: mutating}
@@ -28015,8 +28015,8 @@ cli_specification:
             import_pack:
               command: swarm import
               classification: shared_output
-              fact_owner: embedded pack inventory plus selected project packs/manifest.yaml mutation owner
-              json_shape: object with id, changed, and source
+              fact_owner: selected admitted package and selected project directory publication owner
+              json_shape: object with id, changed, source, version, directory, and optional events, tools, secrets, and next
               quiet_values:
               - imported pack id
             packs:
@@ -29347,16 +29347,21 @@ cli_specification:
           - remote server build date
           - server-local bundle path
     import_pack:
-      command: swarm import <pack-id> [directory] [--json|--quiet]
+      command: swarm import <name> [--flow <path>] [--json|--quiet]
       group: author_validate
       tier: must_have
-      owner: provider_trigger_adapters.pack_envelope_source_authority
+      owner: internal/packartifact
       behavior: >
-        Copies one exact embedded pack into the selected project, records strict membership and immutable embedded origin in
-        `packs/manifest.yaml`, including the exact emitted project-envelope baseline digest, returns idempotently for an
-        identical import, and refuses every conflicting existing path or row without overwriting project edits. The project
-        inventory transaction serializes cross-process imports and validated readers so successful concurrent imports
-        preserve all rows and readers never observe partial publication.
+        Copies an embedded provider or a published Hive flow or provider into the invocation flow, or the exact flow
+        selected by `--flow`. Published acquisition reads the fixed Hive branch, then the index and each listed file at
+        that one commit. Hive names are unique across the repository; the entry path is a direct child of a category folder,
+        not the reserved `built-in` folder. Its index carries the description, with grouping derived from the path.
+        No alternate address, version pin or dependency resolution is offered. Every copied manifest,
+        including nested manifests, must admit this binary's platform version. Identical bytes are a no-op; differing
+        members refuse with a backup recipe under `.swarm`, never an overwrite. Directory publication is staged and
+        serialized by the existing project writer. Credential guidance reports the copied declarations, not deployment
+        demand: use channel connect for connections, connections connect for managed sign-ins, and secrets set for
+        other declared secrets. Import does not configure or claim provider credentials; swarm serve names what is missing.
     packs:
       command: swarm packs
       group: author_validate
@@ -29551,18 +29556,19 @@ cli_specification:
         - entity current_state, fields, and gates expectations either resolve setup aliases through entity.get or resolve unmatched rows through paginated entity.list, fail closed on zero/multiple detail matches, and read canonical detail through entity.get
         - no live LLM credentials, ProviderContract mock/local activation, or cataloge2e private scenario format is required
         - derived execution persists exact canonical profile bytes and effective-source digest through event.publish or test.setup_entities on SQLite and PostgreSQL; mismatches fail before mutation, process restart cannot substitute a current profile, and PostgreSQL fork inheritance compares the exact effective identity
-        - every admitted swarm new archetype verifies, boots, and completes its public mock-only smoke scenario without credentials or Docker in less than 60 seconds
+        - every built-in swarm new starter with an admitted mock-only smoke scenario verifies, boots, and completes that scenario without credentials or Docker in less than 60 seconds
     new:
-      command: swarm new <archetype> [--output <path>]
+      command: swarm new <flow> [--output <path>]
       group: getting_started
       tier: should_have
       implementation_status: implemented_first_slice
       owner: platform-spec.yaml#test_specification.derived_scenario_compilation
       behavior: >-
-        Scaffolds one exact admitted archetype into a new destination directory. The admitted set is closed and consists of
-        zero-agent-automation and webhook-responder. Every scaffold contains a complete contract, explicit mock-only runtime
-        posture, and public swarm test smoke scenario. Existing destinations and unknown archetypes fail before mutation; no
-        aliases, remote templates, fallback archetypes, or legacy layouts are accepted.
+        Scaffolds a built-in starter, a published Hive flow, or an explicitly addressed local flow directory into a new
+        destination. The source contract and its resources are copied as admitted; deployment configuration is separate.
+        Built-in starters carry exact embedded provider bytes. Existing destinations and provider entries refuse before
+        publication. Credential guidance follows the copied declarations as for import. The command does not claim that a
+        third-party flow has a smoke scenario or requires no credentials.
         Zero-agent automation declares its flow at the selected root. The webhook responder has direct telegram-ingress
         and telegram-chat children, separating standing ingress from conversation instances without an intermediate bot wrapper.
     workspace_build:
@@ -43554,7 +43560,7 @@ filesystem_source_model:
       - swarm serve [directory]
       - swarm packs list [directory]
       - swarm packs show <pack-id> [directory]
-      - swarm import <pack-id> [directory]
+      - swarm import <name> [--flow <path>]
     source_free_commands: |
       Under `run start --connect`, the CLI reads no local flow source, except a directory passed to `--expect-bundle`, which it reads only to compute its bundle hash. Payload and data files are still read relative to the working directory.
       Remote connect and reattach modes, doctor, workspace build, secrets, connections and operational API commands do not inspect a local source root. A local positional root is mutually exclusive with remote authority. Fork and channel connect/reconnect/rebind/status inspect a directory only when their optional --source identity selector is supplied; operation-ID resume remains source-free.

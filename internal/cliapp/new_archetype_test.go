@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	swarmassets "github.com/division-sh/swarm"
+	"github.com/division-sh/swarm/internal/packartifact"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 )
 
@@ -27,7 +28,7 @@ func TestScaffoldAdmittedArchetypesAndTeachNextCommands(t *testing.T) {
 				t.Fatal(err)
 			}
 			source := admittedArchetypes[archetype]
-			assertArchetypeTreeEqual(t, source.Files, source.SourceRoot, destination)
+			assertArchetypeTreeEqual(t, source, destination)
 			requiredFiles := []string{"manifest.yaml"}
 			if archetype == "webhook-responder" {
 				requiredFiles = append(requiredFiles, "tests/smoke.yaml", "schema.yaml", "telegram-chat/schema.yaml")
@@ -82,10 +83,11 @@ func TestScaffoldNextStepsUseCurrentDirectory(t *testing.T) {
 			}
 			want := "Next:\n  cd " + name + "\n"
 			if name == "whatsapp-receptionist" {
-				want += "  swarm channel connect whatsapp\n  Set operator_account in policy.yaml to the linked number, including +.\n  swarm verify --portable\n  swarm serve\n"
+				want += "  swarm channel connect whatsapp # for whatsapp\n  Set operator_account in policy.yaml to the linked number, including +.\n  swarm verify --portable\n  swarm serve\n"
 			} else {
-				want += "  swarm verify --portable\n  swarm test tests/smoke.yaml\n  swarm secrets set -- 'telegram.telegram_bot_token'\n  swarm serve --dev\n"
+				want += "  swarm verify --portable\n  swarm test tests/smoke.yaml\n  swarm channel connect telegram # for telegram\n  swarm serve --dev\n"
 			}
+			want += "swarm serve names whatever is still missing when it starts.\n"
 			if !strings.HasSuffix(out.String(), want) {
 				t.Fatalf("wrong next steps:\n%s", out.String())
 			}
@@ -156,22 +158,39 @@ func TestScaffoldEmbedsNoHiddenDeploymentConfig(t *testing.T) {
 	}
 }
 
-func assertArchetypeTreeEqual(t *testing.T, wantFS fs.FS, wantRoot, gotRoot string) {
+func assertArchetypeTreeEqual(t *testing.T, source admittedArchetype, gotRoot string) {
 	t.Helper()
 	want := map[string][]byte{}
-	err := fs.WalkDir(wantFS, wantRoot, func(path string, entry fs.DirEntry, err error) error {
+	err := fs.WalkDir(source.Files, source.SourceRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}
-		rel, err := filepath.Rel(filepath.FromSlash(wantRoot), filepath.FromSlash(path))
+		rel, err := filepath.Rel(filepath.FromSlash(source.SourceRoot), filepath.FromSlash(path))
 		if err != nil {
 			return err
 		}
-		want[filepath.ToSlash(rel)], err = fs.ReadFile(wantFS, path)
+		if !strings.HasPrefix(filepath.ToSlash(rel), source.Provider+"/") {
+			want[filepath.ToSlash(rel)], err = fs.ReadFile(source.Files, path)
+		}
 		return err
 	})
 	if err != nil {
 		t.Fatalf("read canonical archetype: %v", err)
+	}
+	spec, err := packagePlatformSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded, err := packartifact.LoadEmbeddedPlatformPackInventory(spec.Platform.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, found := embedded.Lookup(source.Provider)
+	if !found {
+		t.Fatal("missing embedded starter provider")
+	}
+	for file, body := range entry.Provider().Members() {
+		want[source.Provider+"/"+file] = body
 	}
 	got := map[string][]byte{}
 	err = filepath.WalkDir(gotRoot, func(path string, entry fs.DirEntry, err error) error {
@@ -204,7 +223,7 @@ func assertArchetypeTreeEqual(t *testing.T, wantFS fs.FS, wantRoot, gotRoot stri
 
 func TestScaffoldRejectsUnadmittedArchetype(t *testing.T) {
 	root := mustInvocationRootForTest(t.TempDir())
-	if err := scaffoldArchetype(root, &bytes.Buffer{}, "approval-gate", root.Resolve("approval")); err == nil || !strings.Contains(err.Error(), "admitted archetypes") {
+	if err := scaffoldArchetype(root, &bytes.Buffer{}, "approval-gate@1.0.0", root.Resolve("approval")); err == nil || !strings.Contains(err.Error(), "version pins are not supported") {
 		t.Fatalf("unadmitted archetype error = %v", err)
 	}
 }

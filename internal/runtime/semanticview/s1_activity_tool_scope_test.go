@@ -1,6 +1,7 @@
 package semanticview_test
 
 import (
+	"strings"
 	"testing"
 
 	rootruntime "github.com/division-sh/swarm/internal/runtime"
@@ -13,6 +14,26 @@ import (
 	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
 	"github.com/division-sh/swarm/tests/support/testutil/sourceartifactfixture"
 )
+
+func TestMissingProviderToolUsesDeclaringFlow(t *testing.T) {
+	members := map[string][]byte{}
+	for label, body := range packfixture.ScopedActivityMembers() {
+		if relative, found := strings.CutPrefix(label, "child/"); found {
+			label = "chat/" + relative
+		}
+		members[label] = body
+	}
+	members["chat/nodes.yaml"] = []byte(strings.Replace(string(members["chat/nodes.yaml"]), "tool: shared", "tool: telegram.send_message", 1))
+	bundle := loadScopedActivityBundle(t, members)
+	_, err := semanticview.CompileActivityToolBindings(semanticview.Wrap(bundle))
+	want := "tool telegram.send_message: no provider telegram in chat or an enclosing flow; `swarm import telegram` into the flow that uses it"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("activity compilation error = %v, want %q", err, want)
+	}
+	if got := bundle.MissingProviderToolReason("foreign", "telegram.send_message"); got != "" {
+		t.Fatalf("unadmitted flow treated as provider absence: %q", got)
+	}
+}
 
 func TestS1ActivityToolCompilationIncludesInheritedDeclarations(t *testing.T) {
 	bundle := loadScopedActivityBundle(t, packfixture.ScopedActivityMembers())

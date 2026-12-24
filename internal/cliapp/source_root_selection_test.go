@@ -127,7 +127,7 @@ func TestSourceInvocationCommandsShareSelectedRoot(t *testing.T) {
 		}
 	})
 	t.Run("import writes selected root", func(t *testing.T) {
-		code, out, stderr := runPacksCommand(t, base, "import", "telegram", alias, "--config", config, "--json")
+		code, out, stderr := runPacksCommand(t, base, "import", "telegram", "--flow", alias, "--config", config, "--json")
 		if code != 0 {
 			t.Fatalf("import: %d %s %s", code, out, stderr)
 		}
