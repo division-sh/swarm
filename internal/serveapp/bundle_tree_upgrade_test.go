@@ -100,6 +100,16 @@ func proveBundleTreeUpgrade(t *testing.T, backend servedparity.Backend, name str
 	default:
 		t.Fatalf("unsupported backend %q", backend)
 	}
+	// Use the ordinary serve default, not the config writers' recovery-off control.
+	configBytes, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const recoveryOverride = "runtime:\n  recovery_on_startup: false\n"
+	if !strings.Contains(string(configBytes), recoveryOverride) {
+		t.Fatal("fixture config is missing its expected recovery override")
+	}
+	writeStandingCandidateFile(t, config, strings.Replace(string(configBytes), recoveryOverride, "", 1))
 	var summarize servedRunDeliveryReader
 	var writer sourceArtifactDataWriter
 	captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) {
