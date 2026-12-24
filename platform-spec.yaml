@@ -42422,8 +42422,9 @@ agent_topology_authority:
       no-follow and close-on-exec semantics, and requires one owner-only unaliased regular file on a supported local
       filesystem. It acquires and revalidates that coordinate before creating or opening a fresh database or allowing pool
       and schema mutation. The coordinate is engine-lock-disjoint: advisory locks on the database, WAL, journal, SHM, or
-      another SQLite-managed file are prohibited. One opaque possession records both the resulting immutable backend-file
-      identity and the exact coordinate identity. Every later acquisition must lock and match that complete pair
+      another SQLite-managed file are prohibited. The database identity is read without opening the file, because
+      closing any descriptor of it drops SQLite's own locks in the serving process. One opaque possession records
+      both the resulting immutable backend-file identity and the exact coordinate identity. Every later acquisition must lock and match that complete pair
       before selected-store mutation; a pool bound to one inode and a possession value bound to another database or
       coordinate fails closed. Swarm never deletes, replaces, rotates, migrates, or exports the coordinate. Missing or
       replaced database/coordinate identity terminalizes the retained process capability as ownership_unprovable.

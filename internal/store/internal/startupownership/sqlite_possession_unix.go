@@ -19,12 +19,13 @@ import (
 const sqlitePossessionSuffix = ".possession"
 
 // sqliteFilePossession retains both identities that make selected-store
-// possession provable. The database is identity only; exclusion is applied
-// exclusively to the engine-disjoint possession coordinate.
+// possession provable. The database is identity only, read without opening the
+// file: closing any descriptor of it would drop SQLite's own locks in this
+// process. Exclusion is applied exclusively to the engine-disjoint possession
+// coordinate.
 type sqliteFilePossession struct {
 	mu sync.Mutex
 
-	database     *os.File
 	databaseInfo os.FileInfo
 	databasePath string
 
@@ -75,13 +76,17 @@ func sqlitePossessionForConstruction(ctx context.Context, selectedPath string, c
 	if err != nil {
 		return nil, err
 	}
-	database, databaseInfo, err := openSQLiteDatabaseIdentity(databasePath, createDatabase)
+	if createDatabase {
+		if err := createSQLiteDatabaseFile(databasePath); err != nil {
+			return nil, errors.Join(err, releaseSQLitePossessionCoordinate(coordinate))
+		}
+	}
+	databaseInfo, err := sqliteDatabaseIdentity(databasePath)
 	if err != nil {
 		return nil, errors.Join(err, releaseSQLitePossessionCoordinate(coordinate))
 	}
 
 	possession := &sqliteFilePossession{
-		database:       database,
 		databaseInfo:   databaseInfo,
 		databasePath:   databasePath,
 		coordinate:     coordinate,
@@ -209,44 +214,39 @@ func lockSQLitePossessionCoordinate(ctx context.Context, path string, create, wa
 	return coordinate, info, nil
 }
 
-func openSQLiteDatabaseIdentity(path string, create bool) (*os.File, os.FileInfo, error) {
-	flags := unix.O_RDWR | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
-	if create {
-		flags |= unix.O_CREAT
+// createSQLiteDatabaseFile runs under the possession lock, before this process
+// opens the selected store, and never opens a file that is already there.
+func createSQLiteDatabaseFile(path string) error {
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0o600)
+	if errors.Is(err, unix.EEXIST) {
+		return nil
 	}
-	fd, err := unix.Open(path, flags, 0o600)
+	if err == nil {
+		err = unix.Close(fd)
+	}
 	if err != nil {
-		if errors.Is(err, unix.ELOOP) {
-			return nil, nil, sqlitePriorOwnerAmbiguous(
-				"SQLite selected-store aliases are not ownership authority; select its canonical path",
-			)
-		}
-		return nil, nil, fmt.Errorf("open SQLite selected-store identity: %w", err)
+		return fmt.Errorf("open SQLite selected-store identity: %w", err)
 	}
-	database := os.NewFile(uintptr(fd), path)
-	if database == nil {
-		_ = unix.Close(fd)
-		return nil, nil, errors.New("open SQLite selected-store identity file")
-	}
-	info, err := database.Stat()
-	if err != nil {
-		return nil, nil, errors.Join(fmt.Errorf("stat SQLite selected-store identity: %w", err), database.Close())
-	}
-	if !isSingleLinkRegularFile(info) {
-		return nil, nil, errors.Join(sqlitePriorOwnerAmbiguous(
+	return nil
+}
+
+func sqliteDatabaseIdentity(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err == nil && !isSingleLinkRegularFile(info) {
+		return nil, sqlitePriorOwnerAmbiguous(
 			"SQLite selected-store hard-link aliases cannot prove one canonical ownership coordinate",
-		), database.Close())
+		)
+	}
+	if err == nil {
+		err = unix.Access(path, unix.R_OK|unix.W_OK)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open SQLite selected-store identity: %w", err)
 	}
 	if err := requireSupportedLocalFilesystem(path); err != nil {
-		return nil, nil, errors.Join(err, database.Close())
+		return nil, err
 	}
-	current, err := os.Lstat(path)
-	if err != nil || !isSingleLinkRegularFile(current) || !os.SameFile(info, current) {
-		return nil, nil, errors.Join(sqlitePriorOwnerAmbiguous(
-			"SQLite selected-store identity changed during acquisition",
-		), database.Close())
-	}
-	return database, info, nil
+	return info, nil
 }
 
 // CaptureSQLiteInspectionIdentity binds non-creating inspection to the same
@@ -256,11 +256,8 @@ func CaptureSQLiteInspectionIdentity(path string) (*SQLiteBackendIdentity, error
 	if err != nil {
 		return nil, err
 	}
-	database, info, err := openSQLiteDatabaseIdentity(canonical, false)
+	info, err := sqliteDatabaseIdentity(canonical)
 	if err != nil {
-		return nil, err
-	}
-	if err := database.Close(); err != nil {
 		return nil, err
 	}
 	coordinateInfo, err := os.Lstat(canonical + sqlitePossessionSuffix)
@@ -287,14 +284,11 @@ func probeSQLitePossession(ctx context.Context, selectedPath string, identity *S
 	if err := requireSupportedLocalFilesystem(filepath.Dir(path)); err != nil {
 		return false, err
 	}
-	if err := prevalidateSQLiteDatabasePath(path, false); err != nil {
-		return false, err
-	}
-	database, databaseInfo, err := openSQLiteDatabaseIdentity(path, false)
+	databaseInfo, err := sqliteDatabaseIdentity(path)
 	if err != nil {
 		return false, err
 	}
-	defer func() { resultErr = errors.Join(resultErr, database.Close(), ctx.Err()) }()
+	defer func() { resultErr = errors.Join(resultErr, ctx.Err()) }()
 	if identity == nil {
 		return false, errors.New("SQLite possession observation requires opened backend identity")
 	}
@@ -368,7 +362,7 @@ func (p *sqliteFilePossession) ProveCurrent(ctx context.Context) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.released || p.database == nil || p.coordinate == nil {
+	if p.released || p.coordinate == nil {
 		return errors.New("SQLite selected-store possession is released")
 	}
 	if err := proveSQLitePossessionIdentity(
@@ -412,10 +406,8 @@ func (p *sqliteFilePossession) Release() error {
 	}
 	p.released = true
 	coordinate := p.coordinate
-	database := p.database
 	p.coordinate = nil
-	p.database = nil
-	return errors.Join(releaseSQLitePossessionCoordinate(coordinate), closeSQLiteIdentity(database))
+	return releaseSQLitePossessionCoordinate(coordinate)
 }
 
 func releaseSQLitePossessionCoordinate(coordinate *os.File) error {
@@ -423,13 +415,6 @@ func releaseSQLitePossessionCoordinate(coordinate *os.File) error {
 		return nil
 	}
 	return errors.Join(unix.Flock(int(coordinate.Fd()), unix.LOCK_UN), coordinate.Close())
-}
-
-func closeSQLiteIdentity(database *os.File) error {
-	if database == nil {
-		return nil
-	}
-	return database.Close()
 }
 
 func sameSQLitePossessionResource(left, right sqlitePossession) bool {
