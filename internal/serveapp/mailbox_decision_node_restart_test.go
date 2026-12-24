@@ -3,6 +3,7 @@ package serveapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,13 +15,65 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/cliapp"
+	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/operatorread"
+	runtimepkg "github.com/division-sh/swarm/internal/runtime"
+	"github.com/division-sh/swarm/internal/runtime/core/eventreceiver"
+	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	llmselection "github.com/division-sh/swarm/internal/runtime/llm/selection"
+	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil"
 )
+
+type missingDecisionNodePin struct {
+	*pipeline.PipelineCoordinator
+	unavailable *pipeline.PipelineCoordinator
+	event       events.EventType
+}
+
+func (p missingDecisionNodePin) InterceptDeliveryRoute(ctx context.Context, delivery events.DeliveryEvent, route events.DeliveryRoute) (bool, []events.Event, pipelineobligation.ExecutionOutcome, error) {
+	if delivery.Event().Type() == p.event && route.Recipient.IsNode() {
+		return p.unavailable.InterceptDeliveryRoute(ctx, delivery, route)
+	}
+	return p.PipelineCoordinator.InterceptDeliveryRoute(ctx, delivery, route)
+}
+
+func installDecisionNodeMissingPin(t *testing.T, opts *cliapp.ServeOptions, cut string) {
+	t.Helper()
+	var deps runtimepkg.RuntimeDeps
+	build := buildSelectedAPICapabilities
+	buildSelectedAPICapabilities = func(owner *selectedStoreOwner, req selectedAPICapabilityRequest) (selectedAPICapabilities, error) {
+		deps = owner.RuntimeDeps()
+		return build(owner, req)
+	}
+	t.Cleanup(func() { buildSelectedAPICapabilities = build })
+	opts.TestRuntimeReadyHook = func(rt *runtimepkg.Runtime) {
+		fact, err := correlation.NewSourceArtifactFact("bundle-v2:sha256:" + strings.Repeat("a", 64))
+		if err != nil || deps.DeliveryStore == nil || fact.Matches(rt.Options.SourceArtifactFact) {
+			t.Fatalf("no distinct admitted-source fixture: %v", err)
+		}
+		pc := pipeline.NewPipelineCoordinatorWithOptions(rt.Bus, pipeline.PipelineCoordinatorOptions{
+			ExecutionPosture: rt.ExecutionPosture, ReceiverExecution: eventreceiver.NormalExecution(), Module: rt.Options.WorkflowModule,
+			Persistence: deps.WorkflowPersistence, DeliveryStore: deps.DeliveryStore, DecisionCards: deps.DecisionCards,
+			ProposedEffects: deps.ProposedEffects, WorkOwner: rt.WorkOccurrence(), DeliveryRuntime: rt.Bus, SourceArtifactFact: fact,
+			DeadLetters: deps.EventBusDurable.TargetFailureRecorder, PipelineObligations: deps.PipelineObligations, RunLifecycle: deps.EventBusDurable.RunLifecycle,
+			HumanTasks: deps.DecisionCardHumanTasks, HumanTaskExpiry: deps.HumanTaskExpiry, DecisionCardDraftExpiry: deps.DecisionCardDraftExpiry,
+		})
+		if pc == nil {
+			t.Fatal("could not build the affected node route with an unavailable pin")
+		}
+		event := events.EventType("mailbox.card_decided")
+		if cut == "retry_activity" {
+			event = "platform.activity_requested"
+		}
+		rt.Bus.SetInterceptors(missingDecisionNodePin{rt.Pipeline, pc, event})
+	}
+}
 
 func decisionNodeProcess(t *testing.T, backend, root, cut string, configure func(string)) (func(bool) (*channelOnboardingCrashServeProcess, string), string, *os.File, *os.File) {
 	t.Helper()
@@ -76,8 +129,9 @@ func decisionNodeEvent(t *testing.T, endpoint, runID, eventName string) operator
 func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 	const comment = "not this proposed change"
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"before_followup", "after_followup", "normal_stop", "activity_request", "agent_unbegun", "agent_begun"} {
+		for _, cut := range []string{"before_followup", "after_followup", "normal_stop", "activity_request", "agent_unbegun", "agent_begun", "retry_decision", "retry_activity"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
+				retrying := strings.HasPrefix(cut, "retry_")
 				var calls, modelCalls atomic.Int32
 				provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
@@ -92,11 +146,14 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 				defer provider.Close()
 				receiver, guard := "mailbox.card_decided", "payload.verdict == 'reject'"
 				verdict, product, field, wantCalls := "reject", "t/compute.rejected", comment, int32(0)
-				if cut == "activity_request" {
+				if cut == "activity_request" || cut == "retry_activity" {
 					receiver, guard = "platform.activity_requested", "payload.activity_id == 'compute'"
 					verdict, product, field, wantCalls = "approve", "t/compute.succeeded", "complete", 1
 				}
 				root := canonicalrouting.CopyNestedPendingActivityReply(t, provider.URL)
+				if retrying {
+					writeWorkflowValidationFixtureFile(t, filepath.Join(root, "policy.yaml"), "handler_retry_base_seconds: 10\n")
+				}
 				path := filepath.Join(root, "t/nodes.yaml")
 				raw, err := os.ReadFile(path)
 				if err != nil {
@@ -130,7 +187,7 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 						}
 					}
 				}
-				if cut == "agent_begun" {
+				if cut == "agent_begun" || retrying {
 					barrier = cut
 				}
 				start, location, reached, release := decisionNodeProcess(t, backend, root, barrier, configure)
@@ -174,6 +231,44 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 						"idempotency_key": "decision-node", "fields": fields,
 					})
 				}()
+				if retrying {
+					result := <-response
+					summary, err := readDeliveries(t.Context(), seed.RunID)
+					if summary.InProgress != 0 || summary.RetryScheduled != 1 || !summary.NextEligibleAt.After(time.Now()) || err != nil {
+						t.Fatalf("missing dependency did not leave exactly one scheduled retry: summary=%+v err=%v response=%+v\n%s", summary, err, result, first.output.String())
+					}
+					input := decisionNodeEvent(t, endpoint, seed.RunID, receiver)
+					if len(input.Deliveries) != 1 {
+						t.Fatalf("expected the exact node receiver, found %+v", input.Deliveries)
+					}
+					delivery := input.Deliveries[0]
+					attempts, err := storetest.ReadDeliveryAttemptDiagnosticRows(t.Context(), reader, delivery.DeliveryID)
+					if result.Err != nil || result.Envelope.Error != nil || delivery.Status != "failed" || !delivery.RetryScheduled || delivery.RetryCount != 1 || calls.Load() != 0 ||
+						len(attempts) != 1 || attempts[0].Version != 1 || attempts[0].Closure != "settled" || attempts[0].Outcome != "retry_scheduled" || err != nil {
+						t.Fatalf("unavailable node was not acknowledged as a retry: delivery=%+v attempts=%+v response=%+v err=%v", delivery, attempts, result, err)
+					}
+					if err := first.kill(); err != nil || first.waitError() == nil {
+						t.Fatalf("kill with durable retry waiting: %v", err)
+					}
+					_, endpoint = start(false)
+					deadline := time.Now().Add(20 * time.Second)
+					for time.Now().Before(deadline) {
+						restored := decisionNodeEvent(t, endpoint, seed.RunID, receiver)
+						if len(restored.Deliveries) == 1 && restored.Deliveries[0].Status == "delivered" {
+							outcome := decisionNodeEvent(t, endpoint, seed.RunID, product)
+							attempts, err := storetest.ReadDeliveryAttemptDiagnosticRows(t.Context(), reader, delivery.DeliveryID)
+							count, receiptErr := storetest.CountPipelineEventReceiptStorage(t.Context(), reader, outcome.EventID)
+							if restored.EventID != input.EventID || restored.Deliveries[0].DeliveryID != delivery.DeliveryID ||
+								len(attempts) != 2 || attempts[1].Version != 2 || attempts[1].Closure != "settled" || attempts[1].Outcome != "delivered" ||
+								count != 1 || calls.Load() != wantCalls || errors.Join(err, receiptErr) != nil {
+								t.Fatalf("retry after process death: attempts=%+v receipts=%d calls=%d err=%v", attempts, count, calls.Load(), errors.Join(err, receiptErr))
+							}
+							return
+						}
+						time.Sleep(50 * time.Millisecond)
+					}
+					t.Fatal("the same node was not delivered after restart")
+				}
 				wait := make(chan error, 1)
 				go func() { var b [1]byte; _, err := io.ReadFull(reached, b[:]); wait <- err }()
 				select {
