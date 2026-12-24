@@ -1104,14 +1104,7 @@ units:
   serveapp-selected:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^TestSelectedFork(Receiver.*|Required.*)$'
-    count_mode: count-1
-    environment_ids: *postgres_gateway_empty
-    budget_class: full
-  serveapp-selected-rest:
-    packages:
-      - github.com/division-sh/swarm/internal/serveapp
-    run: '^Test(Selected(Fork($|[^R].*)|Reset.*|Recovery.*|Owner.*)|Issue642.*)$'
+    run: '^Test(SelectedFork(Receiver.*|Required.*|[KTW].*)|Issue642.*)$'
     required_children:
       TestIssue642OrdinaryTimerForkContinuationBothStores: [sqlite, postgres]
       TestIssue642ArmedTimerKeepsDueAcrossSelectedDelayChangeBothStores: [sqlite/1ms, sqlite/1h, postgres/1ms, postgres/1h]
@@ -1122,6 +1115,13 @@ units:
       TestIssue642StagedTimerCorruptionRefusesBeforeActivationBothStores: [sqlite/missing, sqlite/progressed, sqlite/foreign_origin, postgres/missing, postgres/progressed, postgres/foreign_origin]
       TestIssue642SustainedRecurringTimerForkExecutesTwoEffectsBothStores: [sqlite, postgres]
       TestIssue642FutureProviderProcessDeathRecoveryBothStores: [keyed/sqlite, keyed/postgres, minted/sqlite, minted/postgres]
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
+  serveapp-selected-rest:
+    packages:
+      - github.com/division-sh/swarm/internal/serveapp
+    run: '^TestSelected(Fork($|[^KRTW].*)|Reset.*|Recovery.*|Owner.*)$'
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
