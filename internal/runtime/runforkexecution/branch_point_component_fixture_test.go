@@ -39,6 +39,7 @@ import (
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"github.com/google/uuid"
 )
 
@@ -569,6 +570,7 @@ func q1DeploymentComponentSource(t *testing.T, owner SelectedContractExecutionOw
 	result, err := selected.(bus.DeploymentRunCreationCommitOwner).CommitDeploymentRunCreation(ctx, bus.DeploymentRunCreationCommand{
 		RunCreation: durabledata.RunCreationCommand{RunID: runID, Actor: "operator", BundleHash: catalog.BundleHash, Data: durabledata.RunCreationDataEnvelope{Pins: []durabledata.ExplicitPin{{Declaration: ref, VersionID: imported.Candidate.VersionID}}}},
 		Idempotency: apiidempotency.Request{Method: "run.start", Actor: apiidempotency.BearerActor("operator"), Now: at, TTL: time.Hour}, Root: bus.FlowInstanceActivationCommand{Plan: plan},
+		RunPrice: runlifecyclefixture.UncappedSourcePrices(t, ctx, ".").ForRun(runID, "."),
 	})
 	if err != nil || !result.Acknowledged {
 		t.Fatalf("original native deployment: %+v err=%v", result, err)
