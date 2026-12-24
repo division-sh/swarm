@@ -47,6 +47,10 @@ type releaseTurnDetail struct {
 	} `json:"turn"`
 }
 
+func writePausedModelReply(w http.ResponseWriter, n int32) {
+	_ = llmapi.WriteReply(w, llmapi.OpenAICompatible, llmapi.Reply{ID: fmt.Sprint(n), Model: "fixture", Text: "reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1})
+}
+
 func startHandedOffRestartModel(t *testing.T, holdFirstRequest func()) (string, func(string) int) {
 	t.Helper()
 	model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "restart-model-key", func(req llmapi.Request) (llmapi.Reply, error) {

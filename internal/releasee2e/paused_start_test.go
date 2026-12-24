@@ -13,8 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/division-sh/swarm/internal/runtime/genericschedule"
-	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
+	"github.com/google/uuid"
 )
 
 func pausedControl(t *testing.T, spec releaseProcessSpec, p *releaseServeProcess, args ...string) string {
@@ -73,7 +72,7 @@ func TestPausedStartupBothStores(t *testing.T) {
 						fmt.Fprint(w, `{"error":{"message":"provider refused","type":"invalid_request_error","code":"invalid_api_key"}}`)
 						return
 					}
-					_ = llmapi.WriteReply(w, llmapi.OpenAICompatible, llmapi.Reply{ID: fmt.Sprint(n), Model: "fixture", Text: "reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1})
+					writePausedModelReply(w, n)
 				}))
 				t.Cleanup(model.Close)
 				dir := filepath.Join(root, backend, cause.name)
@@ -398,6 +397,40 @@ func TestPausedStartupRuntimeReplacementBothStores(t *testing.T) {
 	}
 }
 
+// Match the public event.list JSON against each run.get clock coordinate.
+// The event timestamp is its due time, not the later delivery time.
+func pausedDueTicks(events []fullLifecycleEvent, clock map[string]any, next, until time.Time, cadence time.Duration, delivered bool) (int, bool, error) {
+	activation, _ := clock["activation_id"].(string)
+	if activation == "" || next.IsZero() || next.After(until) {
+		return 0, false, fmt.Errorf("invalid clock window: %q %s..%s", activation, next, until)
+	}
+	ticks := map[time.Time]fullLifecycleEvent{}
+	for _, e := range events {
+		if e.EventName != "poll.tick" {
+			continue
+		}
+		at := e.CreatedAt.UTC()
+		if _, exists := ticks[at]; exists {
+			return 0, false, fmt.Errorf("duplicate poll.tick at %s", at)
+		}
+		ticks[at] = e
+	}
+	for due := next.UTC(); !due.After(until); due = due.Add(cadence) {
+		e, ok := ticks[due]
+		if !ok {
+			return len(ticks), false, nil
+		}
+		name := "swarm:generic-schedule-occurrence:" + activation + "\x1f" + due.Truncate(time.Microsecond).Format(time.RFC3339Nano)
+		if e.EventID != uuid.NewSHA1(uuid.NameSpaceOID, []byte(name)).String() {
+			return 0, false, fmt.Errorf("wrong poll.tick identity at %s: %s", due, e.EventID)
+		}
+		if delivered && (len(e.Deliveries) != 1 || e.Deliveries[0].Status != "delivered" || e.Deliveries[0].RetryCount != 0) {
+			return len(ticks), false, nil
+		}
+	}
+	return len(ticks), true, nil
+}
+
 func TestPausedStartupClockCatchUpBothStores(t *testing.T) {
 	base := goldenReleaseRoot(t)
 	binary := buildReleaseBinary(t, base)
@@ -458,18 +491,8 @@ func TestPausedStartupClockCatchUpBothStores(t *testing.T) {
 				if err != nil {
 					return false, err
 				}
-				seen := map[string]bool{}
-				for _, event := range events {
-					if event.EventName == "poll.tick" {
-						seen[event.EventID] = true
-					}
-				}
-				for due := next; !due.After(until); due = due.Add(cadence) {
-					if !seen[genericschedule.OccurrenceEventID(fmt.Sprint(clock["activation_id"]), due)] {
-						return false, nil
-					}
-				}
-				return countFullLifecycleEvents(events, "platform.stage_timer") == 1, nil
+				_, complete, err := pausedDueTicks(events, clock, next, until, cadence, false)
+				return complete && countFullLifecycleEvents(events, "platform.stage_timer") == 1, err
 			}); err != nil {
 				t.Fatalf("missing tick between %s and %s (continued %s): %v", next, until, nextHeld, err)
 			}
