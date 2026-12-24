@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,10 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/division-sh/swarm/internal/operatorread"
-	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
-	"github.com/division-sh/swarm/internal/runtime/engine"
-	"github.com/division-sh/swarm/internal/runtime/joinruntime"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 	"github.com/division-sh/swarm/tests/support/testutil/telegramapi"
 )
@@ -257,11 +254,10 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 	t.Logf("partial-feed cut reached before %s: cursor=%d/%d owed=%d status=%s", arm, feed.Cursor, feed.Cardinality, feed.Owed, feed.Status)
 	before := s.checkpoint(retry, dead, second)
 	joinStage, joinBefore := s.readRetainedJoin(joinEntity)
-	firstResult, err := joinBefore.Results()
-	if err != nil || joinStage != "joining" || joinBefore.Status != joinruntime.StatusOpen || joinBefore.JoinRef().StageEntry().EventID != joinEntry ||
-		!reflect.DeepEqual(joinBefore.Missing(), []string{"b"}) || !reflect.DeepEqual(firstResult, []any{"a-reply"}) ||
+	if joinStage != "joining" || joinBefore.Status != "open" || joinBefore.EntryEvent != joinEntry || joinBefore.OutcomeFired ||
+		!reflect.DeepEqual(joinBefore.Members, []string{"a", "b"}) || len(joinBefore.Outputs) != 1 || joinBefore.Outputs["a"].Value != "a-reply" ||
 		joinBefore.DeadlineAt.Sub(joinBefore.ArmedAt) != time.Hour {
-		t.Fatalf("want one of two join members at the cut: stage=%s join=%s results=%v err=%v", joinStage, joinedJSON(joinBefore), firstResult, err)
+		t.Fatalf("want one of two join members at the cut: stage=%s join=%s", joinStage, joinBefore.Raw)
 	}
 	t.Logf("all eight populations witnessed before %s: cursor=%d/100 owed=%d run=%s card=%s session=%s", arm, feed.Cursor, feed.Owed, s.runID, s.card.CardID, s.session.SessionID)
 	switch arm {
@@ -319,8 +315,8 @@ func runJoinedRetainedState(t *testing.T, binary, root string, store goldenStore
 		if got := s.stableCheckpoint(retry, dead); !reflect.DeepEqual(before, got) {
 			t.Fatalf("retained identities/state changed while paused:\nbefore=%s\nafter=%s", before, got)
 		}
-		if stage, got := s.readRetainedJoin(joinEntity); stage != joinStage || !reflect.DeepEqual(joinBefore, got) {
-			t.Fatalf("half-full join changed while paused: before=%s after=%s stage=%s", joinedJSON(joinBefore), joinedJSON(got), stage)
+		if stage, got := s.readRetainedJoin(joinEntity); stage != joinStage || got.Bucket != joinBefore.Bucket || got.Key != joinBefore.Key || !bytes.Equal(joinBefore.Raw, got.Raw) {
+			t.Fatalf("half-full join changed while paused: before=%s after=%s stage=%s", joinBefore.Raw, got.Raw, stage)
 		}
 	}
 	assertParked()
@@ -628,40 +624,88 @@ func (s *joinedRetainedScenario) waitReceiver(eventID, subscriber, kind, status 
 	return matched
 }
 
-func (s *joinedRetainedScenario) readRetainedJoin(entityID string) (string, joinruntime.Activation) {
-	s.t.Helper()
-	var raw json.RawMessage
-	if err := s.process.rpc.call(s.ctx, "entity.get", map[string]any{"run_id": s.runID, "entity_id": entityID}, &raw); err != nil {
-		s.t.Fatal(err)
-	}
-	var entity operatorread.OperatorEntityFull
-	if err := canonicaljson.DecodePreservingNumberLexemes(raw, &entity); err != nil || entity.Entity.RunID != s.runID || entityID == "" || entity.Entity.EntityID != entityID || entity.Entity.CurrentState == nil {
-		s.t.Fatalf("join entity %s: %+v err=%v", entityID, entity.Entity, err)
-	}
-	carrier, err := engine.StateCarrierFromPersisted(entity.Fields, entity.Bookkeeping, entity.Accumulated)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	joins, err := joinruntime.List(carrier.StateBuckets)
-	if err != nil || len(joins) != 1 {
-		s.t.Fatalf("join entity %s: joins=%+v err=%v", entityID, joins, err)
-	}
-	return *entity.Entity.CurrentState, joins[0]
+type joinedActivationReadback struct {
+	TimerHandle             struct{ Join json.RawMessage } `json:"timer_handle"`
+	Members                 []string                       `json:"members"`
+	MemberCount             *int                           `json:"member_count"`
+	Outputs                 map[string]struct{ Hash, Value string }
+	Status                  string
+	ArmedAt                 time.Time       `json:"armed_at"`
+	DeadlineAt              time.Time       `json:"deadline_at"`
+	CloseReason             string          `json:"close_reason"`
+	OutcomeFired            bool            `json:"outcome_fired"`
+	Bucket, Key, EntryEvent string          `json:"-"`
+	Raw                     json.RawMessage `json:"-"`
 }
 
-func (s *joinedRetainedScenario) requireRetainedJoinComplete(entityID, subscriber string, before joinruntime.Activation) {
+func (s *joinedRetainedScenario) readRetainedJoin(entityID string) (string, joinedActivationReadback) {
+	s.t.Helper()
+	var entity struct {
+		Entity struct {
+			RunID        string  `json:"run_id"`
+			EntityID     string  `json:"entity_id"`
+			CurrentState *string `json:"current_state"`
+		}
+		Accumulated map[string]json.RawMessage
+	}
+	if err := s.process.rpc.call(s.ctx, "entity.get", map[string]any{"run_id": s.runID, "entity_id": entityID}, &entity); err != nil ||
+		entity.Entity.RunID != s.runID || entityID == "" || entity.Entity.EntityID != entityID || entity.Entity.CurrentState == nil {
+		s.t.Fatalf("join entity %s: %+v err=%v", entityID, entity.Entity, err)
+	}
+	var result joinedActivationReadback
+	for bucket, raw := range entity.Accumulated {
+		if !strings.HasPrefix(bucket, "handler_joins:") {
+			continue
+		}
+		var node struct {
+			Joins map[string]json.RawMessage `json:"handler_joins"`
+		}
+		if err := json.Unmarshal(raw, &node); err != nil || node.Joins == nil {
+			s.t.Fatalf("join bucket %q: %s err=%v", bucket, raw, err)
+		}
+		for key, activation := range node.Joins {
+			if result.Raw != nil || key == "" {
+				s.t.Fatalf("want one identified activation at %s: %v", entityID, entity.Accumulated)
+			}
+			if err := json.Unmarshal(activation, &result); err != nil {
+				s.t.Fatalf("join activation: %s err=%v", activation, err)
+			}
+			result.Bucket, result.Key, result.Raw = bucket, key, activation
+		}
+	}
+	var ref struct {
+		StageEntry struct {
+			RunID    string `json:"run_id"`
+			EntityID string `json:"entity_id"`
+			EventID  string `json:"event_id"`
+		} `json:"stage_entry"`
+	}
+	if err := json.Unmarshal(result.TimerHandle.Join, &ref); err != nil || ref.StageEntry.RunID != s.runID || ref.StageEntry.EntityID != entityID ||
+		ref.StageEntry.EventID == "" || result.MemberCount != nil || result.Outputs == nil {
+		s.t.Fatalf("join reference or activation missing: %s err=%v", result.Raw, err)
+	}
+	for member, output := range result.Outputs {
+		if output.Hash == "" || !slices.Contains(result.Members, member) {
+			s.t.Fatalf("join output has no identified member or hash: %s", result.Raw)
+		}
+	}
+	result.EntryEvent = ref.StageEntry.EventID
+	return *entity.Entity.CurrentState, result
+}
+
+func (s *joinedRetainedScenario) requireRetainedJoinComplete(entityID, subscriber string, before joinedActivationReadback) {
 	s.t.Helper()
 	if err := pollReleaseCondition(s.ctx, 10*time.Millisecond, func() (bool, error) {
 		stage, after := s.readRetainedJoin(entityID)
-		if !after.JoinRef().Equal(before.JoinRef()) || !after.DeadlineAt.Equal(before.DeadlineAt) {
-			return false, fmt.Errorf("original join replaced: before=%s after=%s", joinedJSON(before), joinedJSON(after))
+		if after.Bucket != before.Bucket || after.Key != before.Key || !bytes.Equal(after.TimerHandle.Join, before.TimerHandle.Join) || !after.DeadlineAt.Equal(before.DeadlineAt) {
+			return false, fmt.Errorf("original join replaced: before=%s after=%s", before.Raw, after.Raw)
 		}
 		if !after.OutcomeFired {
 			return false, nil
 		}
-		results, err := after.Results()
-		if err != nil || stage != "done" || after.CloseReason != joinruntime.CloseReasonComplete || !reflect.DeepEqual(results, []any{"a-reply", "b-reply"}) {
-			return false, fmt.Errorf("want one completed two-member join: stage=%s join=%s results=%v err=%v", stage, joinedJSON(after), results, err)
+		if stage != "done" || after.Status != "closed" || after.CloseReason != "complete" || !reflect.DeepEqual(after.Members, before.Members) ||
+			len(after.Outputs) != 2 || after.Outputs["a"] != before.Outputs["a"] || after.Outputs["b"].Value != "b-reply" {
+			return false, fmt.Errorf("want one completed two-member join: stage=%s join=%s", stage, after.Raw)
 		}
 		return true, nil
 	}); err != nil {
