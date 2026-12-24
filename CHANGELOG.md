@@ -22,6 +22,8 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   off after 120 seconds with `anthropic`, `openai_compatible` and
   `openai_responses`, and after one hour with `claude_cli`. Now only the agent's
   `turn_timeout`, or a value you set in `llm.claude_cli.timeout`, limits it.
+- Another program may look into the SQLite database while Swarm runs. Until now
+  that could lose confirmed messages at the next kill, or end the server.
 
 ## [Unreleased]
 
