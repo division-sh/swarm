@@ -1,6 +1,16 @@
 package startupownership
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
+
+type selectedAgentCommitObserverKey struct{}
+
+// WithSelectedAgentCommitObserverForTest observes an acknowledged native commit without replacing its grant.
+func WithSelectedAgentCommitObserverForTest(ctx context.Context, observe func(string)) context.Context {
+	return context.WithValue(ctx, selectedAgentCommitObserverKey{}, observe)
+}
 
 // GenerationGrantFaultProbeForTest observes/refuses calls on a native grant. It
 // cannot replace evidence, a session, or any successful native transition.
