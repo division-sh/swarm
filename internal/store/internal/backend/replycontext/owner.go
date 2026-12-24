@@ -250,6 +250,20 @@ func (s *ReplySQLiteOwner) LoadWithinTransaction(ctx context.Context, tx *sql.Tx
 	return loadSQLiteReplyContext(ctx, tx, id)
 }
 
+// ReadReplyContextInTx reads an exact reply without claiming or changing it.
+func ReadReplyContextInTx(ctx context.Context, tx *sql.Tx, id string, postgres bool) (runtimereplycontext.Record, error) {
+	if err := ctx.Err(); err != nil {
+		return runtimereplycontext.Record{}, err
+	}
+	if tx == nil {
+		return runtimereplycontext.Record{}, fmt.Errorf("load retained reply context: transaction is required")
+	}
+	if postgres {
+		return loadPostgresReplyContext(ctx, tx, id, false)
+	}
+	return loadSQLiteReplyContext(ctx, tx, id)
+}
+
 func loadSQLiteReplyContext(ctx context.Context, db replyContextSQL, id string) (runtimereplycontext.Record, error) {
 	return scanReplyContext(db.QueryRowContext(ctx, sqliteReplyContextSelect+` WHERE reply_context_id = ?`, strings.TrimSpace(id)))
 }

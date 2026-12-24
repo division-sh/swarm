@@ -78,7 +78,7 @@ func TestForkPointSchemaClosedArmsBothStores(t *testing.T) {
 				t.Fatalf("state revision lineage refused: %v", err)
 			}
 			t.Run("activity_reply_live_parents", func(t *testing.T) {
-				verifyActivityReplyLiveParents(t, db, sourceRunID, deploymentRunID, eventID)
+				verifyActivityReplyLiveParents(t, db, backend, sourceRunID, deploymentRunID, eventID)
 			})
 			for _, invalid := range []struct {
 				name, kind string

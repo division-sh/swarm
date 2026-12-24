@@ -20,6 +20,7 @@ import (
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/store/storetest"
+	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil"
 	"github.com/google/uuid"
 	"go.mau.fi/whatsmeow/types"
@@ -27,16 +28,16 @@ import (
 
 func TestServedWhatsAppLaunchedProcessDeathBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, activity := range []bool{false, true} {
-			kind := "inbox_delivery"
-			if activity {
-				kind = "authored_activity"
-			}
+		for _, kind := range []string{"inbox_delivery", "authored_activity", "authored_activity_with_reply"} {
 			t.Run(backend+"/"+kind, func(t *testing.T) {
+				activity, withReply := kind != "inbox_delivery", kind == "authored_activity_with_reply"
 				isolateCLIAPIConfigEnv(t)
 				t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
 				peer := newServeNativeProtocolPeer(t)
 				opts, location := servedNativeProcessOptions(t, backend)
+				if withReply {
+					opts.SourceRoot = nativeActivityReplySource(t, opts.SourceRoot)
+				}
 				process := startServedNativeSDKProcess(t, opts, peer)
 				endpoint := process.endpoint(t) + "/v1/rpc"
 				t.Cleanup(func() {
@@ -61,7 +62,18 @@ func TestServedWhatsAppLaunchedProcessDeathBothStores(t *testing.T) {
 				peer.mu.Lock()
 				peer.withholdAck = text
 				peer.mu.Unlock()
-				if activity {
+				if withReply {
+					ctx, cancel := context.WithCancel(t.Context())
+					joined := make(chan struct{})
+					go func(endpoint, bundleHash string) {
+						defer close(joined)
+						_ = interruptedPublicationHTTP(ctx, endpoint, "event.publish", map[string]any{
+							"event_name": "request.started", "bundle_hash": bundleHash,
+							"payload": map[string]any{"account_id": "15551234571@s.whatsapp.net", "request_id": text}, "idempotency_key": "native-activity-reply-cut",
+						})
+					}(endpoint, servedEventPublishFixtureBundleHash(t, opts.SourceRoot))
+					defer func() { cancel(); <-joined }()
+				} else if activity {
 					message, _, _ := peer.customerMessage(text, "PROCESS_DEATH_CUSTOMER")
 					peer.sendEncryptedFrame(message)
 				} else {
@@ -74,7 +86,8 @@ func TestServedWhatsAppLaunchedProcessDeathBothStores(t *testing.T) {
 				if activity {
 					original = readServedNativeActivityAttempt(t, backend, location, message.ID)
 					if original.Status != pipeline.ActivityAttemptStatusStarted || original.Tool != "whatsapp.send_text" || original.Attempt != 1 ||
-						original.StartedAt.IsZero() || original.CompletedAt != nil || original.ResultEventID != "" || original.Failure != nil {
+						original.StartedAt.IsZero() || original.CompletedAt != nil || original.ResultEventID != "" || original.Failure != nil ||
+						(original.ReplyContextID != "") != withReply {
 						t.Fatal("unconfirmed provider acceptance lost its sole started activity journal", original)
 					}
 					frozenRequest = readServedNativeFrozenActivityRequest(t, endpoint, message, original)
@@ -131,6 +144,37 @@ func TestServedWhatsAppLaunchedProcessDeathBothStores(t *testing.T) {
 			})
 		}
 	}
+}
+
+func nativeActivityReplySource(t *testing.T, nativeRoot string) string {
+	t.Helper()
+	root := canonicalrouting.CopyRootReplyBoundary(t, false, true)
+	copyReleaseFixtureTree(t, filepath.Join(nativeRoot, "whatsapp"), filepath.Join(root, "whatsapp"))
+	policy, err := os.ReadFile(filepath.Join(nativeRoot, "policy.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowValidationFixtureFile(t, filepath.Join(root, "policy.yaml"), string(policy))
+	path := filepath.Join(root, "schema.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowValidationFixtureFile(t, path, strings.NewReplacer(
+		"inputs: [request.started, request.stop]", "inputs: [request.started, request.stop, inbound.whatsapp.raw, inbound.whatsapp.message]",
+		"outputs: [request.finished]", "outputs: [request.finished, inbound.whatsapp.message, provider.replied]",
+	).Replace(string(raw)))
+	writeWorkflowValidationFixtureFile(t, filepath.Join(root, "nodes.yaml"), `stop-node:
+  request.stop: {advances_to: done}
+provider-node:
+  provider.requested:
+    activity:
+      id: customer_reply
+      tool: whatsapp.send_text
+      input: {account: policy.operator_account, destination: payload.account_id, text: payload.request_id}
+  customer_reply.failed: {}
+`)
+	return root
 }
 
 func readServedNativeActivityAttempt(t *testing.T, backend, location, messageID string) pipeline.ActivityAttemptRecord {
