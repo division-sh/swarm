@@ -26,6 +26,8 @@ func TestWorkflowTimerCauseReplayFlowActivationGateBothStores(t *testing.T) {
 			t.Run(backend+"/"+state, func(t *testing.T) {
 				recurring := state == "advanced" || state == "advanced_cancelled"
 				f := newReceiverConfigActivationFixtureWithTimer(t, backend, false, false, true, recurring)
+				// The occurrence must be due after the actual construction write.
+				f.bundle.Semantics.Timers[0].Delay = "1us"
 				f.constructKeylessRoot(t)
 				req := f.request("timer-business-key", "ti-timer-replay", "committed")
 				req.OccurredAt = time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Microsecond)
@@ -38,7 +40,12 @@ func TestWorkflowTimerCauseReplayFlowActivationGateBothStores(t *testing.T) {
 					t.Fatalf("real flow activation creation: %+v, %v", result, err)
 				}
 				reader := f.store.(pipeline.WorkflowTimerActivationPersistence)
-				initial := plan.Lifecycle.Timers[0].Activation
+				planned := plan.Lifecycle.Timers[0].Activation
+				initial, found, err := reader.LoadWorkflowTimerActivation(f.ctx, planned.Ref.ActivationID)
+				if err != nil || !found || initial.Ref != planned.Ref || initial.CreatedAt.Before(planned.CreatedAt) ||
+					initial.FireAt.Sub(initial.CreatedAt) != time.Microsecond {
+					t.Fatalf("committed arm disagrees with its construction: %+v, %v, %v", initial, found, err)
+				}
 				if state == "fired" || recurring {
 					source := semanticview.Wrap(f.bundle)
 					descriptors, err := runtimepkg.AuthorActivityEventDescriptors(source)

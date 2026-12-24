@@ -39,6 +39,7 @@ const (
 type WorkflowTimerMutation struct {
 	Kind        WorkflowTimerMutationKind
 	Activation  WorkflowTimerActivation
+	ArmOnEntry  bool
 	CancelCause WorkflowTimerCancelCause
 	CancelledAt time.Time
 }
@@ -192,6 +193,10 @@ func (p WorkflowLifecycleMutationPlan) Validate(runID string, route runtimeflowi
 	for index, mutation := range p.Timers {
 		if err := mutation.Validate(runID, route, entityID); err != nil {
 			return fmt.Errorf("timer mutation %d: %w", index, err)
+		}
+		if mutation.ArmOnEntry && (mutation.Kind != WorkflowTimerMutationInsert || p.StageEntry == nil ||
+			mutation.Activation.Ref.Cause == timeridentity.WorkflowTimerActivationCauseEvent || mutation.Activation.SourceTimerID != "") {
+			return fmt.Errorf("stage timer arm requires a new stage entry")
 		}
 		id := mutation.Activation.Ref.ActivationID
 		if previous, exists := seen[id]; exists {
@@ -626,7 +631,10 @@ func (pc *PipelineCoordinator) planWorkflowTimerEffect(ctx context.Context, runI
 			}
 			continue
 		}
-		plan.Timers = append(plan.Timers, WorkflowTimerMutation{Kind: WorkflowTimerMutationInsert, Activation: activation})
+		plan.Timers = append(plan.Timers, WorkflowTimerMutation{
+			Kind: WorkflowTimerMutationInsert, Activation: activation,
+			ArmOnEntry: declaration.StageOwned && cause.Kind != workflowTimerCauseEvent,
+		})
 	}
 	return nil
 }

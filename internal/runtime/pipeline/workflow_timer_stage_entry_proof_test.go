@@ -31,7 +31,8 @@ type stageTimerEntryProof struct {
 }
 
 func newStageTimerEntryProof(t *testing.T, backend string, open pipelineDeliveryNativeOpenerForTest) *stageTimerEntryProof {
-	return newStageTimerEntryVariantProof(t, backend, "1h", "advance", open)
+	// A backdated trigger no longer makes a newly entered stage overdue.
+	return newStageTimerEntryVariantProof(t, backend, "1us", "advance", open)
 }
 
 func newStageTimerEntryVariantProof(t *testing.T, backend, delay, action string, open pipelineDeliveryNativeOpenerForTest) *stageTimerEntryProof {
@@ -191,7 +192,7 @@ func VerifyStageTimerConnectedEntryUsesOriginalPublicationBothStoresForTest(t *t
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, action := range []string{"connected_qualified", "connected_renamed"} {
 			t.Run(backend+"/"+action, func(t *testing.T) {
-				f := newStageTimerEntryVariantProof(t, backend, "1h", action, open)
+				f := newStageTimerEntryVariantProof(t, backend, "1us", action, open)
 				constructNativePipelineScenarioForTest(t, f.fixture, f.pc, f.ctx, "producer")
 				run := correlation.RunIDFromContext(f.ctx)
 				kind := "producer/enter.s2"
@@ -430,7 +431,7 @@ func VerifyStageTimerSiblingApplicabilityBothStoresForTest(t *testing.T, open pi
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, action := range []string{"self", "emit_only", "public"} {
 			t.Run(backend+"/"+action, func(t *testing.T) {
-				f := newStageTimerEntryVariantProof(t, backend, "1h", action, open)
+				f := newStageTimerEntryVariantProof(t, backend, "1us", action, open)
 				public := action == "public" || action == "emit_only"
 				accepted := f.fireAtCut(!public, public)
 				f.enter("s2")

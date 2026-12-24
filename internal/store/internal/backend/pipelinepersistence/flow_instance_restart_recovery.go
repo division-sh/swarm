@@ -24,6 +24,14 @@ func recoverInstanceRestartLifecycleTx(ctx context.Context, tx *sql.Tx, attempt 
 		if err != nil {
 			return result, err
 		}
+		if found && timer.ArmOnEntry {
+			delay := timer.Activation.FireAt.Sub(timer.Activation.CreatedAt)
+			timer.Activation.CreatedAt = actual.CreatedAt
+			timer.Activation.FireAt = actual.CreatedAt.Add(delay)
+			if err := actual.ValidateCauseReplay(timer.Activation); err != nil {
+				return result, err
+			}
+		}
 		if !found || !sameWorkflowEngineTimerCancellationTarget(actual, timer.Activation) {
 			return result, fmt.Errorf("instance restart lost its exact committed initial timer")
 		}

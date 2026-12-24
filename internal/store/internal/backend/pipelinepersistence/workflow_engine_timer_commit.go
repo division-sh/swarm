@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,35 @@ import (
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
 	privaterunforkrevision "github.com/division-sh/swarm/internal/store/internal/backend/runforkrevision"
 )
+
+// Keep the prepared command intact for publication and transaction retries.
+// Only the successful write supplies the clock for a new stage arm.
+func armStageEntryTimers(ctx context.Context, tx *sql.Tx, postgres bool, plan runtimepipeline.WorkflowLifecycleMutationPlan) (runtimepipeline.WorkflowLifecycleMutationPlan, error) {
+	var entered time.Time
+	for i, mutation := range plan.Timers {
+		if !mutation.ArmOnEntry {
+			continue
+		}
+		if entered.IsZero() {
+			plan.Timers = slices.Clone(plan.Timers)
+			entered = time.Now().UTC().Truncate(time.Microsecond)
+		}
+		arm := mutation.Activation
+		delay := arm.FireAt.Sub(arm.CreatedAt)
+		stored, found, err := loadWorkflowEngineTimerActivation(ctx, tx, postgres, arm.Ref)
+		if err != nil {
+			return plan, err
+		}
+		arm.CreatedAt = entered
+		if found {
+			// Replay checks the original delay and all other immutable facts below.
+			arm.CreatedAt = stored.CreatedAt
+		}
+		arm.FireAt = arm.CreatedAt.Add(delay)
+		plan.Timers[i].Activation = arm
+	}
+	return plan, nil
+}
 
 func commitWorkflowEngineTimerMutation(
 	ctx context.Context,
