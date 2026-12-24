@@ -20,6 +20,7 @@ import (
 // SelectedForkRecoveryEnvironment is supplied by serve composition, never
 // reconstructed from a selected run's loaded runtime.
 type SelectedForkRecoveryEnvironment struct {
+	HoldRecovery       bool
 	SourceLoader       SelectedContractSourceLoader
 	SourceInspector    SelectedContractSourceInspector
 	AgentRuntime       SelectedContractAgentRuntimeOptions
@@ -31,6 +32,8 @@ type SelectedForkRecoveryEnvironment struct {
 type SelectedContractSourceInspector interface {
 	InspectRunForkSelectedContractSourceForRequest(context.Context, SelectedContractSourceLoadRequest) (LoadedSelectedContractSource, error)
 }
+
+var ErrHeldForkRecovery = errors.New("paused startup deferred selected fork recovery")
 
 // RecoverSelectedForkContexts classifies durable bindings before admitting
 // preparation. Executable handoffs run only after the inventory lock is released.
@@ -84,6 +87,13 @@ func (o SelectedContractExecutionOwner) RecoverSelectedForkContexts(ctx context.
 	entries, err := ports.fork.ListSelectedForkRecoveryEntries(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// A paused boot can certify an empty inventory without executing any
+	// recovery. With predecessors, leave the bound owner unreconciled.
+	if environment.HoldRecovery && len(entries) != 0 {
+		contexts.held = true
+		admissionFailed = false
+		return nil, nil
 	}
 	contexts.mu.Unlock()
 	locked = false

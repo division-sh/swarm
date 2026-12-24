@@ -117,7 +117,7 @@ func (s *processLifecycleSupervisor) continueRunRuntime(ctx context.Context, req
 	}
 	result, err := current.RunControl.ContinueDeferred(ctx, req)
 	if err != nil {
-		if runcontrol.IsNotPausedOnly(err) {
+		if runcontrol.IsNotPausedOnly(err) && !current.RuntimeIngress.RestartRequired() {
 			return s.recheckPausedRunHandlersLocked(ctx, lease, req.RunID, availability.RootReference, currentSources.Revision)
 		}
 		return result, errors.Join(err, lease.Done())
@@ -201,6 +201,11 @@ func (s *processLifecycleSupervisor) finishContinuedRun(lease *worklifetime.Leas
 	if use.Runtime() == nil || use.Runtime().RunControl == nil {
 		stage = "acquire_recovery"
 		err = errors.New("continued run has no loaded recovery owner")
+		return
+	}
+	// Continue committed the run state. The next process owns recovery and
+	// wakeups when this process has not released its startup claims.
+	if use.Runtime().RuntimeIngress.RestartRequired() {
 		return
 	}
 	stage = "attach_live_fork"
