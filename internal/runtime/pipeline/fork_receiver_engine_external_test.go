@@ -422,8 +422,9 @@ WHERE es.run_id=$1 AND es.entity_id=$2 AND es.flow_instance='consumer'`, claim.R
 				}
 				beforeRetirement := readForkEngineExecutionProof(t, forkCtx, selected, proofRequest)
 				var ended runfork.ForkOperationRecord
+					const refusedActivation = runfork.ForkActivateChild + "; " + runfork.ForkCheckEarlierWork
 				if missing {
-					ended = requireEndedPipelineFork(t, forkCtx, selected, family, request.ForkOperation.OperationID, runID, claim.RunID(), beforeRetirement)
+						ended = requireEndedPipelineFork(t, forkCtx, selected, family, request.ForkOperation.OperationID, runID, claim.RunID(), refusedActivation, beforeRetirement)
 				}
 				cancel()
 				// Delivery terminality is not run failure. Explicit process retirement
@@ -452,7 +453,7 @@ WHERE es.run_id=$1 AND es.entity_id=$2 AND es.flow_instance='consumer'`, claim.R
 					t.Fatalf("process retirement changed the recoverable predecessor into business failure: %+v", retiredProof)
 				}
 				if missing {
-					again := requireEndedPipelineFork(t, cleanupCtx, selected, family, request.ForkOperation.OperationID, runID, claim.RunID(), retiredProof)
+						again := requireEndedPipelineFork(t, cleanupCtx, selected, family, request.ForkOperation.OperationID, runID, claim.RunID(), refusedActivation, retiredProof)
 					if !reflect.DeepEqual(ended, again) {
 						t.Fatalf("retirement changed the failed fork key: before=%+v after=%+v", ended, again)
 					}
