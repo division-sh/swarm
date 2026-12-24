@@ -443,6 +443,13 @@ func TestEffectiveCLITimeoutForConfigIgnoresRetiredEnvAndPreservesActorFloor(t *
 	if got := effectiveCLITimeoutForConfig(globalActorCtx, cfg); got != 300*time.Second {
 		t.Fatalf("timeout for global/no-entity actor = %v, want floor", got)
 	}
+	agentCall := runtimeeffects.Attempt{Authority: runtimeeffects.Authority{Kind: runtimeeffects.AuthorityNormalAgent}}
+	if got := claudeCallTimeout(globalActorCtx, cfg, agentCall); got != 45*time.Second {
+		t.Fatalf("model call of a global/no-entity agent = %v, want config timeout", got)
+	}
+	if got := claudeCallTimeout(globalActorCtx, &config.Config{}, agentCall); got != 0 {
+		t.Fatalf("model call of a global/no-entity agent without a set timeout = %v, want none", got)
+	}
 
 	entityActorCtx := runtimeactors.WithActor(unmanagedLLMTestContext(), runtimeactors.AgentConfig{ExecutionMode: "live", ID: "entity-agent", EntityID: "customer-1"})
 	if got := effectiveCLITimeoutForConfig(entityActorCtx, cfg); got != 45*time.Second {

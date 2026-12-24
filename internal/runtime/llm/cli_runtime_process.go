@@ -334,11 +334,14 @@ func readStreamLines(rc io.ReadCloser, monitor MonitorTurnWriter, stderr bool) [
 	return lines
 }
 
-// claudeCallTimeout is zero, meaning no bound, for an agent's call unless
-// llm.claude_cli.timeout is set. The startup probe and fork chat stay bounded.
+// claudeCallTimeout is llm.claude_cli.timeout as set for an agent's call, and
+// zero, meaning no bound, if it isn't set. Other calls stay bounded.
 func claudeCallTimeout(ctx context.Context, cfg *config.Config, attempt runtimeeffects.Attempt) time.Duration {
-	if isAgentModelCall(attempt) && (cfg == nil || cfg.LLM.ClaudeCLI.Timeout <= 0) {
-		return 0
+	if isAgentModelCall(attempt) {
+		if cfg == nil {
+			return 0
+		}
+		return max(cfg.LLM.ClaudeCLI.Timeout, 0)
 	}
 	return effectiveCLITimeoutForConfig(ctx, cfg)
 }
