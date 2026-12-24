@@ -883,7 +883,7 @@ func requireChangedStandingColdStartMatrix(t *testing.T, opts cliapp.ServeOption
 		{name: "source revision three", apply: func(t *testing.T) {
 			writeStandingCandidateFile(t, manifestPath, strings.Replace(string(baseManifest), `version: "1.0.0"`, `version: "1.0.3"`, 1))
 		}},
-		{name: "standing changed to non-standing", wantStrand: []string{"instance telegram-chat/", "stage_removed (pending)", "field_value_incompatible"}, apply: func(t *testing.T) {
+		{name: "standing changed to non-standing", wantStrand: []string{"`telegram-chat` can't be taken out", "one instance of it, telegram-chat/", "Put it back at telegram-chat/schema.yaml"}, apply: func(t *testing.T) {
 			removeConnectedReceiver(t)
 			var schema map[string]any
 			if err := yaml.Unmarshal(baseFlowSchema, &schema); err != nil {

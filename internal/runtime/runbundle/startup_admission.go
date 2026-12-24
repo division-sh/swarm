@@ -79,34 +79,11 @@ func admitPinnedSources(ctx context.Context, reader UpgradeReader, candidate sem
 	}
 	var blockers []UpgradeBlocker
 	for _, available := range availabilities {
-		if !available.Available() {
-			return nil, fmt.Errorf("bundle upgrade source unavailable: %s", available.DetailString())
-		}
-		// Serve moves a paused run only when the candidate serves its landing scope.
-		if available.Status == string(runlifecycle.StatePaused) && (available.LandingFlowPath == "" || !landingScopes[available.LandingFlowPath]) {
-			continue
-		}
-		current := plan.Sources[available.BundleHash]
-		if current == nil {
-			current, err = load(ctx, available.RootReference)
-			if err != nil {
-				return nil, runtimefailures.Wrap(runtimefailures.ClassDependencyUnavailable, "pinned_source_reader_unavailable", "run-bundle", "admit_sources", nil, err)
-			}
-		}
-		before, err := upgradeSourceReference(current)
-		if err != nil || before != available.RootReference {
-			return nil, runtimefailures.Wrap(runtimefailures.ClassSchemaInvalid, "pinned_source_hash_invalid", "run-bundle", "admit_sources", nil, errors.Join(fmt.Errorf("bundle upgrade source differs from run %s", available.RunID), err))
-		}
-		plan.Sources[available.BundleHash] = current
-		moved := available.BundleHash != hash
-		stranded, err := checkRunUpgrade(ctx, reader, current, candidate, available.RunID, hash, moved, observeOpen)
+		stranded, err := plan.inspectRun(ctx, reader, candidate, load, available, landingScopes[available.LandingFlowPath], observeOpen)
 		if err != nil {
 			return nil, err
 		}
 		blockers = append(blockers, stranded...)
-		if moved {
-			plan.Runs[available.RunID] = available.BundleHash
-		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -168,6 +145,35 @@ type UpgradeState struct {
 	Events             []events.Event
 }
 
+func (p *UpgradePlan) inspectRun(ctx context.Context, reader UpgradeReader, candidate semanticview.Source, load func(context.Context, sourceartifact.RootAdmissionReference) (semanticview.Source, error), available Availability, servesLanding, observeOpen bool) ([]UpgradeBlocker, error) {
+	if !available.Available() {
+		return nil, fmt.Errorf("bundle upgrade source unavailable: %s", available.DetailString())
+	}
+	// Serve moves a paused run only when the candidate serves its landing scope.
+	if available.Status == string(runlifecycle.StatePaused) && (available.LandingFlowPath == "" || !servesLanding) {
+		return nil, nil
+	}
+	current := p.Sources[available.BundleHash]
+	if current == nil {
+		var err error
+		current, err = load(ctx, available.RootReference)
+		if err != nil {
+			return nil, runtimefailures.Wrap(runtimefailures.ClassDependencyUnavailable, "pinned_source_reader_unavailable", "run-bundle", "admit_sources", nil, err)
+		}
+	}
+	before, err := upgradeSourceReference(current)
+	if err != nil || before != available.RootReference {
+		return nil, runtimefailures.Wrap(runtimefailures.ClassSchemaInvalid, "pinned_source_hash_invalid", "run-bundle", "admit_sources", nil, errors.Join(fmt.Errorf("bundle upgrade source differs from run %s", available.RunID), err))
+	}
+	p.Sources[available.BundleHash] = current
+	moved := available.BundleHash != p.BundleHash
+	blockers, err := checkRunUpgrade(ctx, reader, current, candidate, available.RunID, p.BundleHash, moved, observeOpen)
+	if moved && err == nil {
+		p.Runs[available.RunID] = available.BundleHash
+	}
+	return blockers, err
+}
+
 // UpgradeInstance avoids a dependency on the pipeline executor, which itself
 // consumes runbundle. Its fields come from the canonical instance decoder.
 type UpgradeInstance struct {
@@ -175,6 +181,7 @@ type UpgradeInstance struct {
 	EntityID     string
 	FlowID       string
 	Status       string
+	Terminated   bool
 	Stage        string
 	Fields       map[string]any
 	StateBuckets map[string]any
@@ -187,6 +194,7 @@ type UpgradeBlocker struct {
 	Kind         string
 	Detail       string
 	Location     string
+	treeMessage  string
 }
 
 // UpgradeConflictError reports all stranded obligations without changing them.
@@ -197,6 +205,10 @@ type UpgradeConflictError struct {
 func (e *UpgradeConflictError) Error() string {
 	details := make([]string, 0, len(e.Blockers))
 	for _, blocker := range e.Blockers {
+		if blocker.treeMessage != "" {
+			details = append(details, blocker.treeMessage)
+			continue
+		}
 		details = append(details, fmt.Sprintf("run %s instance %s entity %s: %s (%s) at %s",
 			blocker.RunID, blocker.FlowInstance, blocker.EntityID, blocker.Kind, blocker.Detail, blocker.Location))
 	}
@@ -225,10 +237,8 @@ func CheckUpgrade(ctx context.Context, current, candidate semanticview.Source, s
 		return nil, nil
 	}
 	check := upgradeCheck{current: current, candidate: candidate, runID: state.RunID}
-	for _, instance := range state.Instances {
-		if err := check.instanceAndCommittedGate(instance, state.CommittedGateCards); err != nil {
-			return nil, err
-		}
+	if err := check.instances(ctx, state.Instances, state.CommittedGateCards); err != nil {
+		return nil, err
 	}
 	byEvent := make(map[string]events.Event, len(state.Events))
 	for _, event := range state.Events {
@@ -263,11 +273,20 @@ func CheckUpgrade(ctx context.Context, current, candidate semanticview.Source, s
 	return check.blockers, ctx.Err()
 }
 
-func (c *upgradeCheck) instanceAndCommittedGate(instance UpgradeInstance, cards []decisioncard.Card) error {
-	if err := c.instance(instance); err != nil {
+func (c *upgradeCheck) instances(ctx context.Context, instances []UpgradeInstance, cards []decisioncard.Card) error {
+	removed, err := c.tree(ctx, instances)
+	if err != nil {
 		return err
 	}
-	return c.committedGate(instance, cards)
+	for _, instance := range instances {
+		if err := c.instance(instance, removed[instance.FlowID]); err != nil {
+			return err
+		}
+		if err := c.committedGate(instance, cards); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *upgradeCheck) committedGate(instance UpgradeInstance, cards []decisioncard.Card) error {
@@ -336,7 +355,7 @@ func (c *upgradeCheck) add(instance, entity, flow, kind, detail, family, member 
 	})
 }
 
-func (c *upgradeCheck) instance(instance UpgradeInstance) error {
+func (c *upgradeCheck) instance(instance UpgradeInstance, removed bool) error {
 	if !instance.Route.Valid() || instance.EntityID == "" || instance.FlowID == "" {
 		return errors.New("bundle upgrade instance readback is incomplete")
 	}
@@ -346,14 +365,16 @@ func (c *upgradeCheck) instance(instance UpgradeInstance) error {
 	if instance.Status != "active" {
 		return nil
 	}
-	if instance.Stage != "" {
+	if !removed && instance.Stage != "" {
 		topology, exists := semanticview.WorkflowStageTopology(c.candidate, instance.FlowID)
 		if _, err := topology.ResolveStoredStage(instance.Stage); !exists || err != nil {
 			c.add(instance.Route.InstancePath, instance.EntityID, instance.FlowID, "stage_removed", instance.Stage, "schema", "stages")
 		}
 	}
-	if err := checkUpgradeFields(c.candidate, instance); err != nil {
-		c.add(instance.Route.InstancePath, instance.EntityID, instance.FlowID, "field_value_incompatible", err.Error(), "state", "")
+	if !removed {
+		if err := checkUpgradeFields(c.candidate, instance); err != nil {
+			c.add(instance.Route.InstancePath, instance.EntityID, instance.FlowID, "field_value_incompatible", err.Error(), "state", "")
+		}
 	}
 	buckets, err := joinruntime.PersistedBuckets(instance.StateBuckets)
 	if err != nil {
