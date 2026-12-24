@@ -173,7 +173,7 @@ func retiredSelectedReadinessSuccessorShape(req manager.AgentLifecycleTransition
 		if previous.ProcessBinding.SameProcessLease(req.ProcessBinding) || next == nil || next.Preparation {
 			return false
 		}
-		if req.Agent == nil && !readinessRetirementAcrossProcesses(req) {
+		if !readinessRetirementAcrossProcesses(req) && (req.Agent == nil || !sourceSetReplacementShape(req)) {
 			return false
 		}
 	} else if changedSource {
