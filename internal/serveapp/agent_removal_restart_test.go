@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,6 +53,7 @@ type agentMoveFixture struct {
 	root, state, config, backend, location, run, hash string
 	provider                                          *llmapi.Server
 	entered, release                                  chan struct{}
+	unblock                                           func()
 	question                                          atomic.Bool
 	hold                                              atomic.Bool
 	cut                                               string
@@ -90,6 +92,12 @@ func runAgentMoveChild(t *testing.T, root string) {
 	opts.Output, opts.ErrorOutput = os.Stdout, os.Stderr
 	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt)
 	defer stop()
+	if os.Getenv("SWARM_TEST_AGENT_MOVE_CUT") == "handoff" {
+		installHandoffCommitProbe(&opts, ctx)
+	}
+	if os.Getenv("SWARM_TEST_AGENT_MOVE_CUT") == "failure" {
+		installHandoffFailure(&opts)
+	}
 	if code := runFrom(ctx, repoRootForTest(), opts); code != 0 {
 		t.Fatalf("serve exit=%d", code)
 	}
@@ -115,7 +123,8 @@ func newAgentMoveFixture(t *testing.T, backend, cell string) *agentMoveFixture {
 		}
 		return reply, nil
 	})
-	t.Cleanup(func() { close(h.release) })
+	h.unblock = sync.OnceFunc(func() { close(h.release) })
+	t.Cleanup(h.unblock)
 	h.location = filepath.Join(h.state, "selected.sqlite")
 	if backend == "postgres" {
 		h.location = testutil.StartEmptyPostgresDSN(t)
@@ -178,8 +187,12 @@ func (h *agentMoveFixture) start() (*channelOnboardingCrashServeProcess, string)
 }
 
 func (h *agentMoveFixture) send(endpoint, key string, want ...string) string {
+	return h.sendEvent(endpoint, "task.requested", key, want...)
+}
+
+func (h *agentMoveFixture) sendEvent(endpoint, event, key string, want ...string) string {
 	h.t.Helper()
-	params := map[string]any{"event_name": "task.requested", "payload": map[string]any{"note": key}, "idempotency_key": key}
+	params := map[string]any{"event_name": event, "payload": map[string]any{"note": key}, "idempotency_key": key}
 	if h.run != "" {
 		params["run_id"] = h.run
 	}

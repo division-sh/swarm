@@ -106,7 +106,7 @@ func validateFlowReadinessSuccessor(req manager.AgentLifecycleTransition, previo
 // Generation/topology admission and the locked lifecycle CAS precede this
 // handoff check. Retained selected facts identify the predecessor, not a grant.
 func validateFlowReadinessSuccessorTx(ctx context.Context, tx *sql.Tx, req manager.AgentLifecycleTransition, previous manager.AgentLifecycleState, exists, instanceRebind bool) error {
-	if !exists || instanceRebind || req.OperationKind != "source_set_rebind" ||
+	if !exists || instanceRebind || (req.OperationKind != "source_set_rebind" && req.OperationKind != "process_takeover") ||
 		req.Topology.Authority.Kind != agenttopology.AuthorityFlowReadinessPlan || previous.Topology.Authority.Kind != agenttopology.AuthoritySelectedForkDeclarationPlan {
 		return validateFlowReadinessSuccessor(req, previous, exists, instanceRebind)
 	}
@@ -114,7 +114,9 @@ func validateFlowReadinessSuccessorTx(ctx context.Context, tx *sql.Tx, req manag
 		return topologyConflict(req, "selected_readiness_successor_changed_retired_actor")
 	}
 	old := previous.Topology.Authority.Selected
-	handedOff, err := sourceadmission.ObserveLiveHandoff(ctx, tx, old.RunID, old.BundleHash)
+	// The live run may have moved. The selected grant and declaration below
+	// still prove the predecessor against the bundle it actually used.
+	handedOff, err := sourceadmission.ObserveLiveHandoff(ctx, tx, old.RunID, req.ProcessBinding.BundleHash)
 	if err != nil {
 		return err
 	}
@@ -166,11 +168,22 @@ func validateFlowReadinessSuccessorTx(ctx context.Context, tx *sql.Tx, req manag
 
 func retiredSelectedReadinessSuccessorShape(req manager.AgentLifecycleTransition, previous manager.AgentLifecycleState) bool {
 	old, next := previous.Topology.Authority.Selected, req.Topology.Authority.Readiness
+	changedSource := old != nil && old.BundleHash != req.ProcessBinding.BundleHash
+	if req.OperationKind == "process_takeover" {
+		if previous.ProcessBinding.SameProcessLease(req.ProcessBinding) || next == nil || next.Preparation {
+			return false
+		}
+		if req.Agent == nil && !readinessRetirementAcrossProcesses(req) {
+			return false
+		}
+	} else if changedSource {
+		return false
+	}
 	return old != nil && next != nil && previous.Topology.Validate() == nil &&
 		previous.Phase == manager.AgentLifecycleRegistered && previous.RunMode == manager.AgentRunModeStopped &&
-		req.Identity.Normalize() == previous.Identity.Normalize() && req.ConfigRevision == previous.ConfigRevision &&
+		req.Identity.Normalize() == previous.Identity.Normalize() && (changedSource || req.ConfigRevision == previous.ConfigRevision) &&
 		req.TargetGeneration == previous.Generation+1 &&
-		old.RunID == req.Identity.RunID && next.RunID == old.RunID && old.BundleHash == req.ProcessBinding.BundleHash &&
+		old.RunID == req.Identity.RunID && next.RunID == old.RunID &&
 		previous.ProcessBinding.BundleHash == old.BundleHash && previous.Topology.Lifetime == req.Topology.Lifetime &&
 		previous.ProcessBinding.GenerationGrantID != req.ProcessBinding.GenerationGrantID
 }
