@@ -534,7 +534,7 @@ func closeUnclaimedForkExecutorTx(ctx context.Context, tx *sql.Tx, snapshot runt
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE run_fork_selected_contract_runtime_executions
-		SET state='closed',fence_generation=fence_generation+1,terminal_at=$2,updated_at=$2
+		SET state='closed',lease_expires_at=NULL,fence_generation=fence_generation+1,terminal_at=$2,updated_at=$2
 		WHERE execution_id=$1 AND state='prepared'`, record.ExecutionID, time.Now().UTC())
 	return requireExactlyOneMutation(result, err, "close unclaimed selected fork executor")
 }
