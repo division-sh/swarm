@@ -46,10 +46,8 @@ func TestOrdinaryContinuationNativeStoreFailureFencesRuntimeBothStores(t *testin
 			opts.ProcessStop = func() { close(stopping) }
 			managers := make(chan *runtimepkg.RuntimeContextManager, 2)
 			opts.TestRuntimeContextsReadyHook = func(m *runtimepkg.RuntimeContextManager) { managers <- m }
-			var db *sql.DB
 			var selected any
 			captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) {
-				db, _, _ = selectedRuntimeStoreForTest(t, p)
 				selected = p.deps.EventStore
 			})
 			process, served := start()
@@ -84,13 +82,13 @@ func TestOrdinaryContinuationNativeStoreFailureFencesRuntimeBothStores(t *testin
 
 			// Withhold only the scan column in this test's own database. The native
 			// driver, read transaction and ordinary coordinator all remain real.
-			if _, err := db.ExecContext(ctx, `ALTER TABLE event_deliveries RENAME COLUMN continuation_handoff_at TO r342_held_handoff_at`); err != nil {
+			if err := storetest.SetContinuationScanColumnUnavailable(ctx, selected, true); err != nil {
 				t.Fatal(err)
 			}
 			restore := sync.OnceFunc(func() {
 				restoreCtx, done := context.WithTimeout(context.Background(), 5*time.Second)
 				defer done()
-				if _, err := db.ExecContext(restoreCtx, `ALTER TABLE event_deliveries RENAME COLUMN r342_held_handoff_at TO continuation_handoff_at`); err != nil {
+				if err := storetest.SetContinuationScanColumnUnavailable(restoreCtx, selected, false); err != nil {
 					t.Errorf("restore scan column: %v", err)
 				}
 			})

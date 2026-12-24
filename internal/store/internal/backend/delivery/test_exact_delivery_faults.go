@@ -30,3 +30,20 @@ func (s *DeliverySQLiteOwner) TieExactPendingPublicationCreatedAtFaultForTest(ct
 		return TieExactPendingPublicationCreatedAtFaultTx(ctx, tx, DialectSQLite, eventID, firstID, secondID)
 	})
 }
+
+func (s *DeliveryPostgresOwner) SetContinuationScanColumnUnavailableForTest(ctx context.Context, unavailable bool) error {
+	_, err := s.backend.ExecContext(ctx, continuationScanColumnFaultDDL(unavailable))
+	return err
+}
+
+func (s *DeliverySQLiteOwner) SetContinuationScanColumnUnavailableForTest(ctx context.Context, unavailable bool) error {
+	_, err := s.backend.ExecContext(ctx, continuationScanColumnFaultDDL(unavailable))
+	return err
+}
+
+func continuationScanColumnFaultDDL(unavailable bool) string {
+	if unavailable {
+		return `ALTER TABLE event_deliveries RENAME COLUMN continuation_handoff_at TO r342_held_handoff_at`
+	}
+	return `ALTER TABLE event_deliveries RENAME COLUMN r342_held_handoff_at TO continuation_handoff_at`
+}
