@@ -29,21 +29,16 @@ var (
 
 type EmitPayloadContractKind string
 
-type collectionItemFailure struct{ error }
+type nodeDataFailure struct{ error }
 
-func (e *collectionItemFailure) Unwrap() error { return e.error }
+func (e *nodeDataFailure) Unwrap() error { return e.error }
 
-// NodeLocalFailure requires positive evidence at the handler's own failure
-// site. A second cause, including one nested below the marker, vetoes it.
-func NodeLocalFailure(err error) bool {
-	local := false
+// Walk the entire chain so that a second cause, even below a marker, vetoes it.
+func singleFailure(err error, matches func(error) bool) bool {
+	found := false
 	for err != nil {
-		switch failure := err.(type) {
-		case *workflowexpr.ArithmeticFailure, *collectionItemFailure:
-			local = true
-		case *EmitPayloadContractError:
-			local = failure.Kind == EmitPayloadSchemaMismatch || failure.Kind == EmitPayloadEnvelopeField
-		case interface{ Unwrap() []error }:
+		found = found || matches(err)
+		if failure, ok := err.(interface{ Unwrap() []error }); ok {
 			branches := failure.Unwrap()
 			if len(branches) != 1 {
 				return false
@@ -51,12 +46,22 @@ func NodeLocalFailure(err error) bool {
 			err = branches[0]
 			continue
 		}
-		if err == ErrChainDepthExceeded || err == ErrFanOutBoundExceeded {
-			local = true
-		}
 		err = errors.Unwrap(err)
 	}
-	return local
+	return found
+}
+
+// NodeLocalFailure requires evidence from the handler's own failure site.
+func NodeLocalFailure(err error) bool {
+	return singleFailure(err, func(err error) bool {
+		switch failure := err.(type) {
+		case *workflowexpr.ArithmeticFailure, *nodeDataFailure:
+			return true
+		case *EmitPayloadContractError:
+			return failure.Kind == EmitPayloadSchemaMismatch || failure.Kind == EmitPayloadEnvelopeField
+		}
+		return err == ErrChainDepthExceeded || err == ErrFanOutBoundExceeded
+	})
 }
 
 const (

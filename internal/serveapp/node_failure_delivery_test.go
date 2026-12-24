@@ -29,6 +29,7 @@ type nodeFailureReadFault struct {
 }
 
 func (f nodeFailureReadFault) QueryWorkflowEntityCollection(context.Context, pipeline.WorkflowEntityCollectionOwner) ([]pipeline.WorkflowEntityStatePersistenceRecord, error) {
+	fmt.Fprintln(os.Stdout, "collection reader fault reached")
 	return nil, errors.New("collection store read failed")
 }
 
@@ -130,6 +131,9 @@ connect:
 		write("events.yaml", request+"work.sized: {size: integer}\n")
 		body := failure
 		switch cell {
+		case "write":
+			write("state.yaml", "seen: false\n")
+			body = "    data_accumulation:\n      writes: [{target_field: seen, value: payload.candidate}]\n"
 		case "emit":
 			body = "    emit: {event: work.sized, fields: {size: payload.candidate}}\n"
 			write("events.yaml", request+"work.sized: {size: text}\n")
@@ -162,7 +166,7 @@ connect:
 
 func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cell := range []string{"ordinary", "first", "last", "item", "emit", "read", "webhook", "retry", "kill"} {
+		for _, cell := range []string{"ordinary", "first", "last", "item", "emit", "write", "read", "webhook", "retry", "kill"} {
 			t.Run(backend+"/"+cell, func(t *testing.T) {
 				isolateCLIAPIConfigEnv(t)
 				unsetStoreSelectorEnv(t)
@@ -241,9 +245,12 @@ func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 					}
 					id = result.Events[0].EventID
 				}
-				requireNodeFailureRound(t, endpoint, run, id, cell, provider)
+				wantCalls := requireNodeFailureRound(t, endpoint, run, id, cell, provider)
 				if err := p.stop(); err != nil {
 					t.Fatal(err)
+				}
+				if calls := len(provider.Requests()); calls != wantCalls {
+					t.Fatalf("after server stop: provider calls=%d, want %d", calls, wantCalls)
 				}
 				checkNodeFailureAttempts(t, before+p.output.String(), id, cell)
 			})
@@ -255,6 +262,10 @@ func checkNodeFailureAttempts(t *testing.T, log, id, cell string) {
 	t.Helper()
 	want := 1
 	switch cell {
+	case "read":
+		if strings.Count(log, "collection reader fault reached") != 1 {
+			t.Fatal("the injected collection read did not fail exactly once")
+		}
 	case "retry":
 		want = 4
 	case "first", "last":
@@ -287,7 +298,7 @@ func waitForNodeFailureCut(t *testing.T, p *channelOnboardingCrashServeProcess) 
 	return ""
 }
 
-func requireNodeFailureRound(t *testing.T, endpoint, run, id, cell string, provider *llmapi.Server) {
+func requireNodeFailureRound(t *testing.T, endpoint, run, id, cell string, provider *llmapi.Server) int {
 	t.Helper()
 	wantCalls, wantNodes := 1, 0
 	if cell == "read" {
@@ -301,8 +312,13 @@ func requireNodeFailureRound(t *testing.T, endpoint, run, id, cell string, provi
 	for deadline := time.Now().Add(25 * time.Second); ; {
 		requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": id}, &event)
 		var failed, nodes, agents int
+		var untouched, scheduled bool
 		for _, d := range event.Deliveries {
 			switch {
+			case d.SubscriberType == "agent" && d.Status == "pending":
+				untouched = d.SubscriberID == "clerk" && d.StartedAt == nil && d.RetryCount == 0 && !d.RetryScheduled && d.Failure == nil
+			case d.SubscriberType == "node" && d.Status == "failed":
+				scheduled = d.RetryScheduled && d.RetryCount > 0
 			case d.SubscriberType == "agent" && d.Status == "delivered":
 				agents++
 			case d.SubscriberType == "node" && d.Status == "delivered":
@@ -311,10 +327,11 @@ func requireNodeFailureRound(t *testing.T, endpoint, run, id, cell string, provi
 				failed++
 			}
 		}
-		if cell == "retry" && agents == 1 && failed == 0 && len(provider.Requests()) == 1 {
+		if cell == "retry" && agents == 1 && scheduled && len(provider.Requests()) == 1 {
 			retried = true
 		}
-		if agents == wantCalls && nodes == wantNodes && failed == 1 && len(provider.Requests()) == wantCalls {
+		if agents == wantCalls && nodes == wantNodes && failed == 1 && len(provider.Requests()) == wantCalls &&
+			len(event.Deliveries) == wantNodes+2 && (cell != "read" || untouched) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -333,4 +350,5 @@ func requireNodeFailureRound(t *testing.T, endpoint, run, id, cell string, provi
 	if code != 0 || !strings.Contains(out, "failed deliveries") || !strings.Contains(out, id) || !strings.Contains(out, reason) {
 		t.Fatalf("status exit=%d: %s %s", code, out, diagnostic)
 	}
+	return wantCalls
 }
