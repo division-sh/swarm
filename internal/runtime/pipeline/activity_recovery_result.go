@@ -83,6 +83,7 @@ func admitActivityRecoveryRequest(recovered RecoveredHTTPActivity) (runtimeengin
 		return runtimeengine.ActivityIntent{}, err
 	}
 	if request.ID() != expected.ID() || request.RunID() != expected.RunID() || request.ParentEventID() != expected.ParentEventID() ||
+		request.ExecutionMode() != expected.ExecutionMode() ||
 		request.TaskID() != expected.TaskID() || request.ChainDepth() != expected.ChainDepth() || !request.Producer().Equal(expected.Producer()) ||
 		request.RoutingSource() != expected.RoutingSource() || !bytes.Equal(canonicalPayload, expected.Payload()) {
 		return runtimeengine.ActivityIntent{}, fmt.Errorf("activity recovery request differs from canonical construction")
@@ -103,7 +104,7 @@ type ActivityRecoveryApproval struct{ request events.Event }
 
 func ProveActivityRecoveryApproval(decision events.Event, card decisioncard.Card, effect decisioncard.ProposedEffectContinuation) (*ActivityRecoveryApproval, error) {
 	if decision.Type() != workflowGateDecisionEventType || decision.RunID() != card.RunID || decision.RunID() != effect.SourceRunID ||
-		decision.ExecutionMode() != runtimeeffects.ExecutionModeLive || effect.ExecutionMode != decision.ExecutionMode() ||
+		effect.ExecutionMode != decision.ExecutionMode() ||
 		card.Status != decisioncard.StatusDecided || card.Verdict != "approve" || card.DecisionEventID != decision.ID() ||
 		effect.State != decisioncard.ProposedEffectRequestReleased || effect.Verdict != "approve" ||
 		effect.DecisionEventID != decision.ID() || effect.RouteEventID != decision.ID() {
