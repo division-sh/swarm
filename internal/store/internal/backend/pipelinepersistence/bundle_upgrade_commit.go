@@ -38,6 +38,13 @@ func (s upgradeSnapshot) ReadBundleUpgradeState(ctx context.Context, runID strin
 	return readBundleUpgradeStateTx(ctx, s.tx, s.owner, s.sqlite, runID, source)
 }
 
+func (s upgradeSnapshot) ReadBundleUpgradeActivities(ctx context.Context, runID string, source semanticview.Source, moved bool) ([]runbundle.UpgradeActivity, error) {
+	if _, err := mutationprotocol.RunRowLock(ctx, s.tx, runID, true); err != nil {
+		return nil, err
+	}
+	return readBundleUpgradeActivitiesTx(ctx, s.tx, s.sqlite, runID, source, moved)
+}
+
 type bundleUpgradeMutationOwner interface {
 	bundleUpgradeReadOwner
 	ReviseSourceTx(context.Context, *mutationprotocol.Attempt, runlifecycle.SourceRevisionRequest) (runlifecycle.MutationDisposition, error)
@@ -68,7 +75,7 @@ func commitBundleUpgrade(ctx context.Context, attempt *mutationprotocol.Attempt,
 	}
 	return attempt.WithSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		candidate := plan.Sources[plan.BundleHash]
-		fresh, err := runbundle.AdmitPinnedSources(ctx, upgradeSnapshot{tx: tx, owner: owner, sqlite: sqlite}, candidate, func(_ context.Context, reference sourceartifact.RootAdmissionReference) (semanticview.Source, error) {
+		fresh, err := runbundle.AdmitStartupPinnedSources(ctx, upgradeSnapshot{tx: tx, owner: owner, sqlite: sqlite}, candidate, func(_ context.Context, reference sourceartifact.RootAdmissionReference) (semanticview.Source, error) {
 			retained := plan.Sources[reference.BundleHash]
 			if retained == nil {
 				return nil, fmt.Errorf("bundle upgrade retained source %s changed before admission", reference.BundleHash)
