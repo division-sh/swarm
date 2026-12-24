@@ -1766,6 +1766,27 @@ func activityRecoveryStoredBundle(t *testing.T, inspection storetest.ReleaseProc
 	return ""
 }
 
+func requirePausedLandingRunUnchanged(t *testing.T, backend, location, run, hash string) {
+	t.Helper()
+	inspection, err := storetest.OpenReleaseProcessReadOnlyInspection(backend, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := storetest.DecodeSelectedForkSnapshotRows(providerCrashFullRows(t, inspection)["runs"])
+	if closeErr := inspection.Close(); err != nil || closeErr != nil {
+		t.Fatalf("inspect refused run: %v / %v", err, closeErr)
+	}
+	for _, row := range rows {
+		id, _ := row["run_id"].Text()
+		stored, _ := row["bundle_hash"].Text()
+		status, _ := row["status"].Text()
+		if id == run && stored == hash && status == "paused" {
+			return
+		}
+	}
+	t.Fatal("refusal changed the paused landing run or its source")
+}
+
 func bindActivityRecoverySnapshot[T any](inspection storetest.ReleaseProcessReadOnlyInspection, id string, read func(context.Context, storetest.ReleaseProcessReadOnlyInspection, string) (T, bool, error)) func(context.Context) (T, bool, error) {
 	return func(ctx context.Context) (value T, found bool, err error) {
 		err = inspection.InspectSnapshot(ctx, func(scoped context.Context) error {
