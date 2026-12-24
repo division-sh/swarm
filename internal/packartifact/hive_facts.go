@@ -55,6 +55,7 @@ type PackageProvider struct {
 type HiveBrowseEntry struct {
 	HiveEntry    `yaml:",inline"`
 	PackageFacts `yaml:",inline"`
+	Page         string `yaml:"-"`
 }
 
 func MarshalHiveIndex(entries []HiveBrowseEntry) ([]byte, error) {

@@ -128,6 +128,7 @@ func (c HiveCatalog) BrowseEntries() ([]HiveBrowseEntry, error) {
 			return nil, err
 		}
 		row.Files = slices.Clone(entry.Files)
+		row.Page = c.page(entry)
 		entries = append(entries, row)
 	}
 	return entries, nil
@@ -165,7 +166,7 @@ func (c HiveCatalog) FetchPackage(ctx context.Context, name, platformVersion str
 	base := hiveRaw + c.commit + "/"
 	members := make(map[string][]byte, len(entry.Files))
 	remaining := int64(sourceartifact.MaxArtifactBytes)
-	page := HiveAddress + "/tree/" + c.commit + "/" + entry.Path
+	page := c.page(entry)
 	for _, file := range entry.Files {
 		body, err := readHiveObject(ctx, client, base+entry.Path+"/"+file, page, min(remaining, sourceartifact.MaxMemberBytes))
 		if err != nil {
@@ -182,6 +183,10 @@ func (c HiveCatalog) FetchPackage(ctx context.Context, name, platformVersion str
 		return Package{}, fmt.Errorf("Hive index kind or version disagrees with the manifest of %q", name)
 	}
 	return pkg, nil
+}
+
+func (c HiveCatalog) page(entry HiveEntry) string {
+	return HiveAddress + "/tree/" + c.commit + "/" + entry.Path
 }
 
 func readHiveIndex(raw []byte) ([]HiveEntry, error) {

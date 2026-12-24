@@ -40,6 +40,8 @@ type hiveListRow struct {
 	Description string   `json:"description"`
 	Needs       []string `json:"needs_platform,omitempty"`
 	facts       packartifact.PackageFacts
+	page        string
+	starter     *packartifact.Package
 }
 
 type hiveList struct {
@@ -47,6 +49,7 @@ type hiveList struct {
 	Entries  []hiveListRow `json:"entries"`
 	Warning  string        `json:"warning,omitempty"`
 	Message  string        `json:"message,omitempty"`
+	entry    *hiveEntryPage
 }
 
 func newHiveCommand() *cobra.Command {
@@ -73,7 +76,12 @@ func runHiveList(cmd *cobra.Command, opts cliOutputOptions, category, query stri
 	if err != nil {
 		return returnCLIValidationError(errOut, err)
 	}
-	if err := renderCLIOutput(out, errOut, opts, list, list.writeText, list.names); err != nil || list.Complete {
+	var result any = list
+	write := list.writeText
+	if list.entry != nil {
+		result, write = list.entry, list.entry.writeText
+	}
+	if err := renderCLIOutput(out, errOut, opts, result, write, list.names); err != nil || list.Complete {
 		return err
 	}
 	if opts.asJSON || opts.quiet {
@@ -110,6 +118,7 @@ func readHiveList(ctx context.Context, category, query string) (hiveList, error)
 	slices.SortFunc(list.Entries, func(a, b hiveListRow) int {
 		return cmp.Or(cmp.Compare(a.Category, b.Category), cmp.Compare(a.Name, b.Name))
 	})
+	all := list.Entries
 	if list.Complete && category != "" {
 		list, err = list.inCategory(category)
 		if err != nil {
@@ -117,6 +126,11 @@ func readHiveList(ctx context.Context, category, query string) (hiveList, error)
 		}
 	} else if !list.Complete && category != "" && query != "" {
 		list.Entries = list.Entries[:0] // None of the fallback built-ins are in that remote category.
+	}
+	if i := list.exact(query); i >= 0 {
+		list.entry, err = makeHiveEntryPage(list.Entries[i], all)
+		list.Entries = list.Entries[i : i+1]
+		return list, err
 	}
 	list.search(query, cause)
 	return list, nil
@@ -131,7 +145,7 @@ func (list *hiveList) addPublished(catalog packartifact.HiveCatalog, version str
 		if _, provider := hiveBuiltInProviderDescriptions[entry.Name]; provider || admittedArchetypes[entry.Name].Files != nil {
 			return fmt.Errorf("Hive entry %q is already built in", entry.Name)
 		}
-		row := hiveListRow{Name: entry.Name, Type: entry.Type, Version: entry.Version, Category: entry.Category(), Description: entry.Description, facts: entry.PackageFacts}
+		row := hiveListRow{Name: entry.Name, Type: entry.Type, Version: entry.Version, Category: entry.Category(), Description: entry.Description, facts: entry.PackageFacts, page: entry.Page}
 		for _, required := range entry.PlatformVersions {
 			if platform.ValidateProductPlatformVersion(required, version) != nil && !slices.Contains(row.Needs, required) {
 				row.Needs = append(row.Needs, required)
@@ -187,7 +201,7 @@ func builtInHiveRows(spec contracts.PlatformSpecDocument, withFacts bool) ([]hiv
 		if err != nil {
 			return nil, err
 		}
-		row := hiveListRow{Name: name, Type: "flow", Version: pkg.Manifest().Version, Category: hiveBuiltInCategory, Description: source.Description}
+		row := hiveListRow{Name: name, Type: "flow", Version: pkg.Manifest().Version, Category: hiveBuiltInCategory, Description: source.Description, starter: &pkg}
 		if withFacts {
 			if row.facts, _, err = packadmission.PackageDeclarations(pkg, spec); err != nil {
 				return nil, err

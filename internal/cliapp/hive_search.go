@@ -16,10 +16,6 @@ func (list *hiveList) search(query, unavailable string) {
 	if query == "" {
 		return
 	}
-	if i := list.exact(query); i >= 0 {
-		list.Entries = list.Entries[i : i+1]
-		return
-	}
 	words := strings.Fields(strings.ToLower(query))
 	list.Entries = slices.DeleteFunc(list.Entries, func(row hiveListRow) bool { return !row.containsWords(words) })
 	if len(list.Entries) == 0 {
