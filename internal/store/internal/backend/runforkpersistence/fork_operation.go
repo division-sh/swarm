@@ -458,6 +458,7 @@ type failedForkOperationPort struct {
 	markTerminal func(context.Context, *mutationprotocol.Attempt, runtimerunlifecycle.TerminalRequest) error
 }
 
+// Ending a fork clears its completion candidate; it never schedules one.
 func failMaterializedForkOperation(ctx context.Context, forkRunID string, failure runfork.ForkOperationFailure, port failedForkOperationPort) error {
 	if err := failure.Validate(); err != nil {
 		return err
@@ -550,7 +551,7 @@ func (s *RunForkPostgresOwner) FailMaterializedSelectedContractExecutionFork(ctx
 	return failMaterializedForkOperation(ctx, forkRunID, failure, failedForkOperationPort{
 		postgres: true,
 		runMutation: func(ctx context.Context, operation func(context.Context, *sql.Tx, *mutationprotocol.Attempt) error) error {
-			result := mutationprotocol.RunPostgresWithOptions(ctx, s.backend, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, mutationprotocol.Story, mutationprotocol.Ordinary, nil, s.candidates,
+			result := mutationprotocol.RunPostgresWithOptions(ctx, s.backend, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, mutationprotocol.Story, mutationprotocol.Ordinary, nil, nil,
 				func(txctx context.Context, attempt *mutationprotocol.Attempt) (struct{}, error) {
 					changes = privaterunlifecycle.ChannelCardChanges{}
 					return struct{}{}, attempt.WithSQL(txctx, func(txctx context.Context, tx *sql.Tx) error { return operation(txctx, tx, attempt) })
@@ -582,7 +583,7 @@ func (s *RunForkSQLiteOwner) FailMaterializedSelectedContractExecutionFork(ctx c
 	return failMaterializedForkOperation(ctx, forkRunID, failure, failedForkOperationPort{
 		postgres: false,
 		runMutation: func(ctx context.Context, operation func(context.Context, *sql.Tx, *mutationprotocol.Attempt) error) error {
-			result := mutationprotocol.RunSQLite(ctx, s.backend, "sqlite selected fork operation failure", mutationprotocol.Story, mutationprotocol.Ordinary, nil, s.candidates,
+			result := mutationprotocol.RunSQLite(ctx, s.backend, "sqlite selected fork operation failure", mutationprotocol.Story, mutationprotocol.Ordinary, nil, nil,
 				func(txctx context.Context, attempt *mutationprotocol.Attempt) (struct{}, error) {
 					changes = privaterunlifecycle.ChannelCardChanges{}
 					return struct{}{}, attempt.WithSQL(txctx, func(txctx context.Context, tx *sql.Tx) error { return operation(txctx, tx, attempt) })
