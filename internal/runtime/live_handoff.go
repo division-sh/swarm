@@ -133,5 +133,11 @@ func (rt *Runtime) ReconcileAcknowledgedLiveFork(ctx context.Context, runID stri
 	if rt.workOccurrence != nil && rt.workOccurrence.DispatchClosed() {
 		return nil
 	}
-	return rt.ReconcileLiveRun(ctx, runID)
+	if err := rt.ReconcileLiveRun(ctx, runID); err != nil {
+		return err
+	}
+	if rt.Pipeline != nil {
+		rt.Pipeline.WakeHumanTaskExpiry()
+	}
+	return nil
 }
