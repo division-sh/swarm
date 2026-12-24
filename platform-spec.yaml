@@ -8984,8 +8984,9 @@ engine:
       InitialEntry before releasing the creating input for delivery after attachment readiness.
       Ordinary handlers cannot synthesize InitialEntry or construct missing persistence. An accepted event produces
       one ordered `AcceptedEvent` effect carrying exact event identity, occurrence time, and either no transition or a
-      complete typed from/to/transition identity. Timer, join, and gate reactions consume those effects in order and do
-      not reconstruct empty-string transitions or choose local clocks. For an authored empty handler, mutation-free
+      complete typed from/to/transition identity. Timer, join, and gate reactions consume those effects in order without
+      reconstructing empty-string transitions or choosing local clocks; a stage timer's limit starts at the time stored
+      with the stage-entry transition, not the triggering event's occurrence time. For an authored empty handler, mutation-free
       means preserving header, fields and
       stage-entry state, not dropping an authored accepted-event start or cancellation. The lifecycle transaction
       commits that reaction with the exact inbound successful settlement and returns existing post-commit timer evidence.

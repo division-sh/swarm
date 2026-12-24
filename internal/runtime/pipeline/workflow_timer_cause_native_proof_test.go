@@ -53,7 +53,12 @@ func VerifyWorkflowTimerCauseReplayEngineConsumersOnBothStoresForTest(t *testing
 							files["schema.yaml"] += "  ready: {}\n"
 							files["nodes.yaml"] = "observer:\n  timer.arm: {advances_to: waiting}\n"
 						}
-						files["schema.yaml"] += "  waiting:\n    timers:\n      - {after: 1h, emit: timer.elapsed}\n"
+						delay := "1h"
+						if kind == workflowTimerCauseTransition {
+							// The real wakeup must be due without backdating the stage entry.
+							delay = "1us"
+						}
+						files["schema.yaml"] += "  waiting:\n    timers:\n      - {after: " + delay + ", emit: timer.elapsed}\n"
 					}
 					bundle := loadWorkflowTempBundle(t, files)
 					bundle.Semantics.Timers[0].Recurring = recurring
