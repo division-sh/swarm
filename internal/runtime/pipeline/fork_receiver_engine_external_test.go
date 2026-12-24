@@ -527,7 +527,7 @@ func forkEngineClaimProofRequest(t *testing.T, ctx context.Context, selected *st
 	}
 }
 
-func readForkEngineExecutionProof(t *testing.T, ctx context.Context, selected *storeselected.Owner, request storetest.SelectedForkReceiverExecutionProofRequest) storetest.SelectedForkReceiverExecutionProof {
+func readForkEngineExecutionProof(t *testing.T, ctx context.Context, selected forkProofStore, request storetest.SelectedForkReceiverExecutionProofRequest) storetest.SelectedForkReceiverExecutionProof {
 	t.Helper()
 	if selected == nil || selected.RuntimeDeps().DeliveryStore == nil {
 		t.Fatal("receiver execution proof requires its original native delivery store")

@@ -128,21 +128,19 @@ func planRunForkSnapshotWithActivityOrigins(
 		if req.AtStart || at != "" && at != req.PublicationID || len(data) != 1 {
 			return runfork.RunForkPlan{}, fmt.Errorf("publication cut requires its exact data owner and no other selector")
 		}
-		point, err := resolveRunForkFeedPoint(ctx, tx, data[0], runID, req.PublicationID)
+		point, err := resolveRunForkPublicationPoint(ctx, tx, data[0], runID, req.PublicationID, resolve)
 		if err != nil {
 			return runfork.RunForkPlan{}, err
 		}
-		if point == nil {
-			// An event alias needs the same full historical facts as --at-event.
-			// Keep any fixed point supplied by a refresh for the exact comparison below.
-			at = req.PublicationID
-		} else {
-			if req.ResolvedPoint != nil && !req.ResolvedPoint.SameIdentity(*point) {
-				return runfork.RunForkPlan{}, fmt.Errorf("publication differs from its retained fork cut")
-			}
-			req.ResolvedPoint = point
-			at = point.Input
+		if req.ResolvedPoint != nil && !req.ResolvedPoint.SameIdentity(point) {
+			return runfork.RunForkPlan{}, fmt.Errorf("publication differs from its retained fork cut")
 		}
+		// Only a feed fixes a state revision here. For an event alias the
+		// cursor lacks the full history; preserve any fixed point on refresh.
+		if point.Kind == runfork.RunForkPointStateRevision {
+			req.ResolvedPoint = &point
+		}
+		at = point.Input
 	}
 	if req.ResolvedPoint != nil {
 		if err := req.ResolvedPoint.Validate(); err != nil {
