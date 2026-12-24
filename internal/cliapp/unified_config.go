@@ -417,7 +417,7 @@ func walkUnifiedMapping(value yamlsource.Value, prefix []string, file string, di
 		scalar, _ := entry.Value.Scalar() // Containers have no scalar text.
 		rule, ok := unifiedConfigRule(pathParts)
 		if !ok {
-			*diagnostics = append(*diagnostics, unknownUnifiedConfigDiagnostic(path, file, entry.IntroductionLocation()))
+			*diagnostics = append(*diagnostics, unknownUnifiedConfigDiagnostic(pathParts, file, entry.IntroductionLocation()))
 			continue
 		}
 		if path == "llm.backend" && llmselection.NormalizeBackendID(scalar.Value) == llmselection.BackendMock {
@@ -455,6 +455,16 @@ func walkUnifiedMapping(value yamlsource.Value, prefix []string, file string, di
 type unifiedConfigKeyRule = config.SourceKeyRule
 
 func unifiedConfigRule(pathParts []string) (unifiedConfigKeyRule, bool) {
+	if isNestedModelPricePath(pathParts) {
+		switch len(pathParts) {
+		case 3, 4:
+			return unifiedConfigKeyRule{Container: true}, true
+		case 5:
+			return unifiedConfigKeyRule{}, pathParts[4] == "input" || pathParts[4] == "output"
+		default:
+			return unifiedConfigKeyRule{}, false
+		}
+	}
 	path := strings.Join(pathParts, ".")
 	rules := config.SourceKeyRules()
 	if rule, ok := rules[path]; ok {
@@ -473,6 +483,10 @@ func unifiedConfigRule(pathParts []string) (unifiedConfigKeyRule, bool) {
 		return rules["sharding"], true
 	}
 	return unifiedConfigKeyRule{}, false
+}
+
+func isNestedModelPricePath(parts []string) bool {
+	return len(parts) >= 3 && parts[0] == "budget" && parts[1] == "model_prices"
 }
 
 func unifiedConfigChannelRule(pathParts []string) (unifiedConfigKeyRule, bool) {
@@ -530,8 +544,11 @@ func unifiedConfigProviderLimitPolicyLeaves() map[string]struct{} {
 	}
 }
 
-func unknownUnifiedConfigDiagnostic(path, file string, location yamlsource.Location) unifiedConfigDiagnostic {
-	parts := strings.Split(path, ".")
+func unknownUnifiedConfigDiagnostic(parts []string, file string, location yamlsource.Location) unifiedConfigDiagnostic {
+	path := strings.Join(parts, ".")
+	if !isNestedModelPricePath(parts) {
+		parts = strings.Split(path, ".")
+	}
 	parent, key := parts[:len(parts)-1], parts[len(parts)-1]
 	allowed := map[string]struct{}{}
 	for candidate, rule := range config.SourceKeyRules() {
@@ -553,6 +570,9 @@ func unknownUnifiedConfigDiagnostic(path, file string, location yamlsource.Locat
 	}
 	if len(parent) == 3 && parent[0] == "channels" && parent[1] == "bindings" {
 		allowed["pack"], allowed["destination"] = struct{}{}, struct{}{}
+	}
+	if len(parent) == 4 && isNestedModelPricePath(parent) {
+		allowed["input"], allowed["output"] = struct{}{}, struct{}{}
 	}
 	diagnostic := runtimecontracts.NewUndefinedFieldDiagnostic("config", key, allowed)
 	diagnostic.Problem = fmt.Sprintf("unknown config key %q", path)
