@@ -266,13 +266,17 @@ func TestForkRefusalKeepsUnderlyingReasonsThroughAPIMapping(t *testing.T) {
 
 func TestForkEndReadbackControlsRefusalInsteadOfAnInnerError(t *testing.T) {
 	req := Request{Method: "run.fork", Params: map[string]any{"source_run_id": runForkTestSourceRunID}}
-	cause := errors.Join(runfork.MarkForkFailureSeat(errors.New("private publication error"), runfork.ForkPublishInput),
+	retiring := errors.New("dynamic flow runtime readiness retains predecessor retirement")
+	if got, _ := runfork.NewPreactivationFailure(retiring).PreactivationReason(); got != "earlier work was still stopping" {
+		t.Fatalf("lost standalone retirement: %q", got)
+	}
+	cause := errors.Join(retiring, runfork.MarkForkFailureSeat(errors.New("private publication error"), runfork.ForkPublishInput),
 		runfork.MarkForkFailureSeat(NewApplicationError(BundleUnavailableCode, false, nil), runfork.ForkActivateChild))
 	failure := runfork.NewPreactivationFailure(cause)
 	notice := reportEndedFork(t.Context(), req, RunForkHandlerOptions{}, runfork.ForkOperationRecord{Status: runfork.ForkOperationFailed, Failure: &failure}, cause)
 	reply := (&Handler{}).responseFromResult(req, nil, notice)
 	requireRPCFailure(t, reply.Error, failures.ClassInternalFailure, "unclassified_runtime_error")
-	if !strings.HasPrefix(notice.(*runForkReportedRefusal).remediation, "The fork failed: "+runfork.ForkPublishInput+"; "+runfork.ForkActivateChild+".") {
+	if !strings.HasPrefix(notice.(*runForkReportedRefusal).remediation, "The fork failed: "+runfork.ForkPublishInput+"; "+runfork.ForkActivateChild+".") || !errors.Is(notice, retiring) {
 		t.Fatal("joined refusal redacted or collapsed a known cause")
 	}
 }

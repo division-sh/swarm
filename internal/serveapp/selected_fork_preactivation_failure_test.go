@@ -98,8 +98,8 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 	if backend == servedparity.BackendExplicitPostgres && !claimRefused && !strings.Contains(reason, "another write got in first") {
 		t.Fatalf("durable explanation lost the write clash: %q", reason)
 	}
-	if strings.Contains(failed.err.Error(), "retains predecessor retirement") && !strings.Contains(reason, "earlier work was still stopping") {
-		t.Fatalf("durable explanation lost the joined retirement cause: %q", reason)
+	if strings.Contains(reason, "earlier work was still stopping") {
+		t.Fatalf("retirement obscured the confirmed fault: %q", reason)
 	}
 	want := certainForkEndText(reason, seed.RunID)
 	if exit != 3 || reason == "" || !strings.HasPrefix(stderr, want) || strings.Contains(stderr, witness) {
