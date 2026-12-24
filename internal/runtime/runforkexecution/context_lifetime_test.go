@@ -76,6 +76,24 @@ func TestSelectedForkContextCannotRebindOnePreparation(t *testing.T) {
 	}
 }
 
+func TestLocalSelectedOperationExcludesRetiredBeforeDisposal(t *testing.T) {
+	owner, _, ctx := contextLifetimeOwner(t)
+	parent := contextLifetimePreparation(t, owner, ctx)
+	bindContextLifetimePreparation(t, owner, parent)
+	if err := owner.retainPrepared(parent); err != nil {
+		t.Fatal(err)
+	}
+	runID := parent.operation.selected.Identity().RunID
+	if owner.localSelectedOperation(runID) != parent.operation {
+		t.Fatal("lost the active selected occurrence")
+	}
+	// Close retires the occurrence before disposing the retained entry.
+	parent.operation.Retire()
+	if owner.localSelectedOperation(runID) != nil {
+		t.Fatal("retired parent remained available for parking")
+	}
+}
+
 func TestSelectedForkContextHandoffAndSiblingLifetime(t *testing.T) {
 	owner, process, ctx := contextLifetimeOwner(t)
 	caller, cancel := context.WithCancel(ctx)

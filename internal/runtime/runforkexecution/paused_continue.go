@@ -35,7 +35,15 @@ func (o SelectedContractExecutionOwner) localSelectedOperation(runID string) *se
 	defer contexts.mu.Unlock()
 	for _, entry := range contexts.entries {
 		if entry.binding.ForkRunID == runID && entry.retained != nil && !entry.retiring && !entry.closed {
-			return entry.operation
+			// Native handover can precede disposal of the retained entry.
+			// A retired occurrence cannot accept another park.
+			op := entry.operation
+			op.mu.Lock()
+			retired := op.retired
+			op.mu.Unlock()
+			if !retired {
+				return op
+			}
 		}
 	}
 	return nil
