@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol"
+	"github.com/division-sh/swarm/internal/store/internal/backend/pipelinepersistence"
 	privaterunlifecycle "github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle"
 )
 
@@ -42,6 +43,11 @@ func settleActivatedSelectedExecutionFailure(ctx context.Context, attempt *mutat
 			return err
 		}
 		if !snapshot.State.Terminal() {
+			// Retirement can cancel the wake from the last failed delivery.
+			// Record its outcome before the run loses the right to scan.
+			if err := pipelinepersistence.CloseFailedTransferredBarriersTx(ctx, tx, attempt, postgres, snapshot.RunID); err != nil {
+				return err
+			}
 			if _, _, err := owner.MarkTerminalTx(ctx, attempt, runlifecycle.TerminalRequest{
 				RunID: snapshot.RunID, State: runlifecycle.StateFailed, Failure: &failure, EndedAt: time.Now().UTC(),
 			}, changes); err != nil {

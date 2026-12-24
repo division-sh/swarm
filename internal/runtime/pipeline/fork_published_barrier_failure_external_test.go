@@ -131,6 +131,10 @@ func verifyPublishedBarrierCompletionFailure(t *testing.T, ctx context.Context, 
 		barrier.TransferredOccurrence == nil || barrier.ScheduleActivationID != "" || barrier.TransferredOccurrence.Publication.EventID != observed.id || barrier.TransferredOccurrence.Publication.SourceEventID != original.id {
 		t.Fatalf("completion failure lost its summary/lineage or rearmed a timer: %+v err=%v", barrier, err)
 	}
+	report, err := selected.Runs().LoadRunDebugReport(ctx, claim.RunID(), operatorread.RunDebugQueryOptions{})
+	if err != nil || report.FanOut.BarrierPending != 0 || report.TestQuiescence.FanOutBarriers != 0 {
+		t.Fatalf("failed child still reports an open barrier: %+v err=%v", report.FanOut, err)
+	}
 	after, err := selected.Entities().LoadOperatorEntity(ctx, entityID, claim.RunID())
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("failed completion committed producer stage/state/revision: before=%+v after=%+v err=%v", before, after, err)

@@ -731,6 +731,30 @@ func cancelSupersededFanOutBarrierScheduleTx(
 	return nil
 }
 
+// CloseFailedTransferredBarriersTx runs under the selected failure's run and
+// execution locks. It only records exact outcomes; it cannot start a turn.
+func CloseFailedTransferredBarriersTx(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, postgres bool, runID string) error {
+	barriers, err := loadFanOutBarriers(ctx, tx, postgres, runID, fanoutbarrier.StatusClosedPending, nil, true)
+	if err != nil {
+		return err
+	}
+	for _, barrier := range barriers {
+		if barrier.TransferredOccurrence == nil {
+			continue
+		}
+		current, err := fanOutBarrierGenerationCurrent(ctx, tx, postgres, barrier.Registration)
+		if err != nil {
+			return err
+		}
+		if current {
+			if err := terminalizeDeadLetteredFanOutBarrierOutcomesTx(ctx, tx, postgres, attempt, barrier, time.Now()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func terminalizeDeadLetteredFanOutBarrierOutcomesTx(
 	ctx context.Context,
 	tx *sql.Tx,
