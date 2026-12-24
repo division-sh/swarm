@@ -16,6 +16,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/sourceartifact"
+	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/google/uuid"
 )
 
@@ -39,9 +40,10 @@ func proveSelectedForkSourceRevision(t *testing.T, backend, mode string) {
 	write2376SourceFile(t, target, "README.md", "Alternate description.\n")
 	var dsn string
 	if backend == "postgres" {
-		lifecycleRestartVerifyDSNTargets.Store(t, &dsn)
+		dsn = storetest.PostgresFixtureLocation(t)
 	}
-	opts, start := lifecycleRestartHarness(t, backend, root)
+	opts, start := issue2564ServeHarnessAtLocation(t, backend, root, false, dsn)
+	opts.SwarmDir, opts.SwarmDirSet = t.TempDir(), true
 	forkOptions := captureServedForkRuntimeOptions(t)
 	var selected *selectedStoreOwner
 	buildCaps := buildSelectedAPICapabilities
@@ -60,7 +62,7 @@ func proveSelectedForkSourceRevision(t *testing.T, backend, mode string) {
 	seed := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{
 		"event_name": "work.requested", "payload": map[string]any{"seed": true}, "idempotency_key": "3221-seed",
 	})
-	waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, seed.RunID)
+	waitServedRunDeliveryQuiescence(t, rt.selected.SummarizeRun, seed.RunID)
 	admit := func(dir string) (correlation.SourceArtifactFact, sourceartifact.RootAdmission) {
 		t.Helper()
 		bundle, err := contracts.LoadWorkflowContractBundleWithOverrides(repoRootForTest(), dir, "")
@@ -71,7 +73,7 @@ func proveSelectedForkSourceRevision(t *testing.T, backend, mode string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fact, err := prepareServeSourceArtifact(servedRuntimeProofAuthorActivityContext(t, rt.Runtime, rt.BundleHash), writer, bundle)
+		fact, err := prepareServeSourceArtifact(servedRuntimeProofAuthorActivityContext(t, servedTestProcessRuntime(t, serve), rt.BundleHash), writer, bundle)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -115,8 +117,13 @@ func proveSelectedForkSourceRevision(t *testing.T, backend, mode string) {
 			t.Fatalf("publish: exit=%d, stdout=%s, stderr=%s", code, out, stderr)
 		}
 		fields := parseServedEventPublishOutput(t, out)
-		waitServedEventPublishDeliveryStatusCountForRun(t, rt.DB, backend, child, fields["event_id"], "node", identitytest.RootNode(t, "receiver").Key(), "delivered", 1)
-		waitServedRunDeliveryQuiescence(t, rt.ReadRunDeliveries, child)
+		waitServedRunDeliveryQuiescence(t, rt.selected.SummarizeRun, child)
+		var event operatorread.OperatorEventFull
+		requireServedJSONRPCResult(t, rt.Endpoint, "event.get", map[string]any{"event_id": fields["event_id"]}, &event)
+		if event.EventID != fields["event_id"] || event.RunID != child || len(event.Deliveries) != 1 ||
+			event.Deliveries[0].SubscriberType != "node" || event.Deliveries[0].SubscriberID != identitytest.RootNode(t, "receiver").Key() || event.Deliveries[0].Status != "delivered" {
+			t.Fatalf("expected one delivered receiver for event %s on run %s, got %+v", fields["event_id"], child, event)
+		}
 	}
 	verify := func(label, refusal string) {
 		t.Helper()
@@ -156,7 +163,7 @@ func proveSelectedForkSourceRevision(t *testing.T, backend, mode string) {
 	if err := os.CopyFS(moved, os.DirFS(creationRoot)); err != nil {
 		t.Fatal(err)
 	}
-	ctx := servedRuntimeProofAuthorActivityContext(t, rt.Runtime, rt.BundleHash)
+	ctx := servedRuntimeProofAuthorActivityContext(t, servedTestProcessRuntime(t, serve), rt.BundleHash)
 	fact, movedRoot := admit(moved)
 	if fact.BundleHash() != creationHash || movedRoot.RootDirectory() == current.Admission().RootDirectory() {
 		t.Fatal("fixture relocation must retain bytes but change logical root")
@@ -219,7 +226,7 @@ func proveSelectedForkSourceRevision(t *testing.T, backend, mode string) {
 	if !ok {
 		t.Fatal("selected fork owner unavailable")
 	}
-	ctx = servedRuntimeProofAuthorActivityContext(t, rt.Runtime, rt.BundleHash)
+	ctx = servedRuntimeProofAuthorActivityContext(t, servedTestProcessRuntime(t, serve), rt.BundleHash)
 	choose := runfork.RunForkContractSelection{Mode: runfork.RunForkContractSelectionModeBundleHash, BundleHash: last}
 	prepared, err := owner.Prepare(ctx, runforkexecution.SelectedContractExecutionRequest{
 		SourceRunID: first, ExpectedBundleHash: last, ContractSelection: choose, AgentRuntime: *forkOptions,
