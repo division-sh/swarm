@@ -165,3 +165,53 @@ event_name: {literal: raw}
 		}
 	})
 }
+
+func TestImportConflictRecipeUsesSelectedFlow(t *testing.T) {
+	binary := buildReleaseBinary(t, t.TempDir())
+	root := t.TempDir()
+	parent := filepath.Join(root, "parent flow")
+	childName := "child's flow"
+	child := filepath.Join(parent, childName)
+	for _, path := range []string{parent, child} {
+		writeReleaseFile(t, filepath.Join(path, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
+	}
+	env := append(goldenProcessEnv(t, root, "", 1), "PATH="+filepath.Dir(binary)+":/usr/bin:/bin")
+	run := func(command string, args ...string) releaseCommandResult {
+		t.Helper()
+		return runReleaseCommand(t, goldenStartupTimeout, parent, env, "", command, args...)
+	}
+	for _, args := range [][]string{{"import", "telegram"}, {"import", "telegram", "--flow", childName}} {
+		if result := run(binary, args...); result.err != nil {
+			t.Fatalf("seed Telegram: %v\n%s", result.err, result.output)
+		}
+	}
+	const trigger = "trigger.yaml"
+	for _, project := range []string{parent, child} {
+		file := filepath.Join(project, "telegram", trigger)
+		body, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeReleaseFile(t, file, string(body)+"\n# edit in "+filepath.Base(project)+"\n")
+	}
+	parentBefore := filepath.Join(root, "parent-before")
+	copyReleaseTree(t, filepath.Join(parent, "telegram"), parentBefore)
+	conflict := run(binary, "import", "telegram", "--flow", childName)
+	recipePrefix, recipe, hasRecipe := strings.Cut(conflict.output, ". To compare copies: ")
+	if conflict.err == nil || !hasRecipe || !strings.Contains(recipePrefix, "will not overwrite") {
+		t.Fatalf("expected conflict with a recipe: %v\n%s", conflict.err, conflict.output)
+	}
+	result := run("/bin/sh", "-c", strings.TrimSpace(recipe))
+	exit, ok := result.err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 || !strings.Contains(result.output, "# edit in "+childName) {
+		t.Fatalf("printed recipe did not compare the child edit: %v\n%s\n%s", result.err, recipe, result.output)
+	}
+	if result := run("diff", "-r", filepath.Join(parent, "telegram"), parentBefore); result.err != nil {
+		t.Fatalf("printed recipe changed the parent's provider: %v\n%s", result.err, result.output)
+	}
+	repeat := run(binary, "import", "telegram", "--flow", childName, "--json")
+	var readback struct{ Changed *bool }
+	if err := json.Unmarshal([]byte(repeat.output), &readback); repeat.err != nil || err != nil || readback.Changed == nil || *readback.Changed {
+		t.Fatalf("printed recipe did not install the clean child copy: command=%v json=%v\n%s", repeat.err, err, repeat.output)
+	}
+}
