@@ -14,9 +14,7 @@ import (
 	"github.com/division-sh/swarm/internal/packadmission"
 	"github.com/division-sh/swarm/internal/packartifact"
 	"github.com/division-sh/swarm/internal/packmodel"
-	"github.com/division-sh/swarm/internal/providertriggers"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
-	"github.com/division-sh/swarm/internal/sourceartifact"
 )
 
 const packageServeGuidance = "swarm serve names whatever is still missing when it starts."
@@ -107,126 +105,50 @@ func acquireHivePackage(ctx context.Context, name, version string) (packartifact
 
 func describePackageImport(pkg packartifact.Package, spec runtimecontracts.PlatformSpecDocument, flowRoot string) (packImportReadback, error) {
 	out := packImportReadback{ID: pkg.Name(), Version: pkg.Manifest().Version, Directory: "./" + pkg.Name(), Source: "local"}
-	events, tools, secrets := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	providers, err := pkg.Providers()
+	facts, keyed, err := packadmission.PackageDeclarations(pkg, spec)
 	if err != nil {
 		return out, err
 	}
-	for _, provider := range providers {
-		def, err := packadmission.AdmitProviderDirectory(provider, spec)
-		if err != nil {
-			return out, err
-		}
-		readPackageProvider(def, flowRoot, events, tools, secrets)
-	}
+	events, tools, secrets := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	if pkg.Manifest().Kind() == packmodel.DirectoryProvider {
 		out.Next = []string{"swarm describe pack " + pkg.Name() + " --consume"}
-	} else if err := readPackageFlow(pkg, flowRoot, &out, events, tools, secrets); err != nil {
-		return out, err
+	}
+	for _, event := range facts.Events {
+		events[path.Join(flowRoot, event.Flow, event.Name)] = true
+		if event.Provider == "" && event.Direction == "input" {
+			if !keyed {
+				out.Next = append(out.Next, fmt.Sprintf("connect: [{event: %s, from: ., to: %s}]", event.Name, pkg.Name()))
+			} else {
+				out.Next = append(out.Next, fmt.Sprintf("Connect %s to %s in the parent and choose its instance resolution (create, select, or select-or-create).", event.Name, pkg.Name()))
+			}
+		}
+	}
+	for _, tool := range facts.Tools {
+		tools[path.Join(flowRoot, tool)] = true
+	}
+	for _, requirement := range facts.Secrets {
+		secrets[packageRequirementCommand(requirement, flowRoot)] = true
 	}
 	out.Next = append(out.Next, packageServeGuidance)
 	out.Events, out.Tools, out.Secrets = slices.Sorted(maps.Keys(events)), slices.Sorted(maps.Keys(tools)), slices.Sorted(maps.Keys(secrets))
 	return out, nil
 }
 
-func readPackageFlow(pkg packartifact.Package, flowRoot string, out *packImportReadback, events, tools, secrets map[string]bool) error {
-	source := pkg.SourceArtifact()
-	if err := readPackageFlowTools(source, source.Root(), flowRoot, tools, secrets); err != nil {
-		return err
+func packageRequirementCommand(requirement packartifact.PackageRequirement, flowRoot string) string {
+	var command string
+	switch requirement.Kind {
+	case packartifact.PackageChannel:
+		command = "swarm channel connect " + requirement.Name
+	case packartifact.PackageSignIn:
+		command = "swarm connections connect " + requirement.Name
+	case packartifact.PackageSecret:
+		command = "swarm secrets set -- '" + strings.ReplaceAll(requirement.Name, "'", "'\"'\"'") + "'"
 	}
-	if doc, present := source.YAML("schema.yaml"); present {
-		schema, err := runtimecontracts.AdmitFlowSchemaValue(doc.Root())
-		if err != nil {
-			return err
-		}
-		for _, input := range schema.Pins.Inputs.EventPins {
-			events[path.Join(flowRoot, input.Event)] = true
-			if schema.Instance.Empty() {
-				out.Next = append(out.Next, fmt.Sprintf("connect: [{event: %s, from: ., to: %s}]", input.Event, pkg.Name()))
-			} else {
-				out.Next = append(out.Next, fmt.Sprintf("Connect %s to %s in the parent and choose its instance resolution (create, select, or select-or-create).", input.Event, pkg.Name()))
-			}
-		}
-		for _, output := range schema.Pins.Outputs.EventPins {
-			events[path.Join(flowRoot, output.Event)] = true
-		}
-	}
-	return nil
-}
-
-func readPackageFlowTools(source *sourceartifact.AdmittedSourceArtifact, flow *sourceartifact.FlowNode, flowRoot string, tools, secrets map[string]bool) error {
-	entries, err := runtimecontracts.FlowToolDeclarations(source, flow)
-	if err != nil {
-		return err
-	}
-	scope := path.Join(flowRoot, flow.Path())
-	for name, tool := range entries {
-		tools[path.Join(scope, name)] = true
-		for _, key := range tool.Credentials() {
-			secrets[packageScopedCommand(packageStaticSecret(key), scope)] = true
-		}
-		addPackageManagedCredential(tool, scope, secrets)
-	}
-	for _, child := range flow.Children() {
-		if err := readPackageFlowTools(source, child, flowRoot, tools, secrets); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func packageScopedCommand(command, scope string) string {
+	scope := path.Join(flowRoot, requirement.Path)
 	if scope == "." {
 		return command
 	}
 	return command + " # for " + scope
-}
-
-func packageStaticSecret(key string) string {
-	return "swarm secrets set -- '" + strings.ReplaceAll(key, "'", "'\"'\"'") + "'"
-}
-
-func addPackageManagedCredential(tool runtimecontracts.ToolSchemaEntry, scope string, secrets map[string]bool) {
-	if managed, ok := tool.ManagedCredentialExecution(); ok {
-		secrets[packageScopedCommand("swarm connections connect "+managed.Key(), scope)] = true
-	}
-}
-
-func readPackageProvider(def packadmission.ProviderDefinition, flowRoot string, events, tools, secrets map[string]bool) {
-	provider := def.Provider()
-	flow := path.Join(flowRoot, provider.DeclaringFlow())
-	directory := path.Join(flowRoot, provider.Directory())
-	var channelKeys []string
-	if channel, present := def.ChannelPlan(); present {
-		if onboarding, ok := channel.OnboardingProfile(); ok {
-			channelKeys = []string{onboarding.ProviderCredential(), onboarding.SigningCredential()}
-			secrets[packageScopedCommand("swarm channel connect "+onboarding.Provider(), directory)] = true
-		}
-	}
-	static := func(key string) {
-		if !slices.Contains(channelKeys, key) {
-			secrets[packageScopedCommand(packageStaticSecret(key), directory)] = true
-		}
-	}
-	if trigger, present := def.TriggerCatalog(); present {
-		if entry, ok := trigger.EntryByProvider(def.Provider().Key()); ok {
-			for event := range entry.Manifest.EventCatalogEntries() {
-				events[path.Join(flow, event)] = true
-			}
-			for _, key := range providertriggers.DerivedRequires(entry.Manifest).Secrets {
-				static(key)
-			}
-		}
-	}
-	if connector, present := def.ConnectorDescriptor(); present {
-		for name, tool := range connector.Tools {
-			tools[path.Join(flow, name)] = true
-			for _, key := range tool.Credentials() {
-				static(key)
-			}
-			addPackageManagedCredential(tool, directory, secrets)
-		}
-	}
 }
 
 func writePackageImport(out io.Writer, result packImportReadback) {

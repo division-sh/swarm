@@ -63,6 +63,44 @@ func TestHiveIndexRequiresUniqueNamesAndCategoryFolders(t *testing.T) {
 	}
 }
 
+func TestHiveBrowseRequiresCompleteFactsButImportIgnoresThem(t *testing.T) {
+	const complete = `  platform_versions: ['*']
+  events: []
+  tools: []
+  secrets: []
+  providers: []
+`
+	for _, test := range []struct {
+		name, raw string
+		complete  bool
+	}{
+		{"legacy", testHiveIndex, false},
+		{"complete", testHiveIndex + complete, true},
+		{"malformed", testHiveIndex + strings.Replace(complete, "tools: []", "tools: wrong", 1), false},
+		{"null", testHiveIndex + strings.Replace(complete, "events: []", "events: null", 1), false},
+		{"broken later row", testHiveIndex + complete + "- {name: other}\n", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entries, err := readHiveIndex([]byte(test.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			catalog := HiveCatalog{entries: entries}
+			if _, err := catalog.entry("demo"); err != nil {
+				t.Fatalf("generated fields changed import: %v", err)
+			}
+			browse, err := catalog.BrowseEntries()
+			if test.complete {
+				if err != nil || len(browse) != 1 || browse[0].Name != "demo" || browse[0].Category() != "flows" {
+					t.Fatalf("complete browse = %+v, %v", browse, err)
+				}
+			} else if err == nil || browse != nil {
+				t.Fatalf("incomplete browse exposed entries: %+v, %v", browse, err)
+			}
+		})
+	}
+}
+
 func TestHivePackageReadsOnlyListedMembersAtPublishedCommit(t *testing.T) {
 	prefix := hiveRaw + testHiveCommit + "/"
 	manifest := "version: 1.0.0\nplatform_version: '*'\n"
