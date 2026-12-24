@@ -144,7 +144,7 @@ func executeParkedPredecessor(ctx context.Context, req *SelectedContractExecutio
 	} else {
 		pauseCtx, release, err := parked.ParkLiveRun(parkCtx, live)
 		if err != nil {
-			return out, errors.Join(err, use.Done())
+			return errors.Join(err, use.Done())
 		}
 		releaseUse := sync.OnceValue(func() error { release(); return use.Done() })
 		defer func() { finalErr = errors.Join(finalErr, releaseUse()) }()
