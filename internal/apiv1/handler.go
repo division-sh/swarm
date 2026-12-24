@@ -367,7 +367,8 @@ func (h *Handler) logInternalFallback(req Request, failure runtimefailures.Envel
 		fields = append(fields, "request_id", fmt.Sprint(req.ID))
 	}
 	fields = append(fields, safeRequestIdentifierFields(req.Params)...)
-	if h.verboseErrors && failure.Class == runtimefailures.ClassInternalFailure && failure.Detail.Code == "unclassified_runtime_error" {
+	if h.verboseErrors && failure.Class == runtimefailures.ClassInternalFailure &&
+		(failure.Detail.Code == "unclassified_runtime_error" || failure.Detail.Code == "run_fork_failed" && req.Method == "run.fork") {
 		fields = append(fields, "error_diagnostics", renderInternalFailureDiagnostics(cause))
 	}
 	diaglog.ProcessLog(diaglog.LevelError, "api", "json-rpc internal error", fields...)

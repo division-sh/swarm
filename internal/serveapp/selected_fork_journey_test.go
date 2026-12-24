@@ -99,11 +99,7 @@ func (j *forkJourney) channel(t *testing.T, h *channelOnboardingE2EHarness, para
 		j.key.Store(nil)
 		var notice string
 		if reply.Error != nil {
-			details, _ := reply.Error.Data["details"].(map[string]any)
-			notice, _ = details["remediation"].(string)
-			if reply.Error.Code != -32603 || notice == "" || !reflect.DeepEqual(details["reasons"], []any{"selected_execution_failed"}) {
-				t.Fatalf("unconfirmed fork reply: %+v", reply.Error)
-			}
+			notice = endedForkNotice(t, reply.Error)
 		}
 		if j.check(t, h.rpcEndpoint(), params["source_run_id"].(string), params["fork_event_id"].(string), key, reply.Result, notice) {
 			return reply
@@ -115,6 +111,19 @@ func (j *forkJourney) channel(t *testing.T, h *channelOnboardingE2EHarness, para
 	}
 	t.Fatal("both forks ended; no live child for the journey")
 	return servedJSONRPCEnvelope{}
+}
+
+func endedForkNotice(t *testing.T, reply *servedJSONRPCError) string {
+	t.Helper()
+	details, _ := reply.Data["details"].(map[string]any)
+	notice, _ := details["remediation"].(string)
+	failure, _ := details["failure"].(map[string]any)
+	detail, _ := failure["detail"].(map[string]any)
+	if reply.Code != -32603 || notice == "" || !reflect.DeepEqual(details["reasons"], []any{"selected_execution_failed"}) ||
+		detail["code"] != "run_fork_failed" || failure["retryable"] != false {
+		t.Fatalf("not a confirmed fork failure: %+v", reply)
+	}
+	return notice
 }
 
 func (j *forkJourney) cli(t *testing.T, endpoint, source, event string, args []string) (string, string, int, int) {
