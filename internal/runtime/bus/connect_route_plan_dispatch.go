@@ -92,7 +92,7 @@ func (r connectRoutePlanResolver) Plan(ctx context.Context, evt events.Event) (c
 	}
 	{
 		for _, issue := range issues {
-			if r.graph.IssueMatchesEvent(issue, evt) && issue.AcceptsReceiverTarget(explicitRootPublicationTarget(evt), evt.RunID()) && providerOutputAuthorizationMatches(ctx, issue.ProviderOutputAuthorization()) {
+			if r.graph.IssueMatchesEvent(issue, evt) && issue.AcceptsReceiverTarget(explicitRootPublicationTarget(evt), evt.RunID()) && providerOutputAuthorizationMatches(ctx, evt, issue.ProviderOutputAuthorization()) {
 				return connectRoutePlanDispatch{
 					Matched:    true,
 					Failure:    connectRoutePlanTargetFailure(issue.Failure),
@@ -704,7 +704,7 @@ func (r connectRoutePlanResolver) matchedPlans(ctx context.Context, evt events.E
 		if r.publicationFlow != "" && plan.ReceiverEndpoint().Readback().FlowID != r.publicationFlow {
 			continue
 		}
-		if plan.AcceptsReceiverTarget(target, evt.RunID()) && providerOutputAuthorizationMatches(ctx, plan.ProviderOutputAuthorization()) {
+		if plan.AcceptsReceiverTarget(target, evt.RunID()) && providerOutputAuthorizationMatches(ctx, evt, plan.ProviderOutputAuthorization()) {
 			out = append(out, plan)
 		}
 	}

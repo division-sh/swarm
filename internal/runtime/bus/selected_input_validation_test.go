@@ -9,6 +9,7 @@ import (
 	"github.com/division-sh/swarm/internal/events/eventtest"
 	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/runtime/semanticviewtest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/google/uuid"
 )
@@ -76,11 +77,16 @@ func TestSelectedInputValidationExactEvidence(t *testing.T) {
 }
 
 func TestSelectedProviderPlanningRequiresExactInput(t *testing.T) {
-	original, err := eventtest.AdmitPayload(inboundRawSettlementEvent(inboundRawSettlementRoutingSource(t), events.RouteIdentity{}), "telegram-ingress", "inbound.telegram.raw")
+	const flow, name = "telegram-ingress", "inbound.telegram.text_message"
+	compiled, _, batch := authenticatedTelegramBatchFixture(t, flow, true)
+	source := compiled.(providerOutputAuthorizedTestSource)
+	source.Source = semanticviewtest.WithProviderIngress(source.Source, map[string][]string{flow: {name}})
+	output := batch.Events[1]
+	original, err := eventtest.AdmitPayload(output.Event, flow, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	input, err := RevalidateSelectedInput(inboundRawSettlementSource(t, true), original)
+	input, err := RevalidateSelectedInput(source, original)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +111,12 @@ func TestSelectedProviderPlanningRequiresExactInput(t *testing.T) {
 	if bus.authorizePublishRecipientPlanning(t.Context(), exact) == nil {
 		t.Fatal("a replay label alone authorized provider planning")
 	}
+	if !providerOutputAuthorizationMatches(ctx, exact, &output.Authorization) ||
+		providerOutputAuthorizationMatches(t.Context(), exact, &output.Authorization) ||
+		providerOutputAuthorizationMatches(t.Context(), original, &output.Authorization) ||
+		!providerOutputAuthorizationMatches(withProviderOutputAuthorization(t.Context(), output.Authorization), original, &output.Authorization) {
+		t.Fatal("connect output admission lost the live or selected boundary")
+	}
 	foreign, err := events.NewExternalIngressRoutingSource("other", events.RoutingSourceAuthorityProviderAdmissionPlan)
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +128,7 @@ func TestSelectedProviderPlanningRequiresExactInput(t *testing.T) {
 		makeEvent(original.RunID(), original.ID(), []byte(`{"update_id":2}`), route),
 		makeEvent(original.RunID(), original.ID(), original.Payload(), foreign),
 	} {
-		if bus.authorizePublishRecipientPlanning(ctx, forged) == nil {
+		if bus.authorizePublishRecipientPlanning(ctx, forged) == nil || providerOutputAuthorizationMatches(ctx, forged, &output.Authorization) {
 			t.Fatalf("provider planning accepted foreign evidence: %s", forged.ID())
 		}
 	}

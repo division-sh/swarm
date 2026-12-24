@@ -474,10 +474,19 @@ func withoutProviderOutputAuthorization(ctx context.Context) context.Context {
 	return context.WithValue(ctx, providerOutputAuthorizationContextKey{}, runtimeprovideroutput.Authorization{})
 }
 
-func providerOutputAuthorizationMatches(ctx context.Context, expected *runtimeprovideroutput.Authorization) bool {
+func providerOutputAuthorizationMatches(ctx context.Context, event events.Event, expected *runtimeprovideroutput.Authorization) bool {
 	if expected == nil {
 		return true
 	}
 	actual, _ := ctx.Value(providerOutputAuthorizationContextKey{}).(runtimeprovideroutput.Authorization)
-	return expected.Matches(actual)
+	if !actual.Empty() {
+		return expected.Matches(actual)
+	}
+	// Match the exact selected declaration without minting an inbound admission.
+	input, ok := selectedProviderInputFromContext(ctx, event)
+	if !ok {
+		return false
+	}
+	output, found := input.source.SemanticCapabilities().ProviderTriggerOutputAuthorization(input.flowID, string(event.Type()))
+	return found && expected.Matches(output)
 }
