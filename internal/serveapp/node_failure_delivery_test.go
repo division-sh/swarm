@@ -16,6 +16,7 @@ import (
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/core/activityidentity"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
@@ -166,7 +167,7 @@ connect:
 
 func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cell := range []string{"ordinary", "first", "last", "item", "emit", "write", "read", "webhook", "retry", "kill"} {
+		for _, cell := range []string{"ordinary", "first", "last", "item", "emit", "write", "read", "webhook", "retry", "kill", "fork-owed"} {
 			t.Run(backend+"/"+cell, func(t *testing.T) {
 				isolateCLIAPIConfigEnv(t)
 				unsetStoreSelectorEnv(t)
@@ -193,6 +194,10 @@ func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 					return p, p.endpoint(t) + "/v1/rpc"
 				}
 				p, endpoint := start(cell)
+				if cell == "fork-owed" {
+					requireOwedNodeStopsDispatch(t, p, endpoint, provider)
+					return
+				}
 				var before string
 				var run, id string
 				if cell == "webhook" {
@@ -255,6 +260,59 @@ func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 				checkNodeFailureAttempts(t, before+p.output.String(), id, cell)
 			})
 		}
+	}
+}
+
+func requireOwedNodeStopsDispatch(t *testing.T, p *channelOnboardingCrashServeProcess, endpoint string, provider *llmapi.Server) {
+	t.Helper()
+	seed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{
+		"bundle_hash": channelAnchorBundleHash(t, endpoint), "event_name": "work.requested",
+		"payload": map[string]any{"count": 1, "candidate": 7}, "idempotency_key": "seed",
+	})
+	for deadline := time.Now().Add(servedProofPollDeadline); ; {
+		var event operatorread.OperatorEventFull
+		requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": seed.EventID}, &event)
+		if len(event.Deliveries) == 2 && event.Deliveries[0].Status == "delivered" && event.Deliveries[1].Status == "delivered" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("seed not settled: %+v", event)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	requireServedOKJSONRPC(t, endpoint, "run.pause", map[string]any{"run_id": seed.RunID, "idempotency_key": "pause"})
+	owed := requireServedEventPublishRPCResult(t, endpoint, map[string]any{
+		"run_id": seed.RunID, "event_name": "work.requested", "payload": map[string]any{"count": 0, "candidate": 7}, "idempotency_key": "owed",
+	})
+	if len(owed.Deliveries) != 2 || len(provider.Requests()) != 1 {
+		t.Fatalf("expected two owed recipients and only the seed call: %+v", owed)
+	}
+	result := requestServedJSONRPCWithTimeout(t, endpoint, "run.fork", map[string]any{
+		"source_run_id": seed.RunID, "fork_event_id": owed.EventID, "idempotency_key": "fork",
+	}, 30*time.Second)
+	var list struct {
+		Runs []operatorread.RunHeader `json:"runs"`
+	}
+	requireServedJSONRPCResult(t, endpoint, "run.list", map[string]any{}, &list)
+	var event operatorread.OperatorEventFull
+	for _, run := range list.Runs {
+		if run.RunID != seed.RunID {
+			requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": activityidentity.ForkLineageEventID(run.RunID, owed.EventID)}, &event)
+		}
+	}
+	if err := p.stop(); err != nil {
+		t.Fatal(err)
+	}
+	var failed, untouched bool
+	for _, d := range event.Deliveries {
+		if d.SubscriberType == "node" {
+			failed = d.Status == "dead_letter" && d.Failure != nil && d.ReasonCode != "run_failed"
+		} else if d.SubscriberType == "agent" {
+			untouched = d.StartedAt == nil
+		}
+	}
+	if result.Error == nil || !failed || !untouched || len(provider.Requests()) != 1 {
+		t.Fatalf("expected the fork's node to fail without dispatch to its agent: %+v calls=%d deliveries=%+v", result.Error, len(provider.Requests()), event.Deliveries)
 	}
 }
 
