@@ -174,7 +174,7 @@ func runControlRunCommand(ctx context.Context, out, errOut io.Writer, args []str
 	}
 
 	if err := callControlOK(ctx, client, opts.runMethod, controlRunParams(runID, idempotencyKey)); err != nil {
-		if opts.action != "stop" || !writeControlStopWorking(errOut, runID, err) {
+		if opts.action != "stop" || !writeControlStopWorking(errOut, runID, err) && !writeForkRefusal(errOut, err) {
 			writeCLIAPIError(errOut, err)
 		}
 		return commandExitError{code: controlCommandErrorExitCode(err)}

@@ -13,6 +13,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	runtimeruncontrol "github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
+	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/google/uuid"
@@ -111,6 +112,9 @@ func completeRunControlTransition(ctx context.Context, opts RunControlHandlerOpt
 		var selectedStop bool
 		if action == "stop" && opts.SelectedForkStop != nil {
 			result, selectedStop, err = opts.SelectedForkStop.StopSelectedFork(ctx, controlReq)
+			if errors.Is(err, runforkexecution.ErrHeldForkRecovery) {
+				return apiidempotency.Completion{}, &runForkReportedRefusal{error: err, remediation: fmt.Sprintf("Run %s was not stopped: Swarm was started while it was paused. If it is still paused, run swarm control continue --all. Then restart Swarm. To keep this run from going on after the restart, first run swarm control pause %s.", runID, runID)}
+			}
 			if err != nil {
 				return apiidempotency.Completion{}, runControlError(runID, err)
 			}
