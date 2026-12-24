@@ -161,12 +161,11 @@ func nativeActivityReplySource(t *testing.T, nativeRoot string) string {
 		t.Fatal(err)
 	}
 	writeWorkflowValidationFixtureFile(t, path, strings.NewReplacer(
+		"  waiting: {}", "  waiting: {gate: {decision: retire_service, outcomes: {retire: {advances_to: done}}}}",
 		"inputs: [request.started, request.stop]", "inputs: [request.started, request.stop, inbound.whatsapp.raw, inbound.whatsapp.message]",
 		"outputs: [request.finished]", "outputs: [request.finished, inbound.whatsapp.message, provider.replied]",
 	).Replace(string(raw)))
-	writeWorkflowValidationFixtureFile(t, filepath.Join(root, "nodes.yaml"), `stop-node:
-  request.stop: {advances_to: done}
-provider-node:
+	writeWorkflowValidationFixtureFile(t, filepath.Join(root, "nodes.yaml"), `provider-node:
   provider.requested:
     activity:
       id: customer_reply
