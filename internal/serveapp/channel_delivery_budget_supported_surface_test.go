@@ -32,7 +32,14 @@ func TestChannelDeliveryBudgetNoticePublicJourney(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(h.opts.ConfigPath, append(body, []byte("\nbudget:\n  system_monthly_cap: 1\n")...), 0o600); err != nil {
+			// Use a fixture rate so the spend assertion does not depend on the built-in table.
+			if err := os.WriteFile(h.opts.ConfigPath, append(body, []byte(`
+budget:
+  system_monthly_cap: 1
+  model_prices:
+    anthropic:
+      claude-sonnet-5-6: {input: 3, output: 15}
+`)...), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			var providerCalls atomic.Int32
