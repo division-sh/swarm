@@ -199,7 +199,7 @@ func handedOffRestartSpec(t *testing.T, binary, root, backend string, store gold
 		writeReleaseFile(t, filepath.Join(source, "schema.yaml"), "stages: []\ninputs: [task.requested, inbound.simple.raw]\noutputs: [inbound.simple.raw, proof.answered]\n")
 		writeReleaseFile(t, filepath.Join(source, "events.yaml"), "task.requested:\n  note: text\nproof.answered:\n")
 		writeReleaseFile(t, filepath.Join(source, "nodes.yaml"), "observer:\n  inbound.simple.raw:\n    emit: {event: proof.answered}\n")
-		writeReleaseFile(t, filepath.Join(source, "simple/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\ncapabilities: {can: {emit_events: [raw], verify_secret: webhook_signing_secret}, cannot: [execute code]}\n")
+		writeReleaseFile(t, filepath.Join(source, "simple/manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
 		writeReleaseFile(t, filepath.Join(source, "simple/trigger.yaml"), `transport: webhook
 payload_object_required: true
 secret: {required: true}
