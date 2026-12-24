@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/division-sh/swarm/internal/operatorread"
 
+	"github.com/division-sh/swarm/internal/store/internal/backend/pipelinepersistence"
 	private "github.com/division-sh/swarm/internal/store/internal/runtimepersistence"
 )
 
@@ -15,6 +16,10 @@ func ReadTrackedEntityMutationProjectionStorage(ctx context.Context, selected an
 
 func CorruptRegistryVerdict(ctx context.Context, selected any, run, entity, verdict string) error {
 	return private.CorruptRegistryVerdictForTest(ctx, selected, run, entity, verdict)
+}
+
+func SetStoppedReleaseRegistryVerdict(ctx context.Context, backend, location, run, entity, verdict string) error {
+	return pipelinepersistence.SetStoppedReleaseRegistryVerdictForTest(ctx, backend, location, run, entity, verdict)
 }
 
 func ReadRunEntityMutationHistoryStorage(ctx context.Context, selected any, run string) ([]operatorread.RunDebugMutation, error) {

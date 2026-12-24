@@ -23,7 +23,9 @@ func ReadProposedEffectRunExecutionStorage(ctx context.Context, selected any, ru
 
 type ActivityAttemptStorageEvidence = private.ActivityAttemptStorageEvidence
 
-func ReadServedActivityAttempt(ctx context.Context, selected ReleaseProcessReadOnlyInspection, requestID string) (runtimepipeline.ActivityAttemptRecord, bool, error) {
+type ServedActivityAttempt = runtimepipeline.ActivityAttemptRecord
+
+func ReadServedActivityAttempt(ctx context.Context, selected ReleaseProcessReadOnlyInspection, requestID string) (ServedActivityAttempt, bool, error) {
 	return private.ReadServedActivityAttemptForTest(ctx, selected, requestID)
 }
 

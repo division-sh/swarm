@@ -4,8 +4,39 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
+
+	"github.com/google/uuid"
 )
+
+func SetStoppedReleaseRegistryVerdictForTest(ctx context.Context, backend, location, run, entity, verdict string) (retErr error) {
+	if uuid.Validate(run) != nil || uuid.Validate(entity) != nil || location == "" {
+		return errors.New("stopped registry fixture requires exact store, run and entity")
+	}
+	switch backend {
+	case "sqlite":
+		location = (&url.URL{Scheme: "file", Path: location, RawQuery: "mode=rw"}).String()
+	case "postgres":
+	default:
+		return errors.New("unsupported stopped registry fixture store")
+	}
+	db, err := sql.Open(backend, location)
+	if err != nil {
+		return errors.New("open stopped registry fixture store")
+	}
+	defer func() { retErr = errors.Join(retErr, db.Close()) }()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := corruptRegistryVerdictTx(ctx, tx, run, entity, verdict); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 func (s *PipelinePostgresOwner) CorruptRegistryVerdictForTest(ctx context.Context, run, entity, verdict string) error {
 	return s.backend.RunTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
