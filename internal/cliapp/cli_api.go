@@ -80,7 +80,7 @@ type rootCommandOptions struct {
 	apiCommandClass        cliAPICommandClass
 	apiCommandName         string
 	apiTargetNotice        func(cliAPITargetResolution)
-	disableLocalTargeting  bool
+	guardRunStartDefault   bool
 	httpClient             *http.Client
 	input                  io.Reader
 	stdinIsTerminal        func() bool

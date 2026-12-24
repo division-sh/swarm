@@ -43,6 +43,9 @@ func resolveCLIAPITarget(opts rootCommandOptions, cfg cliCommandConfig) (cliAPIT
 		}
 	}
 	if endpoint := strings.TrimSpace(opts.apiRPCEndpointOverride); endpoint != "" {
+		if opts.guardRunStartDefault {
+			return resolveCLIAPIImplicitTarget(opts, cfg)
+		}
 		rpc, err := normalizeCLIAPIRPCEndpoint(endpoint, "internal API endpoint")
 		return cliAPITargetResolution{rpcEndpoint: rpc, source: "internal API endpoint"}, err
 	}
@@ -80,18 +83,15 @@ func resolveCLIAPIImplicitTarget(opts rootCommandOptions, cfg cliCommandConfig) 
 	ctx := context.Background()
 	caller := cliRuntimeIdentityCaller{httpClient: opts.httpClient}
 	entries, listErr := registry.ListDescriptors()
-	var project cliAPITargetProject
-	if !opts.disableLocalTargeting && listErr == nil {
-		project, err = locateCLITargetProject(opts.invocationRoot, entries)
-		if err != nil {
-			return cliAPITargetResolution{}, &cliAPIValidationError{message: fmt.Sprintf("inspect project targeting: %v", err)}
+	var projectTarget cliAPITargetResolution
+	if listErr == nil {
+		projectTarget, err = resolveCLIAPIProjectSelection(ctx, opts, cfg, caller, entries)
+		if err != nil || projectTarget.rpcEndpoint != "" {
+			return projectTarget, err
 		}
-		if project.registered {
-			return resolveCLIAPIProjectTarget(project.root, projectContextEntries(ctx, project.root, caller, entries))
-		}
-		if project.root != "" && (opts.apiCommandClass == cliAPICommandClassMutating || opts.apiCommandClass == cliAPICommandClassControl) {
-			return resolveCLIAPIProjectFallback(ctx, cfg, project.root, caller, entries)
-		}
+	}
+	if opts.guardRunStartDefault {
+		return cliAPITargetResolution{rpcEndpoint: opts.apiRPCEndpointOverride, source: "internal API endpoint"}, nil
 	}
 	report, err := registry.inspectEntries(ctx, caller, entries, listErr)
 	if err != nil {
@@ -102,7 +102,7 @@ func resolveCLIAPIImplicitTarget(opts rootCommandOptions, cfg cliCommandConfig) 
 			return cliAPITargetResolution{}, cliAPIContextResolutionError("selected context", *report.Current)
 		}
 		target, err := cliAPITargetFromDescriptor(*report.Current, cliAPISelectedContextSource)
-		target.invocationProject = project.root
+		target.invocationProject = projectTarget.invocationProject
 		return target, err
 	}
 	if report.Status != "" && report.Status != "empty" && report.Status != "no_current" && report.Status != localContextStatusOK {
@@ -111,7 +111,40 @@ func resolveCLIAPIImplicitTarget(opts rootCommandOptions, cfg cliCommandConfig) 
 	return resolveCLIAPIConfigOrDefaultTarget(cfg)
 }
 
-func resolveCLIAPIProjectTarget(root string, entries []localContextEntry) (cliAPITargetResolution, error) {
+func resolveCLIAPIProjectSelection(ctx context.Context, opts rootCommandOptions, cfg cliCommandConfig, caller runtimeIdentityCaller, entries []localContextEntry) (cliAPITargetResolution, error) {
+	project, err := locateCLITargetProject(opts.invocationRoot, entries)
+	if err != nil {
+		return cliAPITargetResolution{}, &cliAPIValidationError{message: fmt.Sprintf("inspect project targeting: %v", err)}
+	}
+	if project.root == "" {
+		return cliAPITargetResolution{}, nil
+	}
+	if project.registered && !opts.guardRunStartDefault {
+		return resolveCLIAPIProjectTarget(project.root, projectContextEntries(ctx, project.root, caller, entries), false)
+	}
+	write := opts.guardRunStartDefault || opts.apiCommandClass == cliAPICommandClassMutating || opts.apiCommandClass == cliAPICommandClassControl
+	ownRoot := project.root
+	if !project.registered {
+		live := liveCLIContextDescendants(ctx, opts.invocationRoot.Path(), caller, entries)
+		if len(live) == 1 {
+			if !opts.guardRunStartDefault {
+				return cliAPITargetFromDescriptor(live[0], "project context")
+			}
+			ownRoot = filepath.Clean(live[0].Descriptor.ProjectRoot)
+		} else if write && len(live) > 1 {
+			return resolveCLIAPIProjectTarget(project.root, live, opts.guardRunStartDefault)
+		}
+	}
+	if opts.guardRunStartDefault {
+		return cliAPITargetResolution{}, refuseCLIAPIForeignListener(ctx, cliAPIListenerAddress(opts.apiRPCEndpointOverride), project.root, ownRoot, caller, entries, true)
+	}
+	if write {
+		return resolveCLIAPIProjectFallback(ctx, cfg, project.root, caller, entries)
+	}
+	return cliAPITargetResolution{invocationProject: project.root}, nil
+}
+
+func resolveCLIAPIProjectTarget(root string, entries []localContextEntry, runStart bool) (cliAPITargetResolution, error) {
 	var selected localContextEntry
 	var live []string
 	var findings []string
@@ -127,8 +160,12 @@ func resolveCLIAPIProjectTarget(root string, entries []localContextEntry) (cliAP
 		}
 	}
 	if len(live) > 1 {
+		choice := "--context"
+		if runStart {
+			choice = "--connect or --api-port"
+		}
 		return cliAPITargetResolution{}, &cliAPIValidationError{message: fmt.Sprintf(
-			"multiple live project contexts for %q: %s; pass --context to choose one", root, strings.Join(live, ", "))}
+			"multiple live project contexts for %q: %s; pass %s to choose one", root, strings.Join(live, ", "), choice)}
 	}
 	if len(live) == 1 && len(findings) == 1 {
 		return cliAPITargetFromDescriptor(selected, "project context")

@@ -63,6 +63,20 @@ func cliProjectMarkerExists(path string) (bool, error) {
 	return info.Mode().IsRegular(), nil
 }
 
+// Only registry entries can supply a descendant; do not walk the filesystem.
+func liveCLIContextDescendants(ctx context.Context, root string, caller runtimeIdentityCaller, entries []localContextEntry) []localContextEntry {
+	sep := string(filepath.Separator)
+	prefix := strings.TrimSuffix(root, sep) + sep
+	var live []localContextEntry
+	for _, entry := range entries {
+		path := filepath.Clean(entry.Descriptor.ProjectRoot)
+		if path != root && strings.HasPrefix(path, prefix) && validateLocalContextEntry(ctx, entry, caller).Status == localContextStatusOK {
+			live = append(live, entry)
+		}
+	}
+	return live
+}
+
 func resolveCLIAPIProjectFallback(ctx context.Context, cfg cliCommandConfig, project string, caller runtimeIdentityCaller, entries []localContextEntry) (cliAPITargetResolution, error) {
 	target, err := resolveCLIAPIConfigOrDefaultTarget(cfg)
 	if err != nil {
@@ -72,22 +86,33 @@ func resolveCLIAPIProjectFallback(ctx context.Context, cfg cliCommandConfig, pro
 	if target.source == cliAPIConfigServerSource && !cliAPIListenerMatches(cfg.Serve.APIListenAddr, targetAddress) {
 		return target, nil
 	}
+	if err := refuseCLIAPIForeignListener(ctx, targetAddress, project, project, caller, entries, false); err != nil {
+		return cliAPITargetResolution{}, err
+	}
+	return target, nil
+}
+
+func refuseCLIAPIForeignListener(ctx context.Context, targetAddress, project, ownRoot string, caller runtimeIdentityCaller, entries []localContextEntry, runStart bool) error {
 	for _, entry := range entries {
 		desc := entry.Descriptor
-		if entry.Status != localContextStatusOK || !filepath.IsAbs(desc.ProjectRoot) || filepath.Clean(desc.ProjectRoot) == project ||
+		if entry.Status != localContextStatusOK || !filepath.IsAbs(desc.ProjectRoot) || filepath.Clean(desc.ProjectRoot) == ownRoot ||
 			!cliAPIListenerMatches(cliAPIListenerAddress(desc.APIServer), targetAddress) {
 			continue
 		}
 		if validateLocalContextEntry(ctx, entry, caller).Status == localContextStatusOK {
-			return cliAPITargetResolution{}, &cliAPIValidationError{message: fmt.Sprintf(
+			choose := fmt.Sprintf("add --context %q or pass --api-server explicitly", desc.Name)
+			if runStart {
+				choose = "pass --connect or --api-port explicitly"
+			}
+			return &cliAPIValidationError{message: fmt.Sprintf(
 				"This folder belongs to the project in %q, and no server was found for it from here. "+
 					"Another project's server is running: %q at %s. The command wasn't sent. "+
 					"Start this project's server, or type the command in the folder whose .swarm/swarm.yaml names it. "+
-					"If you do mean the other server, add --context %q or pass --api-server explicitly. Use swarm context list to see other contexts.",
-				project, desc.Name, cliTargetDisplayAddress(desc.APIServer), desc.Name)}
+					"If you do mean the other server, %s. Use swarm context list to see other contexts.",
+				project, desc.Name, cliTargetDisplayAddress(desc.APIServer), choose)}
 		}
 	}
-	return target, nil
+	return nil
 }
 
 func cliAPIListenerAddress(raw string) string {
