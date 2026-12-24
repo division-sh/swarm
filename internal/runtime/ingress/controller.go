@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/division-sh/swarm/internal/events"
@@ -47,9 +48,10 @@ type TransitionRequest struct {
 }
 
 type TransitionResult struct {
-	Status        Status
-	TransitionID  string
-	ReleasedCount int
+	Status          Status
+	TransitionID    string
+	ReleasedCount   int
+	RestartRequired bool
 }
 
 type Store interface {
@@ -65,13 +67,25 @@ type EventPublisher interface {
 	ReleaseRuntimeIngressQueue(context.Context, int) (runtimepipelineobligation.SweepResult, error)
 }
 
+// RestartHold is shared by the runtimes of one serve process. Only a new
+// process may clear a hold, even if the durable pause has been lifted.
+type RestartHold struct {
+	bootMu   sync.Mutex
+	booted   bool
+	required atomic.Bool
+}
+
 type Options struct {
+	RestartHold      *RestartHold
 	Now              func() time.Time
 	ReleaseLimit     int
 	ExecutionPosture executionposture.Posture
 }
 
 type Controller struct {
+	// A paused boot never starts recovery, and a safety pause stops the manager.
+	// Neither can be repaired by changing the durable ingress state alone.
+	restartHold  *RestartHold
 	mu           sync.Mutex
 	store        Store
 	publisher    EventPublisher
@@ -91,7 +105,12 @@ func NewController(store Store, publisher EventPublisher, opts Options) *Control
 	if limit <= 0 {
 		limit = 200
 	}
+	hold := opts.RestartHold
+	if hold == nil {
+		hold = &RestartHold{}
+	}
 	return &Controller{
+		restartHold:  hold,
 		store:        store,
 		publisher:    publisher,
 		now:          now,
@@ -105,8 +124,51 @@ func (c *Controller) SyncState(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A replacement runtime also observes an ordinary pause, but only
+	// the initial boot can turn that observation into a restart requirement.
+	hold := c.restartHold
+	hold.bootMu.Lock()
+	if !hold.booted && state.Status == StatusPaused {
+		hold.required.Store(true)
+	}
+	hold.booted = true
+	hold.bootMu.Unlock()
 	syncRuntimeBus(state.Status)
 	return nil
+}
+
+func (c *Controller) RestartRequired() bool {
+	return c != nil && c.restartHold != nil && c.restartHold.required.Load()
+}
+
+func (c *Controller) PauseStatus(ctx context.Context) (string, bool, error) {
+	state, err := c.ensureState(ctx, c.currentTime())
+	if err != nil {
+		return "", false, err
+	}
+	if state.Status != StatusPaused {
+		return "", c.RestartRequired(), nil
+	}
+	switch state.Reason {
+	case "authentication_intervention_required", "provider_credit_intervention_required", "operator_request":
+		return state.Reason, false, nil
+	default:
+		return "paused", false, nil
+	}
+}
+
+func PauseNotice(reason string) string {
+	switch reason {
+	case "authentication_intervention_required":
+		reason = "a provider rejected a key"
+	case "provider_credit_intervention_required":
+		reason = "a provider's credit is used up"
+	case "operator_request":
+		reason = "paused by an operator"
+	default:
+		reason = "reason unavailable"
+	}
+	return "Swarm is paused: " + reason + ". New messages are stored, and no work is started. To go on: swarm control continue --all, then restart Swarm."
 }
 
 func (c *Controller) Pause(ctx context.Context, req TransitionRequest) (TransitionResult, error) {
@@ -121,6 +183,9 @@ func (c *Controller) Resume(ctx context.Context, req TransitionRequest) (Transit
 // consumes the same owner but intentionally does not expose public API
 // idempotency/resource-state semantics.
 func (c *Controller) SafetyPause(ctx context.Context, req TransitionRequest) (TransitionResult, error) {
+	if c != nil {
+		c.restartHold.required.Store(true)
+	}
 	return c.transition(ctx, StatusPaused, req, nil)
 }
 
@@ -130,7 +195,7 @@ func (c *Controller) QueueableIngressPaused(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	syncRuntimeBus(state.Status)
-	return state.Status == StatusPaused, nil
+	return state.Status == StatusPaused || c.RestartRequired(), nil
 }
 
 func (c *Controller) RequestResponseIngressPaused(ctx context.Context) (bool, error) {
@@ -168,7 +233,7 @@ func (c *Controller) transition(ctx context.Context, target Status, req Transiti
 		return TransitionResult{}, err
 	}
 	syncRuntimeBus(state.Status)
-	result := TransitionResult{Status: state.Status, TransitionID: state.TransitionEventID}
+	result := TransitionResult{Status: state.Status, TransitionID: state.TransitionEventID, RestartRequired: target == StatusRunning && c.RestartRequired()}
 	if !changed {
 		if alreadyErr != nil {
 			return result, alreadyErr
@@ -185,7 +250,7 @@ func (c *Controller) transition(ctx context.Context, target Status, req Transiti
 	if eventID != "" {
 		_, _ = c.setTransitionEvent(ctx, target, eventID, state.UpdatedAt)
 	}
-	if target == StatusRunning {
+	if target == StatusRunning && !result.RestartRequired {
 		released, err := c.releaseQueued(ctx)
 		if err != nil {
 			result.ReleasedCount = released

@@ -353,7 +353,9 @@ func (h *Handler) responseFromResult(req Request, result any, err error) rpcResp
 		details := map[string]any{"failure": failure}
 		if notice != nil && notice.remediation != "" {
 			details["remediation"] = notice.remediation
-			details["reasons"] = notice.reasons
+			if notice.reasons != nil {
+				details["reasons"] = notice.reasons
+			}
 		}
 		return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: h.standardError(codeInternalError, "internal error", req.CorrelationID, details)}
 	}

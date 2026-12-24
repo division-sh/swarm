@@ -460,6 +460,7 @@ func (s *processLifecycleSupervisor) reconstructResetContexts(ctx context.Contex
 	}
 	if s.selectedResetPredecessor != nil {
 		environment := s.selectedRecoveryEnvironment
+		environment.HoldRecovery = candidates[0].runtime.RuntimeIngress.RestartRequired()
 		// Reset already holds operationMu and rebuilt the identical source set.
 		// Only its now-admitted ordinary occurrences can serve a handoff.
 		environment.AcquireLiveRuntime = func(ctx context.Context, reference sourceartifact.RootAdmissionReference) (*runtime.RuntimeContextUse, error) {

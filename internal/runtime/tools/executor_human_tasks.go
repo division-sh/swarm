@@ -16,7 +16,6 @@ import (
 	decisioncard "github.com/division-sh/swarm/internal/runtime/decisioncard"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
-	"github.com/google/uuid"
 )
 
 func (e *Executor) execAskHuman(ctx context.Context, actor models.AgentConfig, input any) (any, error) {
@@ -192,7 +191,7 @@ func (e *Executor) execAskHuman(ctx context.Context, actor models.AgentConfig, i
 	if err != nil {
 		return nil, err
 	}
-	cardID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("swarm.human-task.card.v1\x00"+runID+"\x00"+operationID.String())).String()
+	cardID := decisioncard.HumanTaskCardID(runID, operationID)
 	cadence := decisioncard.CadencePolicy{}
 	if cfg != nil {
 		cadence = decisioncard.CadencePolicy{

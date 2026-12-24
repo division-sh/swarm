@@ -110,7 +110,7 @@ func reconcileCompletionAttemptsPostgres(ctx context.Context, tx *sql.Tx, llm *s
 		return runtimeeffects.RecoverySummary{}, err
 	}
 	attempts = filterCompletionRecoveryAttempts(attempts, allowed)
-	return reconcileCompletionAttempts(ctx, tx, llm, nil, delivery, directives, mutation, true, attempts, now)
+	return reconcileCompletionAttempts(ctx, tx, llm, nil, delivery, directives, mutation, true, attempts, now, false)
 }
 
 func loadCompletionRecoveryAttemptsPostgres(ctx context.Context, tx *sql.Tx, delivery providerDrainDeliveryOwner, now time.Time, selectedExecutionID string, identity *agentidentity.Identity, mode ...recoveryReadMode) ([]completionRecoveryAttempt, error) {
@@ -151,7 +151,7 @@ func reconcileCompletionAttemptsSQLite(ctx context.Context, tx *sql.Tx, llm *sto
 		return runtimeeffects.RecoverySummary{}, err
 	}
 	attempts = filterCompletionRecoveryAttempts(attempts, allowed)
-	return reconcileCompletionAttempts(ctx, tx, nil, llm, delivery, directives, mutation, false, attempts, now)
+	return reconcileCompletionAttempts(ctx, tx, nil, llm, delivery, directives, mutation, false, attempts, now, false)
 }
 
 func loadCompletionRecoveryAttemptsSQLite(ctx context.Context, tx *sql.Tx, delivery providerDrainDeliveryOwner, now time.Time, selectedExecutionID string, identity *agentidentity.Identity, mode ...recoveryReadMode) ([]completionRecoveryAttempt, error) {
@@ -215,10 +215,13 @@ func (s *EffectPostgresOwner) RecoverStartupProviderAttemptsPostgresTx(ctx conte
 		if err := admitStartupProviderRecovery(request, attempts); err != nil {
 			return err
 		}
-		if _, err := reconcileCompletionAttempts(ctx, tx, s.llm, nil, s.delivery, s.directives, mutation, true, attempts, request.Now); err != nil {
+		if _, err := reconcileCompletionAttempts(ctx, tx, s.llm, nil, s.delivery, s.directives, mutation, true, attempts, request.Now, true); err != nil {
 			return err
 		}
-		return finishStartupProviderRecovery(ctx, tx, mutation, s.lifecycle, request, attempts, true)
+		if err := finishStartupProviderRecovery(ctx, tx, mutation, s.lifecycle, request, attempts, true); err != nil {
+			return err
+		}
+		return storellm.RetireTakenOverSessionLease(ctx, mutation, request.Identity, request.Now, true)
 	})
 }
 
@@ -234,10 +237,13 @@ func (s *EffectSQLiteOwner) RecoverStartupProviderAttemptsSQLiteTx(ctx context.C
 		if err := admitStartupProviderRecovery(request, attempts); err != nil {
 			return err
 		}
-		if _, err := reconcileCompletionAttempts(ctx, tx, nil, s.llm, s.delivery, s.directives, mutation, false, attempts, request.Now); err != nil {
+		if _, err := reconcileCompletionAttempts(ctx, tx, nil, s.llm, s.delivery, s.directives, mutation, false, attempts, request.Now, true); err != nil {
 			return err
 		}
-		return finishStartupProviderRecovery(ctx, tx, mutation, s.lifecycle, request, attempts, false)
+		if err := finishStartupProviderRecovery(ctx, tx, mutation, s.lifecycle, request, attempts, false); err != nil {
+			return err
+		}
+		return storellm.RetireTakenOverSessionLease(ctx, mutation, request.Identity, request.Now, false)
 	})
 }
 
@@ -346,7 +352,7 @@ func scanCompletionRecoveryAttempts(rows *sql.Rows) ([]completionRecoveryAttempt
 	return attempts, nil
 }
 
-func reconcileCompletionAttempts(ctx context.Context, tx *sql.Tx, postgresLLM *storellm.LLMPostgresOwner, sqliteLLM *storellm.LLMSQLiteOwner, delivery providerDrainDeliveryOwner, directives providerDrainDirectiveOwner, mutation *mutationprotocol.Attempt, postgres bool, attempts []completionRecoveryAttempt, now time.Time) (runtimeeffects.RecoverySummary, error) {
+func reconcileCompletionAttempts(ctx context.Context, tx *sql.Tx, postgresLLM *storellm.LLMPostgresOwner, sqliteLLM *storellm.LLMSQLiteOwner, delivery providerDrainDeliveryOwner, directives providerDrainDirectiveOwner, mutation *mutationprotocol.Attempt, postgres bool, attempts []completionRecoveryAttempt, now time.Time, takeover bool) (runtimeeffects.RecoverySummary, error) {
 	var summary runtimeeffects.RecoverySummary
 	for _, recovered := range attempts {
 		prelaunch := recovered.State == string(runtimeeffects.StateAuthorized)
@@ -407,7 +413,9 @@ func reconcileCompletionAttempts(ctx context.Context, tx *sql.Tx, postgresLLM *s
 			return runtimeeffects.RecoverySummary{}, err
 		}
 		var retryBase time.Duration
-		if disposition == runtimedelivery.FailureRetry {
+		// The takeover retires this actor's lease before the same transaction
+		// commits. Other recovery paths still honor a surviving session grant.
+		if disposition == runtimedelivery.FailureRetry && !takeover {
 			retryBase, err = providerResumeRetryBaseTx(ctx, tx, attempt, now)
 			if err != nil {
 				return runtimeeffects.RecoverySummary{}, err

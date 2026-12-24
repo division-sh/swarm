@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/managedexecution"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
+	"github.com/division-sh/swarm/internal/runtime/diaglog"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
@@ -424,6 +425,12 @@ func (am *AgentManager) maybeTripAuthCircuitBreaker(ctx context.Context, identit
 					},
 				})
 			}
+		} else {
+			notice := "a provider's credit is used up. Restore the credit"
+			if authRequired {
+				notice = "a provider rejected a key. Correct the key"
+			}
+			diaglog.ProcessLog(diaglog.LevelWarn, "agent-manager", fmt.Sprintf("Swarm paused for agent %s: %s, then swarm control continue --all, then restart Swarm.", agentID, notice))
 		}
 	} else if am.bus != nil {
 		am.bus.LogRuntime(eventCtx, runtimepipeline.RuntimeLogEntry{

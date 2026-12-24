@@ -23,7 +23,7 @@ func (rt *Runtime) ArmDeclaredFlowClocks(ctx context.Context, activations []Stan
 	if rt == nil || rt.Options.WorkflowModule == nil {
 		return fmt.Errorf("clock deployment requires its runtime source")
 	}
-	if !rt.Options.EnableDeclaredClockBinding {
+	if !rt.Options.EnableDeclaredClockBinding || rt.RuntimeIngress.RestartRequired() {
 		return nil
 	}
 	source := rt.Options.WorkflowModule.SemanticSource()

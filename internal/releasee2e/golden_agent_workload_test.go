@@ -533,6 +533,10 @@ type goldenStoreSelection struct {
 	inspectionPostgresDSN string
 }
 
+func (s goldenStoreSelection) endRetainedProcessSession(ctx context.Context) error {
+	return testutil.EndRetainedProcessSession(ctx, s.inspectionConnector)
+}
+
 func goldenReleaseRoot(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())

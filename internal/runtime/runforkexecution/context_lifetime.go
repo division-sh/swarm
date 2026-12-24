@@ -21,6 +21,7 @@ type selectedForkContexts struct {
 	retired    bool
 	draining   bool
 	recovered  bool
+	held       bool
 	recovering bool
 	entries    map[*selectedContractOperation]*selectedForkContext
 	cleanupErr error
@@ -58,6 +59,9 @@ func (o SelectedContractExecutionOwner) beginPreparation(ctx context.Context) (*
 	defer contexts.mu.Unlock()
 	if contexts.retired || contexts.draining {
 		return nil, errors.Join(worklifetime.ErrRetired, op.Finish())
+	}
+	if contexts.held {
+		return nil, errors.Join(ErrHeldForkRecovery, op.Finish())
 	}
 	if contexts.process == nil || !contexts.recovered || contexts.process != op.process {
 		return nil, errors.Join(errors.New("selected preparation requires its reconciled process owner"), op.Finish())

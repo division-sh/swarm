@@ -81,6 +81,7 @@ profiles:
     - catalog-runtime-fork-readiness
     - hitl-releasee2e-rest
     - hitl-releasee2e-activity-upgrade
+    - hitl-releasee2e-paused-start
     - hitl-releasee2e-s
     - hitl-releasee2e-golden
     - hitl-releasee2e-journeys
@@ -158,6 +159,7 @@ profiles:
     - catalog-runtime-fork-readiness
     - hitl-releasee2e-rest
     - hitl-releasee2e-activity-upgrade
+    - hitl-releasee2e-paused-start
     - hitl-releasee2e-s
     - hitl-releasee2e-burst-1
     - hitl-releasee2e-burst-2
@@ -775,7 +777,7 @@ units:
     packages:
       - github.com/division-sh/swarm/internal/releasee2e
     run: '^(Test($|[^CDGS].*|CatalogTypeAdmissionPublicRestartBothStores|CatalogTypeAdmissionTemplateRoutingBothStores|CatalogTypeNamespacePublicAdmissionBothStores|CatalogTypeDetachmentPublicRestartBothStores|DeclaredClockFiniteAndPublicReadbackBothStores|DeclaredClockNestedBinaryDeliveryBothStores|DescribePackPublicReadOnlyJourney|DurableDataOperationAggregatePublicRestartBothStores|GoldenI.*|Channel.*|Claude.*|Command.*|CompiledProcessLifecycle.*|CompiledWorkspace.*)|Example.*|Fuzz.*)$'
-    skip: '^Test((Ordinary|Approved)HTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores)$'
+    skip: '^Test((Ordinary|Approved)HTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores|PausedStartup(BreakerDispatch|ClockCatchUp|ForkControls|PartialFeed|RuntimeReplacement)?BothStores|((Present|Historical)HumanTaskFollowsPublicFork|OverdueHumanTaskFollowsHistoricalFork)BothStores)$'
     required_children:
       TestCatalogTypeAdmissionPublicRestartBothStores: [sqlite, postgres]
       TestCatalogTypeAdmissionTemplateRoutingBothStores: [sqlite, postgres]
@@ -814,11 +816,29 @@ units:
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
+  hitl-releasee2e-paused-start:
+    packages:
+      - github.com/division-sh/swarm/internal/releasee2e
+    run: '^TestPausedStartup(BreakerDispatch|ClockCatchUp|ForkControls|PartialFeed|RuntimeReplacement)?BothStores$'
+    required_children:
+      TestPausedStartupBothStores: [sqlite, postgres]
+      TestPausedStartupBreakerDispatchBothStores: [sqlite, postgres]
+      TestPausedStartupClockCatchUpBothStores: [sqlite, postgres]
+      TestPausedStartupForkControlsBothStores: [sqlite, postgres]
+      TestPausedStartupPartialFeedBothStores: [sqlite, postgres]
+      TestPausedStartupRuntimeReplacementBothStores: [sqlite, postgres]
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
   hitl-releasee2e-s:
     packages:
       - github.com/division-sh/swarm/internal/releasee2e
-    run: '^TestS.*$'
+    run: '^Test(S.*|((Present|Historical)HumanTaskFollowsPublicFork|OverdueHumanTaskFollowsHistoricalFork)BothStores)$'
     required_children:
+      TestPresentHumanTaskFollowsPublicForkBothStores: [sqlite, postgres]
+      TestHistoricalHumanTaskFollowsPublicForkBothStores: [sqlite, postgres]
+      TestOverdueHumanTaskFollowsHistoricalForkBothStores: [sqlite, postgres]
+      TestSessionTakeoverPreservesNewMessagesBothStores: [sqlite, postgres]
       TestStandingRootTreePublicRestartAndResetBothStores: [sqlite, postgres]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty

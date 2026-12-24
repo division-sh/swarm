@@ -22,6 +22,11 @@ type okResult struct {
 	OK bool `json:"ok"`
 }
 
+type runtimeResumeResult struct {
+	OK              bool `json:"ok"`
+	RestartRequired bool `json:"restart_required,omitempty"`
+}
+
 func OperatorRuntimeControlHandlers(opts RuntimeControlHandlerOptions) map[string]MethodHandler {
 	if opts.Ingress == nil || opts.Idempotency == nil {
 		return nil
@@ -71,7 +76,11 @@ func executeRuntimeIngressControl(ctx context.Context, req Request, opts Runtime
 		if err != nil {
 			return apiidempotency.Completion{}, runtimeIngressControlError(err)
 		}
-		response, err := json.Marshal(okResult{OK: true})
+		var reply any = okResult{OK: true}
+		if !pause {
+			reply = runtimeResumeResult{OK: true, RestartRequired: result.RestartRequired}
+		}
+		response, err := json.Marshal(reply)
 		if err != nil {
 			return apiidempotency.Completion{}, err
 		}
@@ -83,8 +92,11 @@ func executeRuntimeIngressControl(ctx context.Context, req Request, opts Runtime
 	if err != nil {
 		return nil, runtimeIngressControlError(err)
 	}
-	var stored okResult
-	if err := json.Unmarshal(completion.Response, &stored); err != nil {
+	var stored any = &okResult{}
+	if !pause {
+		stored = &runtimeResumeResult{}
+	}
+	if err := json.Unmarshal(completion.Response, stored); err != nil {
 		if replay {
 			return nil, fmt.Errorf("decode %s idempotency response: %w", req.Method, err)
 		}

@@ -404,6 +404,7 @@ type recordingRunForkOperations struct {
 	keyedReads int
 	idReads    int
 	readErr    error
+	idReadErr  error
 }
 
 func newRecordingRunForkOperations() *recordingRunForkOperations {
@@ -432,7 +433,7 @@ func (o *recordingRunForkOperations) LoadForkOperation(_ context.Context, actor,
 func (o *recordingRunForkOperations) LoadForkOperationByID(_ context.Context, id string) (runfork.ForkOperationRecord, bool, error) {
 	o.idReads++
 	record, ok := o.byID[id]
-	return record, ok, nil
+	return record, ok, o.idReadErr
 }
 
 func (o *recordingRunForkOperations) activate(request runfork.ForkOperationRequest, result RunForkExecutionResult) error {

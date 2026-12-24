@@ -393,6 +393,8 @@ func TestRunForkResultRequiresExactPointArm(t *testing.T) {
 		{"deployment", func(r *runForkResult) { r.ForkPointKind = "deployment_revision"; r.ForkEventID = "" }, true},
 		{"start_with_event", func(r *runForkResult) { r.ForkPointKind = "run_start" }, false},
 		{"start", func(r *runForkResult) { r.ForkPointKind = "run_start"; r.ForkEventID = "" }, true},
+		{"now", func(r *runForkResult) { r.ForkPointKind = "state_revision"; r.ForkEventID = "" }, true},
+		{"rows", func(r *runForkResult) { r.ForkPointKind = "state_revision"; r.ForkEventID = "" }, true},
 		{"start_without_revision", func(r *runForkResult) { r.ForkPointKind = "run_start"; r.ForkEventID = ""; r.ForkRevision = 0 }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -401,6 +403,28 @@ func TestRunForkResultRequiresExactPointArm(t *testing.T) {
 			err := validateRunForkResult(result)
 			if (err == nil) != tc.valid {
 				t.Fatalf("point validity=%t want=%t err=%v", err == nil, tc.valid, err)
+			}
+			if tc.valid {
+				for _, withSource := range []bool{false, true} {
+					var output bytes.Buffer
+					writeRunForkHuman(&output, result, forkCommandOptions{sourceSet: withSource, publicationSet: tc.name == "rows"})
+					want := ""
+					switch {
+					case tc.name == "start", tc.name == "now" && !withSource:
+					case tc.name == "now":
+						want = "the agent that asked is still in the fork's files"
+					case withSource:
+						want = "Swarm could tell that they were open at that point, and only if the agent that asked is still in the fork's files"
+					default:
+						want = "Swarm could tell that they were open at that point"
+					}
+					if want != "" {
+						want = "Tasks for a person came along only if " + want + ". To see all tasks of the original: swarm mailbox list --all --run-id " + result.SourceRunID + "\n"
+					}
+					if want == "" && strings.Contains(output.String(), "Tasks for a person") || want != "" && (strings.Count(output.String(), "Tasks for a person") != 1 || !strings.HasSuffix(output.String(), want)) {
+						t.Fatalf("unexpected notice with source=%t: %s", withSource, output.String())
+					}
+				}
 			}
 			if tc.name == "deployment" || tc.name == "start" {
 				encoded, err := json.Marshal(result)
@@ -415,7 +439,7 @@ func TestRunForkResultRequiresExactPointArm(t *testing.T) {
 					t.Fatal("eventless fork emitted absent event identity")
 				}
 				var output bytes.Buffer
-				writeRunForkHuman(&output, result)
+				writeRunForkHuman(&output, result, forkCommandOptions{})
 				if strings.Contains(output.String(), "fork_event_id=") || !strings.Contains(output.String(), "fork_point="+result.ForkPointKind+"@1") {
 					t.Fatalf("eventless fork output = %q", output.String())
 				}

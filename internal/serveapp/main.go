@@ -33,6 +33,7 @@ import (
 	runtimedestructivereset "github.com/division-sh/swarm/internal/runtime/destructivereset"
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
+	runtimeingress "github.com/division-sh/swarm/internal/runtime/ingress"
 	runtimellm "github.com/division-sh/swarm/internal/runtime/llm"
 	llmselection "github.com/division-sh/swarm/internal/runtime/llm/selection"
 	runtimemanagedcredentials "github.com/division-sh/swarm/internal/runtime/managedcredentials"
@@ -179,6 +180,7 @@ type serveRuntimeBundleContextRequest struct {
 	RuntimeInstanceID   string
 	DataProjectionRoot  string
 	ProcessWorkOwner    *worklifetime.Process
+	IngressRestartHold  *runtimeingress.RestartHold
 	NoticePresentation  runtimetools.InformationalNoticePresentationSink
 	AccountHolderCommit func(context.Context, channelonboarding.AccountReference) error
 	ContinuationFailure func(*runtime.Runtime, error) bool
@@ -591,6 +593,7 @@ func buildServeRuntimeBundleContext(req serveRuntimeBundleContextRequest) (resul
 		SourceArtifactFact:               sourceArtifactFact,
 		RuntimeInstanceID:                strings.TrimSpace(req.RuntimeInstanceID),
 		ProcessWorkOwner:                 req.ProcessWorkOwner,
+		IngressRestartHold:               req.IngressRestartHold,
 		ReportContinuationFailure:        req.ContinuationFailure,
 		FanOutWorkers:                    fanOutWorkers,
 		Credentials:                      req.Credentials,
@@ -999,6 +1002,7 @@ func recoverServeSelectedForkContexts(ctx context.Context, capabilities selected
 	if capabilities.SelectedForkProcess == nil || rt == nil {
 		return nil
 	}
+	environment.HoldRecovery = rt.RuntimeIngress.RestartRequired()
 	_, err := capabilities.SelectedForkProcess.RecoverSelectedForkContexts(ctx, runtimeeffects.NewRecoveryRequest(time.Now().UTC(), rt.ExecutionPosture), environment)
 	return err
 }
@@ -1445,6 +1449,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 	}
 
 	workspaceLabels := serveLifecycleWorkspaceLabels(loadedBundles)
+	restartHold := &runtimeingress.RestartHold{}
 	for i, loaded := range loadedBundles {
 		contextToolGatewayBinding := toolgateway.Binding{}
 		var bootProgress func(runtime.BootProgressEvent)
@@ -1488,6 +1493,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 			UseStartupRecovery:  len(loadedBundles) == 1,
 			RuntimeInstanceID:   runtimeInstanceID,
 			ProcessWorkOwner:    processWorkOwner,
+			IngressRestartHold:  restartHold,
 			NoticePresentation:  noticePresentation,
 			AccountHolderCommit: supervisor.refreshRegisteredAccount,
 			ContinuationFailure: reportContinuationFailure,
@@ -1782,8 +1788,15 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		presenter.fail(5, "channel_registration", err)
 		return 1
 	}
+	ingressStatus := func(ctx context.Context) (string, bool, error) {
+		current := supervisor.CurrentRuntime()
+		if current == nil || current.RuntimeIngress == nil {
+			return "", false, nil
+		}
+		return current.RuntimeIngress.PauseStatus(ctx)
+	}
 	handlers := apiv1.MergeOperatorHandlers(
-		apiv1.OperatorHealthHandlers(apiv1.HealthHandlerOptions{ExecutionPosture: posture, Ready: readyFn, Database: apiStoreCaps.Database, Publication: runtimeContextManager}),
+		apiv1.OperatorHealthHandlers(apiv1.HealthHandlerOptions{ExecutionPosture: posture, Ready: readyFn, Database: apiStoreCaps.Database, Publication: runtimeContextManager, IngressStatus: ingressStatus}),
 		apiv1.OperatorRuntimeIdentityHandlers(apiv1.RuntimeIdentityHandlerOptions{Identity: runtimeIdentity, Publication: runtimeContextManager}),
 		apiv1.OperatorRunReadHandlers(apiv1.RunReadHandlerOptions{Runs: apiStoreCaps.Runs, FanOutRuntime: apiStoreCaps.FanOutRuntime, RuntimeReadiness: supervisor.continuedRunReadiness, MonthlyBudget: supervisor.monthlyBudget}),
 		apiv1.OperatorObservabilityHandlers(apiv1.ObservabilityHandlerOptions{Observability: apiStoreCaps.Observability}),
@@ -1802,6 +1815,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		OperatorPrincipalID: operatorPrincipal.ID,
 		Handlers:            handlers,
 		Subscriptions: apiv1.OperatorSubscriptions(apiv1.SubscriptionOptions{
+			IngressStatus:    ingressStatus,
 			ExecutionPosture: posture,
 			Ready:            readyFn, Database: apiStoreCaps.Database, Observability: apiStoreCaps.Observability,
 			DecisionCards: storeDeps.DecisionCards, ProposedEffects: storeDeps.ProposedEffects, Publication: runtimeContextManager,
@@ -2201,7 +2215,13 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		presenter.fail(22, "ready", fmt.Errorf("count unread informational notices: %w", err))
 		return 1
 	}
+	pauseReason, _, err := ingressStatus(ctx)
+	if err != nil {
+		presenter.fail(22, "ready", err)
+		return 1
+	}
 	if !presenter.commitReady(serveLifecycleReadyFacts{
+		PauseReason:                pauseReason,
 		ProjectName:                serveLifecycleProjectName(localState, loadedBundles),
 		BundleCount:                len(loadedBundles),
 		FlowCount:                  flowCount,

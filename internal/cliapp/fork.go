@@ -149,7 +149,7 @@ func runForkCommand(ctx context.Context, out, errOut io.Writer, opts forkCommand
 		return returnCLIAPIError(errOut, err, runForkAPIErrorClassifier())
 	}
 	return renderCLIOutput(out, errOut, opts.output, result, func(w io.Writer) {
-		writeRunForkHuman(w, result)
+		writeRunForkHuman(w, result, opts)
 	}, func() ([]string, error) {
 		return []string{result.ForkRunID}, nil
 	})
@@ -347,7 +347,7 @@ func validateRunForkResult(result runForkResult) error {
 	return nil
 }
 
-func writeRunForkHuman(w io.Writer, result runForkResult) {
+func writeRunForkHuman(w io.Writer, result runForkResult, opts forkCommandOptions) {
 	if w == nil {
 		return
 	}
@@ -361,4 +361,21 @@ func writeRunForkHuman(w io.Writer, result runForkResult) {
 	fmt.Fprintf(w, "status=%s source=%s\n", formatCLIHumanCode(cliHumanCodeRunStatus, result.ForkRunStatus), humanSourceIdentity(result.BundleHash, result.SourceLabel))
 	fmt.Fprintf(w, "data_pins=%d\n", len(result.DataPins))
 	fmt.Fprintf(w, "owner=%s\n", result.Owner)
+	point := runfork.RunForkPointKind(result.ForkPointKind)
+	if point == runfork.RunForkPointRunStart {
+		return
+	}
+	condition := ""
+	if opts.publicationSet || opts.publication != "" || point == runfork.RunForkPointEvent || point == runfork.RunForkPointDeploymentRevision {
+		condition = "Swarm could tell that they were open at that point"
+	}
+	if opts.sourceSet {
+		if condition != "" {
+			condition += ", and only if "
+		}
+		condition += "the agent that asked is still in the fork's files"
+	}
+	if condition != "" {
+		fmt.Fprintf(w, "Tasks for a person came along only if %s. To see all tasks of the original: swarm mailbox list --all --run-id %s\n", condition, result.SourceRunID)
+	}
 }
