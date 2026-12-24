@@ -52,6 +52,35 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 			project := filepath.Join(root, "yaml-project")
 			copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), numericScatterSource), filepath.Join(project, "contracts"))
 			expected, corpus := loadNumericFeedCorpus(t, filepath.Join(project, "contracts"))
+			if change == "blocked" {
+				// Keep a second chunk after the first 32 rows, but fit three
+				// starts and exact delivery readback inside the original deadline.
+				const rows = 48
+				path := filepath.Join(project, "contracts", expected.Feed.Dataset)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines := strings.SplitAfterN(string(data), "\n", rows+1)
+				if len(lines) != rows+1 {
+					t.Fatal("numeric feed lacks a second chunk")
+				}
+				for _, line := range strings.Split(strings.TrimSpace(lines[rows]), "\n") {
+					var item struct {
+						ID string `json:"item_id"`
+					}
+					if err := json.Unmarshal([]byte(line), &item); err != nil {
+						t.Fatal(err)
+					}
+					delete(corpus, item.ID)
+				}
+				writeReleaseFile(t, path, strings.Join(lines[:rows], ""))
+				expected.Feed.Rows = rows
+			}
+			total := expected.Feed.Rows
+			readFeed := func(ctx context.Context, rpc *releaseRPCClient, runID string) (numericFeedReadback, error) {
+				return readNumericFeedForCardinality(ctx, rpc, runID, total)
+			}
 			writeReleaseFile(t, filepath.Join(project, ".swarm/swarm.yaml"), goldenRuntimeConfig(store)+"connection:\n  api_token_file: api-token\n")
 			writeReleaseFile(t, filepath.Join(project, "api-token"), goldenAPIToken+"\n")
 			env := goldenProcessEnv(t, root, store.passwordEnv, 0)
@@ -108,7 +137,7 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 			ctx, cancel := context.WithTimeout(context.Background(), goldenRunDeadline)
 			defer cancel()
 			if err := pollReleaseCondition(ctx, 10*time.Millisecond, func() (bool, error) {
-				feed, err := readNumericFeed(ctx, p.rpc, runID)
+				feed, err := readFeed(ctx, p.rpc, runID)
 				if err != nil {
 					return false, err
 				}
@@ -120,7 +149,7 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 				t.Fatalf("public partial-work checkpoint: %v\nprocess evidence:\n%s", err, p.output.String())
 			}
 			pauseFullLifecycleRun(t, p.rpc, runID)
-			checkpoint, err := readNumericFeed(ctx, p.rpc, runID)
+			checkpoint, err := readFeed(ctx, p.rpc, runID)
 			if err != nil {
 				t.Fatalf("public numeric checkpoint: %v\nprocess evidence:\n%s", err, p.output.String())
 			}
@@ -132,7 +161,7 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 			if listed.err != nil {
 				t.Fatalf("compiled fan-out reader: %v\n%s", listed.err, listed.output)
 			}
-			cliFeed, err := decodeNumericFeedPage([]byte(strings.TrimSpace(listed.output)), runID, "paused")
+			cliFeed, err := decodeNumericFeedPage([]byte(strings.TrimSpace(listed.output)), runID, "paused", total)
 			if err != nil || cliFeed.Key != checkpoint.Key || cliFeed.BundleHash != checkpoint.BundleHash {
 				t.Fatalf("compiled CLI changed deployment readback: %+v, %v", cliFeed, err)
 			}
@@ -149,7 +178,7 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 				}
 			}
 			t.Logf("public pre-kill checkpoint after %s: status=%s feed=%s cursor=%d/%d owed=%d events=%d unsettled=%d", time.Since(issued), "paused", checkpoint.Status, checkpoint.Cursor, checkpoint.Cardinality, checkpoint.Owed, len(predecessor), unsettled)
-			if checkpoint.Cardinality != 100 || checkpoint.Status != "open" || checkpoint.Cursor == 0 || checkpoint.Cursor >= 100 || checkpoint.Owed == 0 || unsettled == 0 {
+			if checkpoint.Cardinality != total || checkpoint.Status != "open" || checkpoint.Cursor == 0 || checkpoint.Cursor >= total || checkpoint.Owed == 0 || unsettled == 0 {
 				t.Fatalf("approved interrupted checkpoint is unreachable: %#v; no settled-restart credit", checkpoint)
 			}
 			beforeRestart := captureFullLifecycleEvidence(t, p.rpc, runID)
@@ -196,7 +225,7 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 				}
 			}
 			p = start(ctx)
-			retained, err := readNumericFeed(ctx, p.rpc, runID)
+			retained, err := readFeed(ctx, p.rpc, runID)
 			if err != nil || retained.Cursor != checkpoint.Cursor || retained.Owed != checkpoint.Owed || retained.Status != checkpoint.Status {
 				t.Fatalf("paused restart changed feed: before=%+v after=%+v error=%v\n%s", checkpoint, retained, err, p.output.String())
 			}
@@ -226,11 +255,11 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 				t.Fatal(err)
 			}
 			if err := pollReleaseCondition(ctx, 10*time.Millisecond, func() (bool, error) {
-				feed, err := readNumericFeed(ctx, p.rpc, runID)
+				feed, err := readFeed(ctx, p.rpc, runID)
 				if err != nil {
 					return false, err
 				}
-				return feed.Status == "closed" && feed.Cursor == 100 && feed.Owed == 0, nil
+				return feed.Status == "closed" && feed.Cursor == total && feed.Owed == 0, nil
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -238,8 +267,8 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if countGoldenEvents(final, "item.registered") != 100 {
-				t.Fatalf("recovered row count = %d, want 100", countGoldenEvents(final, "item.registered"))
+			if countGoldenEvents(final, "item.registered") != total {
+				t.Fatalf("recovered row count = %d, want %d", countGoldenEvents(final, "item.registered"), total)
 			}
 			if err := pollReleaseCondition(ctx, 10*time.Millisecond, func() (bool, error) {
 				rows, err := listGoldenEvents(ctx, p.rpc, runID)
@@ -262,14 +291,14 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 						completed++
 					}
 				}
-				return completed == 100, nil
+				return completed == total, nil
 			}); err != nil {
 				t.Fatalf("numeric intake convergence: %v\n%s", err, p.output.String())
 			}
 			entities := assertNumericFeedPublic(t, ctx, p.rpc, runID, expected, corpus)
 			publication := readNumericPublicationReceipt(t, ctx, p.rpc, "numeric-"+runID)
 			settled := captureFullLifecycleEvidence(t, p.rpc, runID)
-			closed, err := readNumericFeed(ctx, p.rpc, runID)
+			closed, err := readFeed(ctx, p.rpc, runID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,7 +306,7 @@ func runNumericDataScatterParkRestart(t *testing.T, change string) {
 			if err := p.stopAndWait(goldenShutdownGrace + 5*time.Second); err != nil {
 				t.Fatalf("numeric shutdown: %v\n%s", err, p.output.String())
 			}
-			t.Logf("100-item shutdown took %s with documented default grace %s", time.Since(shutdownStarted), goldenShutdownGrace)
+			t.Logf("%d-item shutdown took %s with documented default grace %s", total, time.Since(shutdownStarted), goldenShutdownGrace)
 			if change != "" {
 				if err := ctx.Err(); err != nil {
 					t.Fatal(err)
@@ -362,7 +391,7 @@ type numericFeedReadback struct {
 	} `json:"runtime"`
 }
 
-func decodeNumericFeedPage(body []byte, runID, status string) (numericFeedReadback, error) {
+func decodeNumericFeedPage(body []byte, runID, status string, total int) (numericFeedReadback, error) {
 	var page struct {
 		RunID      string            `json:"run_id"`
 		RunStatus  string            `json:"run_status"`
@@ -390,7 +419,7 @@ func decodeNumericFeedPage(body []byte, runID, status string) (numericFeedReadba
 	if err := json.Unmarshal(page.Intents[0], &raw); err != nil {
 		return feed, err
 	}
-	if len(raw.Key) != 2 || feed.Key.RunID != runID || feed.Key.FeedID == "" || feed.BundleHash == "" || feed.Cardinality != 100 || feed.Cursor < 0 || feed.Cursor > 100 || feed.Owed < 0 || feed.Owed > 100-feed.Cursor {
+	if len(raw.Key) != 2 || feed.Key.RunID != runID || feed.Key.FeedID == "" || feed.BundleHash == "" || feed.Cardinality != total || feed.Cursor < 0 || feed.Cursor > total || feed.Owed < 0 || feed.Owed > total-feed.Cursor {
 		return feed, fmt.Errorf("numeric deployment origin/shape changed: %s", page.Intents[0])
 	}
 	if _, err := uuid.Parse(feed.Key.FeedID); err != nil || (feed.Status != "open" && feed.Status != "closed" && feed.Status != "blocked") {
@@ -402,7 +431,7 @@ func decodeNumericFeedPage(body []byte, runID, status string) (numericFeedReadba
 func TestNumericFeedReadbackRejectsWrongOriginAndPage(t *testing.T) {
 	runID, feedID := uuid.NewString(), uuid.NewString()
 	valid := fmt.Sprintf(`{"run_id":%q,"run_status":"paused","observed_at":"2026-09-30T00:00:00Z","order":"intent_identity_asc","intents":[{"key":{"run_id":%q,"deployment_feed_id":%q},"bundle_hash":"sha256:numeric","status":"open","cardinality":100,"cursor":32,"owed":68}],"next_cursor":""}`, runID, runID, feedID)
-	if _, err := decodeNumericFeedPage([]byte(valid), runID, "paused"); err != nil {
+	if _, err := decodeNumericFeedPage([]byte(valid), runID, "paused", 100); err != nil {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{
@@ -414,7 +443,7 @@ func TestNumericFeedReadbackRejectsWrongOriginAndPage(t *testing.T) {
 		"invented_debt": strings.Replace(valid, `"owed":68`, `"owed":69`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := decodeNumericFeedPage([]byte(body), runID, "paused"); err == nil {
+			if _, err := decodeNumericFeedPage([]byte(body), runID, "paused", 100); err == nil {
 				t.Fatal("invalid public numeric projection accepted")
 			}
 		})
@@ -422,9 +451,13 @@ func TestNumericFeedReadbackRejectsWrongOriginAndPage(t *testing.T) {
 }
 
 func readNumericFeed(ctx context.Context, rpc *releaseRPCClient, runID string) (numericFeedReadback, error) {
+	return readNumericFeedForCardinality(ctx, rpc, runID, 100)
+}
+
+func readNumericFeedForCardinality(ctx context.Context, rpc *releaseRPCClient, runID string, total int) (numericFeedReadback, error) {
 	var body json.RawMessage
 	if err := rpc.call(ctx, "run.fan_out.list", map[string]any{"run_id": runID, "limit": 1}, &body); err != nil {
 		return numericFeedReadback{}, err
 	}
-	return decodeNumericFeedPage(body, runID, "")
+	return decodeNumericFeedPage(body, runID, "", total)
 }
