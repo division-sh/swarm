@@ -1,6 +1,7 @@
 package serveapp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -203,6 +204,78 @@ func TestServedForkWaitKeepsPostCutPublicationOnOriginalBothStores(t *testing.T)
 			requirePendingInputStateCount(t, proof.ListWorkflowInstances, seed.RunID, "done", 2)
 			requirePendingInputPublicStates(t, proof.Endpoint, seed.RunID, 2)
 		})
+		for _, interrupt := range []bool{true, false} {
+			name := "deadline"
+			if interrupt {
+				name = "interrupted"
+			}
+			t.Run(string(backend)+"/no_answer_"+name, func(t *testing.T) {
+				proveServedForkWaitNoAnswer(t, backend, interrupt)
+			})
+		}
+	}
+}
+
+func proveServedForkWaitNoAnswer(t *testing.T, backend servedparity.Backend, interrupt bool) {
+	t.Helper()
+	root := canonicalrouting.CopySelectedForkPendingInput(t, canonicalrouting.PendingInputOriginal)
+	proof := startServedPostCutForkProof(t, backend, root)
+	seed := requireServedEventPublishRPCResult(t, proof.Endpoint, map[string]any{
+		"event_name": "work.seeded", "bundle_hash": proof.BundleHash, "payload": map[string]any{"seed": true}, "idempotency_key": "no-answer-seed",
+	})
+	waitServedRunDeliveryQuiescence(t, proof.ReadRunDeliveries, seed.RunID)
+	readRun := func() operatorread.RunHeader {
+		var result struct{ Run operatorread.RunHeader }
+		requireServedJSONRPCResult(t, proof.Endpoint, "run.get", map[string]any{"run_id": seed.RunID}, &result)
+		return result.Run
+	}
+	if got := readRun(); got.Status != "live" {
+		t.Fatalf("fork no-answer proof requires a live source: %+v", got)
+	}
+	release, err := proof.BeginSourceDispatch(t.Context(), seed.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	args := []string{"run", "fork", seed.RunID, "--at-event", seed.EventID,
+		"--api-server", strings.TrimSuffix(proof.Endpoint, "/v1/rpc"), "--config", writeTestVerifyRuntimeConfig(t)}
+	invocation := t.TempDir()
+	var out, errOut bytes.Buffer
+	done := make(chan int, 1)
+	go func() { done <- executeCLIFrom(ctx, invocation, args, &out, &errOut, nil) }()
+	for {
+		got := readRun()
+		if got.Status == "paused" && got.ControlReason == "fork_live_switch" {
+			break
+		}
+		select {
+		case code := <-done:
+			t.Fatalf("fork returned before reaching the paused wait: %d %q", code, errOut.String())
+		case <-ctx.Done():
+			t.Fatal("fork did not pause before its client deadline")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if interrupt {
+		cancel()
+	}
+	select {
+	case code := <-done:
+		const want = "The command ended before Swarm answered. It isn't known whether the fork was made, and the run that receives your messages may be paused. `swarm run list` shows your runs and which of them are paused. A fork can still appear for a moment after this, so look again before you try once more.\n"
+		if code == 0 || out.Len() != 0 || errOut.String() != want {
+			t.Fatalf("in-flight fork exit=%d, stdout=%q, stderr=%q", code, out.String(), errOut.String())
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("stopped fork command did not return")
+	}
+	if got := readRun(); got.Status != "paused" || got.ControlReason != "fork_live_switch" {
+		t.Fatalf("an interrupted fork must leave its source paused: %+v", got)
 	}
 }
 
@@ -414,6 +487,12 @@ func TestSelectedForkPendingInputBothStores(t *testing.T) {
 				if mode == "incompatible" || mode == "missing_input" {
 					if response.Error == nil {
 						t.Fatal("invalid selected input was accepted")
+					}
+					details, _ := response.Error.Data["details"].(map[string]any)
+					notice, _ := details["remediation"].(string)
+					paused := "Run " + seed.RunID + " is now paused and answers nobody. Start it again with `swarm control continue " + seed.RunID + "`. Stored messages are then handled."
+					if !strings.HasPrefix(notice, "The flow files and the work that is still waiting don't fit together: ") || !strings.HasSuffix(notice, "\n"+paused) {
+						t.Fatalf("paused fork refusal lost its reason or checked state: %+v", response.Error)
 					}
 					after := requireSelectedGlobalRunCount(t, rt.ReceiverStateReader)
 					status, err := storetest.ReadRunStatusStorage(t.Context(), rt.ReceiverStateReader, seed.RunID)

@@ -59,6 +59,7 @@ type RunForkExecutionResult struct {
 	BundleHash             string            `json:"bundle_hash"`
 	DataPins               []durabledata.Pin `json:"data_pins"`
 	activationAcknowledged bool
+	refusedBeforePause     bool
 }
 
 type SelectedContractRunForkExecutionFunc func(context.Context, runtimerunforkexecution.SelectedContractExecutionRequest) (runtimerunforkexecution.SelectedContractExecutionResult, error)
@@ -150,6 +151,7 @@ func selectedRunForkResult(req RunForkExecutionRequest, result runtimerunforkexe
 		BundleHash:             strings.TrimSpace(req.BundleHash),
 		DataPins:               pins,
 		activationAcknowledged: acknowledged,
+		refusedBeforePause:     result.RefusedBeforePause,
 	}, err
 }
 
@@ -193,8 +195,14 @@ func OperatorRunForkHandlers(opts RunForkHandlerOptions) map[string]MethodHandle
 	}
 }
 
-func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions, now time.Time) (any, error) {
+func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions, now time.Time) (_ any, finalErr error) {
 	_ = now
+	beforePause, clean := true, true
+	defer func() {
+		if finalErr != nil && clean {
+			finalErr = reportRunForkRefusal(ctx, req, opts, beforePause, finalErr)
+		}
+	}()
 	if opts.Availability == nil || opts.Operations == nil || opts.Executor == nil {
 		return nil, fmt.Errorf("run.fork requires availability, durable operation and selected executor")
 	}
@@ -214,6 +222,7 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 			return nil, runForkError(params.SourceRunID, params.ForkEventID, err)
 		}
 		if found {
+			clean = false
 			if stored.Request.SourceRunID != params.SourceRunID || stored.Request.ForkEventID != params.ForkEventID || stored.Request.PublicationID != params.PublicationID || stored.Request.AtStart != params.AtStart {
 				return nil, runForkError(params.SourceRunID, params.ForkEventID, fmt.Errorf("durable fork operation disagrees with request coordinates"))
 			}
@@ -277,13 +286,20 @@ func executeRunFork(ctx context.Context, req Request, opts RunForkHandlerOptions
 	if err != nil {
 		return nil, runForkError(params.SourceRunID, params.ForkEventID, err)
 	}
-	_, executionErr := opts.Executor.ExecuteRunFork(ctx, RunForkExecutionRequest{
+	execution, executionErr := opts.Executor.ExecuteRunFork(ctx, RunForkExecutionRequest{
 		ForkOperation: &canonical, SourceRunID: canonical.SourceRunID, ForkEventID: canonical.ForkEventID,
 		AtStart:          canonical.AtStart,
 		BundleHash:       canonical.TargetBundleHash,
 		DataPinOverrides: canonical.DataPinOverrides, ContractSelection: canonical.ContractSelection,
 	})
 	stored, found, lookupErr := loadRunForkOutcomeForRequest(ctx, opts.Operations, canonical, executionErr)
+	beforePause = execution.refusedBeforePause
+	var readback *runForkOutcomeReadbackFailure
+	clean = clean && !found && !execution.activationAcknowledged && !errors.As(lookupErr, &readback)
+	if clean && executionErr != nil {
+		branches := 0
+		clean = runtimefailures.OnlyBranches(executionErr, func(error) bool { branches++; return branches == 1 })
+	}
 	if lookupErr != nil {
 		return nil, runForkError(params.SourceRunID, params.ForkEventID, lookupErr)
 	}

@@ -10,12 +10,52 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/division-sh/swarm/internal/durabledata"
 )
 
 func validBundleHash(hexDigit string) string {
 	return "bundle-v2:sha256:" + strings.Repeat(hexDigit, 64)
+}
+
+func TestForkCommandReportsNoAnswerOnlyAfterSending(t *testing.T) {
+	const want = "The command ended before Swarm answered. It isn't known whether the fork was made, and the run that receives your messages may be paused. `swarm run list` shows your runs and which of them are paused. A fork can still appear for a moment after this, so look again before you try once more.\n"
+	for _, mode := range []string{"interrupted", "timeout", "before_send"} {
+		t.Run(mode, func(t *testing.T) {
+			setCLIAPITestToken(t, "test-token")
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var req jsonRPCRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method != "run.fork" {
+					t.Errorf("unexpected request: %s (%v)", req.Method, err)
+				}
+				if mode == "interrupted" {
+					cancel()
+				}
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+			if mode == "before_send" {
+				cancel()
+			}
+			var stdout, stderr bytes.Buffer
+			code := executeRootCommandWithOptions(ctx, t.TempDir(), []string{"run", "fork", "11111111-1111-1111-1111-111111111111"}, &stdout, &stderr, testRootCommandOptions(server))
+			if code == 0 || stdout.Len() != 0 {
+				t.Fatalf("no answer claimed success: code=%d stdout=%q", code, stdout.String())
+			}
+			if mode == "before_send" {
+				if calls.Load() != 0 || strings.Contains(stderr.String(), want) {
+					t.Fatalf("pre-send cancellation reported an in-flight fork: %q, calls=%d", stderr.String(), calls.Load())
+				}
+			} else if calls.Load() != 1 || stderr.String() != want {
+				t.Fatalf("no-answer output=%q calls=%d", stderr.String(), calls.Load())
+			}
+		})
+	}
 }
 
 func TestForkCommandUsesRunForkRPCAndRenders(t *testing.T) {

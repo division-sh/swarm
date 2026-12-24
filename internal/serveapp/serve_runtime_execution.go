@@ -11,6 +11,7 @@ import (
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/runtime"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/toolgateway"
 	storeselected "github.com/division-sh/swarm/internal/store/selected"
 )
@@ -47,6 +48,23 @@ func buildServeRuntimeExecution(stores *storeselected.Owner, req selectedAPICapa
 		return nil, err
 	}
 	idempotency, deps := stores.Idempotency(), stores.RuntimeDeps()
+	readForkLanding := func(ctx context.Context, source string) (runlifecycle.LandingRun, bool, error) {
+		if stores.LiveRuns() == nil || deps.EventBusDurable.LandingRuns == nil {
+			return runlifecycle.LandingRun{}, false, nil
+		}
+		scope, err := stores.LiveRuns().LoadRunLiveScope(ctx, source)
+		if err != nil || scope.Empty() {
+			return runlifecycle.LandingRun{}, false, err
+		}
+		landing, found, err := deps.EventBusDurable.LandingRuns.LoadLandingRun(ctx, scope)
+		if err == nil && found {
+			loaded, ok := caps.RuntimeContexts.LookupBundleHash(landing.Source.BundleHash())
+			if !ok || !loaded.SourceArtifactFact.Matches(landing.Source) {
+				err = fmt.Errorf("fork landing source is not loaded")
+			}
+		}
+		return landing, found, err
+	}
 	publication := serveRuntimePublicationOptions(stores, caps, primary)
 	handlers := apiv1.MergeOperatorHandlers(
 		apiv1.OperatorAgentControlHandlers(apiv1.AgentControlHandlerOptions{Controller: processDynamicAgentControl{supervisor: req.RuntimeSupervisor}, Idempotency: idempotency, RuntimeContexts: caps.RuntimeContexts, SelectedForkControls: caps.SelectedForkControls}),
@@ -57,7 +75,7 @@ func buildServeRuntimeExecution(stores *storeselected.Owner, req selectedAPICapa
 		apiv1.OperatorEventPublishHandlers(apiv1.EventPublishHandlerOptions{Publication: publication}),
 		apiv1.OperatorEventReplayHandlers(apiv1.EventReplayHandlerOptions{ExecutionPosture: rt.ExecutionPosture, Idempotency: idempotency, Events: rt.Bus, Observability: caps.Observability, AgentIdentities: caps.Agents, RuntimeContexts: caps.RuntimeContexts, SelectedForkControls: caps.SelectedForkControls}),
 		apiv1.OperatorTestSetupHandlers(apiv1.TestSetupHandlerOptions{Idempotency: idempotency, RunBundleContext: caps.RunBundleContext, RuntimeContexts: caps.RuntimeContexts, SourceArtifact: rt.Bus, Source: req.Source, ScenarioExecutionProfiles: stores.ScenarioExecutionProfiles()}),
-		apiv1.OperatorRunForkHandlers(apiv1.RunForkHandlerOptions{Availability: caps.RunForkAvailability, Operations: caps.RunForkOperations, Executor: caps.RunFork, Idempotency: idempotency, SourceArtifacts: stores.SourceArtifactStore()}),
+		apiv1.OperatorRunForkHandlers(apiv1.RunForkHandlerOptions{Availability: caps.RunForkAvailability, Operations: caps.RunForkOperations, Executor: caps.RunFork, Idempotency: idempotency, SourceArtifacts: stores.SourceArtifactStore(), ReadLanding: readForkLanding}),
 		apiv1.OperatorRunControlHandlers(apiv1.RunControlHandlerOptions{Controller: rt.RunControl, Idempotency: idempotency, RuntimeContexts: caps.RuntimeContexts, SelectedForkControls: caps.SelectedForkControls, SelectedForkStop: caps.SelectedForkProcess, PrepareRunRuntime: caps.PrepareRunRuntime, ContinueRunRuntime: caps.ContinueRunRuntime}),
 		apiv1.OperatorRuntimeControlHandlers(apiv1.RuntimeControlHandlerOptions{Ingress: rt.RuntimeIngress, Idempotency: idempotency, RuntimeContexts: caps.RuntimeContexts}),
 	)

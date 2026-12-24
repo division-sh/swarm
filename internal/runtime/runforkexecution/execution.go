@@ -66,6 +66,7 @@ type SelectedContractExecutionResult struct {
 	ForkLocalRuntimeContainer          *SelectedContractForkLocalRuntimeContainer         `json:"fork_local_runtime_container,omitempty"`
 	ExecutedEventCount                 int                                                `json:"executed_event_count"`
 	ForkEvents                         []SelectedContractExecutionForkEvent               `json:"fork_events,omitempty"`
+	RefusedBeforePause                 bool                                               `json:"-"`
 	liveReconciliationAttempted        bool
 }
 
@@ -103,7 +104,7 @@ func executeSelectedContractRunFork(ctx context.Context, req SelectedContractExe
 	}
 	prepared, err := req.Owner.prepareWithOperation(ctx, req, reserved)
 	if err != nil {
-		return SelectedContractExecutionResult{Owner: runfork.RunForkSelectedContractExecutionOwner}, err
+		return SelectedContractExecutionResult{Owner: runfork.RunForkSelectedContractExecutionOwner, RefusedBeforePause: req.Recovery == nil}, err
 	}
 	finishOrchestration, err := req.Owner.beginSelectedOrchestration(prepared)
 	if err != nil {
@@ -113,7 +114,7 @@ func executeSelectedContractRunFork(ctx context.Context, req SelectedContractExe
 	defer finishOrchestration()
 	liveTarget := req.LiveRuntime != nil || req.AcquireLiveRuntime != nil
 	if err := admitSelectedRunForkFrontier(prepared.plan, prepared.frontier, liveTarget); err != nil {
-		return SelectedContractExecutionResult{Owner: runfork.RunForkSelectedContractExecutionOwner}, errors.Join(err, req.Owner.completePreparation(prepared))
+		return SelectedContractExecutionResult{Owner: runfork.RunForkSelectedContractExecutionOwner, RefusedBeforePause: req.Recovery == nil}, errors.Join(err, req.Owner.completePreparation(prepared))
 	}
 	if liveTarget {
 		result, err := executePreparedLiveFork(ctx, req, &prepared)
