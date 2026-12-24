@@ -691,6 +691,7 @@ typed-process-local	callback-type	typed	internal/runtime/llm/cli_runtime.go	Clau
 typed-process-local	callback-type	typed	internal/runtime/llm/cli_runtime_startup_probe.go	joinCLIStartupProbeReaders	param:cancel	context.CancelFunc
 typed-process-local	callback-type	typed	internal/runtime/llm/cli_runtime_startup_probe.go	joinCLIStartupProbeReaders	param:wait	func() error
 typed-process-local	callback-type	typed	internal/runtime/llm/completion_authority.go	completionAttemptHeartbeat	field:cancel	context.CancelCauseFunc
+typed-process-local	callback-type	typed	internal/runtime/llm/completion_authority.go	completionHTTPContext	result:#2	func()
 typed-process-local	callback-type	typed	internal/runtime/llm/completion_authority.go	completionProviderContext	result:#2	func()
 typed-process-local	context-value	typed	internal/runtime/llm/completion_authority.go	priceCompletionUsage	context:Value#1	func(key any) any|arg=github.com/division-sh/swarm/internal/runtime/llm.completionPriceConfigKey
 typed-process-local	context-value	typed	internal/runtime/llm/completion_authority.go	requireCompletionAttemptHeartbeat	context:Value#1	func(key any) any|arg=github.com/division-sh/swarm/internal/runtime/llm.completionAttemptHeartbeatContextKey
