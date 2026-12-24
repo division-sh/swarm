@@ -2,7 +2,6 @@ package serveapp
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -18,6 +17,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/deliverycontinuation"
 	"github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/store"
 	"github.com/lib/pq"
 	"modernc.org/sqlite"
 )
@@ -140,8 +140,11 @@ func safeContinuationCause(err error) string {
 			return string(typed.Failure.Class)
 		}
 	}
+	if store.IsSQLConnectionClosed(err) {
+		return "connection closed"
+	}
 	switch err {
-	case net.ErrClosed, sql.ErrConnDone, driver.ErrBadConn, syscall.EPIPE, syscall.ECONNRESET:
+	case net.ErrClosed, driver.ErrBadConn, syscall.EPIPE, syscall.ECONNRESET:
 		return "connection closed"
 	case syscall.ECONNREFUSED:
 		return "connection refused"
