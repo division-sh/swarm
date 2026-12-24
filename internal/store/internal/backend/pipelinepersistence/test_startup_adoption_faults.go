@@ -44,7 +44,7 @@ func SetAdoptionWriteFaultForTest(ctx context.Context, backend, location, delive
 	})
 }
 
-func BlockStoppedNumericFeedForTest(ctx context.Context, backend, location, run, feed string, cursor int) error {
+func BlockStoppedNumericFeedForTest(ctx context.Context, backend, location, run, feed string, cursor, total int) error {
 	failure := runtimeengine.NormalizeFailure(&runtimeengine.EmitPayloadContractError{
 		Event: "item.registered", Kind: runtimeengine.EmitPayloadSchemaMismatch,
 		Path: "$.item_id", Constraint: "type", Expected: "string", Actual: "integer", Detail: "injected feed failure",
@@ -55,7 +55,7 @@ func BlockStoppedNumericFeedForTest(ctx context.Context, backend, location, run,
 	}
 	return withStoppedAdoptionFixture(ctx, backend, location, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE fan_out_intents SET status='blocked', blocked_reason=$1, claim_owner=NULL, lease_expires_at=NULL
-			WHERE run_id=$2 AND deployment_feed_id=$3 AND status='open' AND cursor=$4 AND cardinality=100 AND origin_kind='deployment'`, string(reason), run, feed, cursor)
+			WHERE run_id=$2 AND deployment_feed_id=$3 AND status='open' AND cursor=$4 AND cardinality=$5 AND origin_kind='deployment'`, string(reason), run, feed, cursor, total)
 		if err != nil {
 			return err
 		}
