@@ -27,6 +27,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/tests/support/store/testutil/agentfixture"
+	"github.com/division-sh/swarm/tests/support/testutil/runlifecyclefixture"
 	"github.com/google/uuid"
 )
 
@@ -90,6 +91,7 @@ func TestReceiverPublicInputFinalizesCreationWithoutRecoveryBothStores(t *testin
 			probe := lifecycleprobe.New()
 			publisher, err := newStoreTestEventBus(t, selected.(storeTestDurableEventBusStore), bus.EventBusOptions{
 				ContractBundle: source, SourceArtifactFact: fact,
+				SourcePrices:    runlifecyclefixture.UncappedSourcePrices(t, ctx, "."),
 				PayloadAdmitter: runtimepkg.NewRuntimePayloadAdmitter(nil, source, fact),
 				MutationContext: func(work context.Context) (context.Context, error) {
 					return startupownership.FreezeMutationAuthority(startupownership.CarryMutationAuthority(work, ctx))
