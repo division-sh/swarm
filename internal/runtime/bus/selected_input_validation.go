@@ -190,3 +190,9 @@ func selectedInputValidationFromContext(ctx context.Context, event events.Event)
 	return v, ok && v.Present() && selected && lineage.SourceEventID() == v.original.ID() && lineage.SourceRunID() == v.original.RunID() &&
 		event.Type() == v.original.Type() && event.ExecutionMode() == v.original.ExecutionMode() && bytes.Equal(event.Payload(), payload)
 }
+
+func selectedProviderInputFromContext(ctx context.Context, event events.Event) (SelectedInputValidation, bool) {
+	input, ok := selectedInputValidationFromContext(ctx, event)
+	return input, ok && event.RoutingSource().Kind() == events.RoutingSourceExternalIngress &&
+		input.original.RoutingSource() == event.RoutingSource()
+}
