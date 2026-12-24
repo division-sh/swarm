@@ -992,7 +992,7 @@ event_name: {literal: raw}
 	moveActivity := func() {
 		movedActivity := strings.Replace(originalActivity, "activity.requested:", "activity.alternate:", 1)
 		if cut == "moved_other_node" {
-			movedActivity = alternateHandler + "alternate_producer:\n" + movedActivity
+			movedActivity = "alternate_producer:\n" + movedActivity
 		}
 		candidate := strings.Replace(nodeSource, originalActivity+alternateHandler, "  activity.requested: {guard: true}\n"+movedActivity, 1)
 		if cut == "moved_removed_outcome" {
@@ -1574,7 +1574,7 @@ event_name: {literal: raw}
 			return
 		}
 		if cut == "moved_other_node" {
-			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, "activity no longer stands under activity.requested on node ")
+			proveActivityUpgradeRefusal(t, ctx, options, inspection, run, hash, prior, readAttempt, true, "activity no longer stands under activity.requested on node producer")
 			return
 		}
 		verifyMove()
