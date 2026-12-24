@@ -76,6 +76,39 @@ func (s ReplaySelection) Routes() []events.DeliveryRoute {
 	return events.NormalizeDeliveryRoutes(s.routes)
 }
 
+// The original delivery created the receiver. A replay depends on that same
+// construction, but must never become a second construction publication.
+func ProjectReplayDeliveryRoute(route events.DeliveryRoute, originalID string) (events.DeliveryRoute, error) {
+	initial := route.Initialization
+	if !initial.ConstructionTarget().MaterializingEntity() {
+		return route, nil
+	}
+	if err := initial.ValidatePublication(route.AgentIdentity.RunID, originalID); err != nil {
+		return events.DeliveryRoute{}, err
+	}
+	if err := initial.ValidateRoute(route); err != nil {
+		return events.DeliveryRoute{}, err
+	}
+	target := initial.ConstructionTarget()
+	existing, err := events.NewExistingEntityTarget(target.Route())
+	if err != nil {
+		return events.DeliveryRoute{}, err
+	}
+	existing, err = existing.WithLife(target.Life())
+	if err != nil {
+		return events.DeliveryRoute{}, err
+	}
+	route.Initialization, err = events.AdmitStoredFlowReceiverInitialization(
+		route.AgentIdentity.RunID, initial.CreatingEventID(), existing, initial.ReceiverRoute())
+	if err != nil {
+		return events.DeliveryRoute{}, err
+	}
+	if route.Target.MaterializingEntity() {
+		route.Target = existing
+	}
+	return route, route.Initialization.ValidateRoute(route)
+}
+
 func (s ReplaySelection) ValidateEvent(replay events.Event) error {
 	original := s.original
 	targets := make([]events.RouteIdentity, 0, len(s.routes))

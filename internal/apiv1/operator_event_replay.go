@@ -631,7 +631,7 @@ func eventReplayResultFromStore(ctx context.Context, opts EventReplayHandlerOpti
 	if err != nil {
 		return eventReplayResult{}, err
 	}
-	newDeliveries, err := eventReplayNewDeliveries(replay.Deliveries, originalDeliveries)
+	newDeliveries, err := eventReplayNewDeliveries(original.EventID, replay.Deliveries, originalDeliveries)
 	if err != nil {
 		return eventReplayResult{}, err
 	}
@@ -645,10 +645,14 @@ func eventReplayResultFromStore(ctx context.Context, opts EventReplayHandlerOpti
 	}, nil
 }
 
-func eventReplayNewDeliveries(deliveries []operatorread.OperatorEventDelivery, originals []eventReplayDelivery) ([]eventReplayDelivery, error) {
+func eventReplayNewDeliveries(originalID string, deliveries []operatorread.OperatorEventDelivery, originals []eventReplayDelivery) ([]eventReplayDelivery, error) {
 	sourceByRoute := map[string]string{}
 	for _, original := range originals {
-		identity, err := original.route.Identity()
+		expected, err := operatorread.ProjectReplayDeliveryRoute(original.route, originalID)
+		if err != nil {
+			return nil, fmt.Errorf("original replay delivery %s construction: %w", original.DeliveryID, err)
+		}
+		identity, err := expected.Identity()
 		if err != nil {
 			return nil, fmt.Errorf("original replay delivery %s route: %w", original.DeliveryID, err)
 		}
