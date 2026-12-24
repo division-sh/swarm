@@ -56,3 +56,17 @@ func TieExactPendingPublicationCreatedAtFaultForTest(ctx context.Context, select
 		return fmt.Errorf("event fixture store %T is unsupported", selected)
 	}
 }
+
+func SetContinuationScanColumnUnavailableForTest(ctx context.Context, selected any, unavailable bool) error {
+	if _, err := eventFixtureDialectForTest(selected); err != nil {
+		return err
+	}
+	switch owner := selected.(type) {
+	case *PostgresStore:
+		return owner.deliveryPostgresOwner.SetContinuationScanColumnUnavailableForTest(ctx, unavailable)
+	case *SQLiteRuntimeStore:
+		return owner.deliverySQLiteOwner.SetContinuationScanColumnUnavailableForTest(ctx, unavailable)
+	default:
+		return fmt.Errorf("continuation scan fault requires the original native store, got %T", selected)
+	}
+}
