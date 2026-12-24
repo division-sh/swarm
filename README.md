@@ -220,9 +220,10 @@ that a newer release archive is available.
 
 SQLite requires no separate database service. While Swarm runs, another program
 may look into the database with SQLite but must not write into it; a plain copy
-of the database file misses the newest work, which is still in `-wal`. No LLM
-key is needed for this agent-free flow, but live connector sends require their
-provider credentials. For Postgres, workspace and LLM setup, see
+of the database file misses the newest work, which is still in `-wal`. Don't
+put the SQLite file into an agent's workspace. No LLM key is needed for this
+agent-free flow, but live connector sends require their provider credentials.
+For Postgres, workspace and LLM setup, see
 [Configuration](https://docs.division.sh/reference/configuration). Use
 [`swarm.example.yaml`](swarm.example.yaml) as the non-secret deployment
 reference. Swarm reads one file: `.swarm/swarm.yaml` in the current directory,
