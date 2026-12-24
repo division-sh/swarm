@@ -20,8 +20,10 @@ import (
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	llmselection "github.com/division-sh/swarm/internal/runtime/llm/selection"
+	"github.com/division-sh/swarm/internal/runtime/manager"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/testutil"
@@ -35,7 +37,7 @@ func TestAgentRemovalAndRecoveryBothStores(t *testing.T) {
 		return
 	}
 	for _, backend := range []string{"sqlite", "postgres"} {
-		cells := []string{"idle", "unused", "rename", "only", "two", "paused", "waiting", "interrupted", "question", "plan", "third", "retiring", "keyed", "fork_remove", "fork_add"}
+		cells := []string{"idle", "unused", "rename", "only", "two", "paused", "waiting", "interrupted", "question", "plan", "partial", "third", "retiring", "keyed", "fork_remove", "fork_add"}
 		if os.Getenv("SWARM_TEST_3233_MASTER_BINARY") != "" {
 			cells = append(cells, "locked_removal", "locked_previous", "locked_child", "locked_agent_child", "locked_pack", "locked_fork_old", "locked_fork_new", "locked_fork_cross", "fork_source")
 		}
@@ -72,13 +74,39 @@ func (s agentMovePlanCut) ReconcileDynamicFlowRuntimeReadinessPlans(ctx context.
 	return rows, err
 }
 
+type partialAgentMoveCut struct {
+	manager.AgentLifecycleStateReader
+	census manager.AgentLifecycleCellCensus
+}
+
+func (s partialAgentMoveCut) LoadAgentLifecycleState(ctx context.Context, id agentidentity.Identity) (manager.AgentLifecycleState, bool, error) {
+	state, found, err := s.AgentLifecycleStateReader.LoadAgentLifecycleState(ctx, id)
+	if err != nil || !found {
+		return state, found, err
+	}
+	rows, err := s.census.ListDurableAgentLifecycleStates(ctx)
+	if err != nil {
+		return state, found, err
+	}
+	if len(rows) == 2 && rows[0].ProcessBinding.BundleHash != rows[1].ProcessBinding.BundleHash {
+		fmt.Println("one agent moved")
+		<-ctx.Done()
+	}
+	return state, found, nil
+}
+
 func runAgentMoveChild(t *testing.T, root string) {
 	t.Helper()
-	if os.Getenv("SWARM_TEST_AGENT_MOVE_CUT") == "plan" {
+	if cut := os.Getenv("SWARM_TEST_AGENT_MOVE_CUT"); cut == "plan" || cut == "partial" {
 		previous := projectRuntimePersistenceForServe
 		projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence {
 			p := previous(owner)
-			p.deps.WorkflowPersistence = pipeline.NewWorkflowPersistence(agentMovePlanCut{p.deps.EventStore.(pipeline.WorkflowPersistenceOwner)})
+			if cut == "partial" {
+				roles := &p.deps.ManagerPersistenceRoles
+				roles.LifecycleState = partialAgentMoveCut{roles.LifecycleState, roles.LifecycleCensus}
+			} else {
+				p.deps.WorkflowPersistence = pipeline.NewWorkflowPersistence(agentMovePlanCut{p.deps.EventStore.(pipeline.WorkflowPersistenceOwner)})
+			}
 			return p
 		}
 	}
@@ -191,8 +219,12 @@ func (h *agentMoveFixture) send(endpoint, key string, want ...string) string {
 }
 
 func (h *agentMoveFixture) sendEvent(endpoint, event, key string, want ...string) string {
+	return h.sendNote(endpoint, event, key, key, want...)
+}
+
+func (h *agentMoveFixture) sendNote(endpoint, event, key, note string, want ...string) string {
 	h.t.Helper()
-	params := map[string]any{"event_name": event, "payload": map[string]any{"note": key}, "idempotency_key": key}
+	params := map[string]any{"event_name": event, "payload": map[string]any{"note": note}, "idempotency_key": key}
 	if h.run != "" {
 		params["run_id"] = h.run
 	}
@@ -217,12 +249,18 @@ func (h *agentMoveFixture) waitMessage(endpoint, eventID string, want []string) 
 			h.t.Fatalf("deliveries=%+v want %v", event.Deliveries, want)
 		}
 		pending := false
+		remaining := slices.Clone(want)
 		for _, d := range event.Deliveries {
+			index := slices.Index(remaining, d.SubscriberID)
+			if index < 0 {
+				h.t.Fatalf("unexpected subscriber or duplicate: %+v want %v", d, want)
+			}
+			remaining = slices.Delete(remaining, index, index+1)
 			if !d.Terminal {
 				pending = true
 				continue
 			}
-			if d.Status != "delivered" || d.RetryCount != 0 || !slices.Contains(want, d.SubscriberID) {
+			if d.Status != "delivered" || d.RetryCount != 0 {
 				h.t.Fatalf("unexpected delivery %+v", d)
 			}
 		}
@@ -312,7 +350,7 @@ func (h *agentMoveFixture) exercise(cell string) {
 		before, after = []string{"helper"}, nil
 	case "question":
 		before, after = []string{"asker"}, nil
-	case "plan", "third":
+	case "plan", "partial", "third":
 		after = before
 	}
 	h.put("agents.yaml", h.agents(before...))
@@ -350,10 +388,10 @@ func (h *agentMoveFixture) exercise(cell string) {
 	old := h.inspect()
 	h.put("agents.yaml", h.agents(after...))
 	if strings.HasPrefix(cell, "locked_") {
-		h.locked(cell, before, after)
+		h.locked(cell, before, after, old)
 		return
 	}
-	if cell == "plan" || cell == "third" || cell == "retiring" {
+	if cell == "plan" || cell == "partial" || cell == "third" || cell == "retiring" {
 		h.interruptMove(cell, before, after)
 		return
 	}
@@ -495,10 +533,57 @@ func (h *agentMoveFixture) keyedRemoval() {
 	p, endpoint := h.start()
 	h.send(endpoint, "first", "worker", "helper")
 	h.stop(p)
+	old := h.agentRows()
 	h.put("customer/agents.yaml", h.agents("worker"))
 	p, endpoint = h.start()
-	h.send(endpoint, "first-again", "worker")
+	h.sendNote(endpoint, "task.requested", "first-again", "first", "worker")
 	h.stop(p)
+	current := h.agentRows()
+	if len(old) != 2 || len(current) != 2 || len(h.provider.Requests()) != 3 {
+		h.t.Fatalf("expected two retained agents and three calls: %v -> %v, calls=%d", old, current, len(h.provider.Requests()))
+	}
+	instance, _ := old["worker"]["flow_instance"].Text()
+	for _, name := range []string{"helper", "worker"} {
+		previous, _ := old[name]["flow_instance"].Text()
+		retained, _ := current[name]["flow_instance"].Text()
+		phase, _ := current[name]["lifecycle_phase"].Text()
+		if instance == "" || previous != instance || retained != instance || (phase == "terminated") != (name == "helper") {
+			h.t.Fatalf("%s: instance %q -> %q, phase=%s", name, previous, retained, phase)
+		}
+	}
+}
+
+func (h *agentMoveFixture) agentRows() map[string]map[string]storetest.SelectedForkSnapshotCell {
+	h.t.Helper()
+	reader, err := storetest.OpenReleaseProcessReadOnlyInspection(h.backend, h.location)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer reader.Close()
+	byName := make(map[string]map[string]storetest.SelectedForkSnapshotCell)
+	err = reader.InspectSnapshot(h.t.Context(), func(ctx context.Context) error {
+		snapshot, err := storetest.ReadSelectedForkApplicationStorageSnapshot(ctx, reader)
+		if err != nil {
+			return err
+		}
+		rows, err := storetest.DecodeSelectedForkSnapshotRows(snapshot["agents"])
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			name, err := row["agent_id"].Text()
+			run, _ := row["run_id"].Text()
+			if err != nil || run != h.run || byName[name] != nil {
+				return fmt.Errorf("invalid or duplicate agent %q: %v", name, err)
+			}
+			byName[name] = row
+		}
+		return nil
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return byName
 }
 
 func (h *agentMoveFixture) legacyStart(reason string) {
@@ -534,7 +619,7 @@ func (h *agentMoveFixture) legacyStart(reason string) {
 	h.t.Logf("master refused %s", reason)
 }
 
-func (h *agentMoveFixture) locked(cell string, before, after []string) {
+func (h *agentMoveFixture) locked(cell string, before, after []string, original map[string]storetest.SelectedForkStorageTableSnapshot) {
 	h.t.Helper()
 	child := strings.HasSuffix(cell, "child") || cell == "locked_pack"
 	if child {
@@ -575,7 +660,18 @@ func (h *agentMoveFixture) locked(cell string, before, after []string) {
 	}
 	calls := len(h.provider.Requests())
 	for i := 0; i < 2; i++ {
+		if child && i == 1 {
+			h.put("agents.yaml", h.agents(before...)+"# ordinary edit\n")
+		}
 		p, endpoint := h.start()
+		if child && i == 0 {
+			restored := h.inspect()
+			for _, table := range []string{"entity_state", "flow_instances"} {
+				if !reflect.DeepEqual(original[table], restored[table]) {
+					h.t.Fatalf("restoring previous files changed %s", table)
+				}
+			}
+		}
 		h.send(endpoint, fmt.Sprintf("unlocked-%d", i), after...)
 		calls += len(after)
 		if got := len(h.provider.Requests()); got != calls {
@@ -590,8 +686,14 @@ func (h *agentMoveFixture) interruptMove(cell string, before, after []string) {
 	newFiles := strings.Replace(h.agents(after...), "Finish the task.", "Finish the revised task.", 1)
 	h.put("agents.yaml", newFiles)
 	h.cut = "plan"
+	newHash := servedEventPublishFixtureBundleHash(h.t, h.root)
+	want := "agent move plan committed: " + newHash
+	if cell == "partial" {
+		h.cut = "partial"
+		want = "one agent moved"
+	}
 	held := h.launch()
-	want := "agent move plan committed: " + servedEventPublishFixtureBundleHash(h.t, h.root)
+	defer held.kill()
 	for deadline := time.Now().Add(serveRuntimeReadyTimeout); !strings.Contains(held.output.String(), want); {
 		select {
 		case <-held.exited:
@@ -607,16 +709,27 @@ func (h *agentMoveFixture) interruptMove(cell string, before, after []string) {
 		h.t.Fatal(err)
 	}
 	h.cut = ""
-	if cell == "third" {
-		h.put("agents.yaml", h.agents(before...)+"# third source\n")
-	} else if cell != "retiring" {
-		h.put("agents.yaml", h.agents(before...))
+	if cell == "partial" {
+		rows := h.agentRows()
+		worker, _ := rows["worker"]["lifecycle_bundle_hash"].Text()
+		helper, _ := rows["helper"]["lifecycle_bundle_hash"].Text()
+		if len(rows) != 2 || !(worker == newHash && helper == h.hash || helper == newHash && worker == h.hash) {
+			h.t.Fatalf("expected one old and one new agent: worker=%s helper=%s", worker, helper)
+		}
 	}
-	p, endpoint := h.start()
-	h.send(endpoint, "recovered", after...)
-	h.stop(p)
-	h.put("agents.yaml", h.agents(before...))
-	p, endpoint = h.start()
-	h.send(endpoint, "original", before...)
-	h.stop(p)
+	oldFiles := h.agents(before...)
+	versions := []string{oldFiles, newFiles, oldFiles}
+	if cell == "third" {
+		versions = []string{oldFiles + "# third source\n", oldFiles}
+	}
+	for i, files := range versions {
+		h.put("agents.yaml", files)
+		p, endpoint := h.start()
+		want := before
+		if files == newFiles {
+			want = after
+		}
+		h.send(endpoint, fmt.Sprintf("recovered-%d", i), want...)
+		h.stop(p)
+	}
 }
