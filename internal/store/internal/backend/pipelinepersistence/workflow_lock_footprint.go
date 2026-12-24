@@ -126,6 +126,12 @@ func lockWorkflowPublicationTx(ctx context.Context, tx *sql.Tx, postgres bool, c
 		if err != nil {
 			return err
 		}
+		// An entityless receiver without construction evidence can belong to
+		// a static declaration with no instance. A construction target above
+		// is always an entity target and must still have its retained header.
+		if !found && target.EntitylessReceiver() {
+			continue
+		}
 		if !found {
 			return fmt.Errorf("replay requires the retained instance %s", owner.Route.InstancePath)
 		}
