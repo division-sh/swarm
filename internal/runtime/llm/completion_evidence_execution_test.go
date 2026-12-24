@@ -49,6 +49,48 @@ type completion2270APIRuntime interface {
 }
 
 func TestCompletion2270APIExecutionEvidence(t *testing.T) {
+	t.Run("haiku settled input price boundary", func(t *testing.T) {
+		const model = "claude-haiku-5-5"
+		profile, err := llmselection.ResolveLiveBackend(llmselection.BackendAnthropic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const upper = `{"model":"claude-haiku-5-5","usage":{"input_tokens":80000,"output_tokens":10,"cache_read_input_tokens":9,"cache_creation_input_tokens":19992}}`
+		for _, cell := range []struct {
+			name, response string
+			compaction     bool
+			input          int64
+			cost           float64
+		}{
+			{"100000_with_cache", `{"model":"claude-haiku-5-5","usage":{"input_tokens":80000,"output_tokens":10,"cache_read_input_tokens":9,"cache_creation_input_tokens":19991}}`, false, 100000, 0.010005},
+			{"100001_with_cache", upper, false, 100001, 0.0500255},
+			{"compaction_sum", `{"model":"claude-haiku-5-5","usage":{"input_tokens":0,"output_tokens":0,"iterations":[{"input_tokens":40000,"output_tokens":4,"cache_read_input_tokens":10001},{"input_tokens":40000,"output_tokens":6,"cache_creation_input_tokens":10000}]}}`, true, 100001, 0.0500255},
+		} {
+			t.Run(cell.name, func(t *testing.T) {
+				var usage runtimeeffects.CompletionUsage
+				if cell.compaction {
+					usage = contextCompactionUsage(profile.ID, "anthropic_native", []byte(cell.response))
+				} else {
+					usage = anthropicMessagesUsageFromRaw([]byte(cell.response))
+				}
+				if err := usage.Validate(); err != nil || usage.InputTokens == nil || *usage.InputTokens != cell.input {
+					t.Fatalf("settled usage = %+v, %v; want %d input", usage, err, cell.input)
+				}
+				if cost := priceCompletionUsage(t.Context(), profile, model, &usage); cost != cell.cost || usage.CostProvenance() != runtimeeffects.CompletionCostEstimated {
+					t.Fatalf("settled cost = %g (%s), want %g", cost, usage.CostProvenance(), cell.cost)
+				}
+			})
+		}
+		input, output := 1.0, 10.0
+		cfg := &config.Config{Extensions: map[string]any{"budget": config.BudgetConfig{ModelPrices: map[string]map[string]config.ModelPrice{
+			"anthropic": {model: {Input: &input, Output: &output}},
+		}}}}
+		ctx := context.WithValue(t.Context(), completionPriceConfigKey{}, cfg)
+		usage := anthropicMessagesUsageFromRaw([]byte(upper))
+		if cost := priceCompletionUsage(ctx, profile, model, &usage); cost != 0.100101 {
+			t.Fatalf("configured flat cost = %g, want 0.100101", cost)
+		}
+	})
 	t.Run("native compaction iteration usage", func(t *testing.T) {
 		request := runtimeeffects.CompletionRequest{Purpose: runtimeeffects.ContextCompactionPurpose, ModelAlias: "regular", RequestedModel: "requested", BackendProfile: "anthropic", Provider: "anthropic", Transport: "api"}
 		for _, cell := range []struct {
