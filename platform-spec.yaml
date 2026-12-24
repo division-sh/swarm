@@ -11394,9 +11394,10 @@ tool_model:
       (401, invalid_grant, invalid_client, unauthorized_client or access_denied; for a GitHub App 401, 403 or 404) sets
       refresh_failed; an operator then has to connect again. A refresh that fails for any other reason (such as a dropped
       connection, a time limit, 408, 429, 5xx, a rate limit reported with 403, an answer that is not JSON, or a stop of the
-      server) leaves the login connected and the next call refreshes again. An access token that
-      is still valid is used. Without one the call fails with dependency_unavailable, is not repeated by the platform, and
-      no request is sent to the provider, or the provider refused it with 401. Both cases record redacted failure evidence,
+      server) leaves the login connected and the next call that needs it refreshes again. An access
+      token that is still valid is used. Without one the call fails with dependency_unavailable, or with
+      provider_response_rejected if the provider answered with an error that is not recognized; it is not repeated by the
+      platform, and no request is sent to the provider, or the provider refused it with 401. Both cases record redacted failure evidence,
       which `swarm connections status` shows. One refresh runs at a time for each login, also between processes that share
       the store; a call that waited uses its result, and waiting has a time limit. Auth-code exchange, refresh,
       and client_credentials all consume the same record token_request profile; provider-specific token endpoint behavior is
