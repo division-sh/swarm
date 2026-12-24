@@ -428,6 +428,7 @@ func assertChannelOnboardingProjectClaimsReleased(t *testing.T, label string) {
 }
 
 const channelOnboardingCrashServeHelperEnv = "TEST_CHANNEL_ONBOARDING_CRASH_SERVE_HELPER"
+const issue3214CrashEnv = "TEST_ISSUE3214_HOLD_TAKEOVER"
 
 type channelOnboardingCrashServeProcess struct {
 	cmd     *exec.Cmd
@@ -590,6 +591,10 @@ func (p *channelOnboardingCrashServeProcess) waitError() error {
 func TestChannelOnboardingCrashServeProcessHelper(t *testing.T) {
 	if os.Getenv(channelOnboardingCrashServeHelperEnv) != "1" {
 		t.Skip("subprocess helper")
+	}
+	if os.Getenv(issue3214CrashEnv) == "1" {
+		takeover := installIssue3214Takeover(t)
+		go func() { <-takeover.entered; fmt.Fprintln(os.Stdout, issue3214CrashEnv+" reached") }()
 	}
 	redirectExternalHosts(t, map[string]string{
 		"api.telegram.org":              os.Getenv("TEST_CHANNEL_ONBOARDING_TELEGRAM_BASE"),

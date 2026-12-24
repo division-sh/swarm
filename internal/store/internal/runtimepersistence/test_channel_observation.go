@@ -8,6 +8,30 @@ import (
 	"github.com/division-sh/swarm/internal/store/internal/backend/channeldelivery"
 )
 
+// SeedPendingChannelPageForTest writes only synthetic intents in a disposable store.
+func SeedPendingChannelPageForTest(ctx context.Context, selected any, page render.PendingInputPage) error {
+	if err := validateChannelObservationOwner(selected); err != nil {
+		return err
+	}
+	_, postgres := selected.(*PostgresStore)
+	tx, err := DatabaseForTest(selected).BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, action := range page.Actions {
+		if err := channeldelivery.InsertActionIntentTx(ctx, tx, action.Fact, action.ReceivedAt, postgres); err != nil {
+			return err
+		}
+	}
+	for _, text := range page.Texts {
+		if err := channeldelivery.InsertTextIntentTx(ctx, tx, text.Fact, text.ReceivedAt, postgres); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func ObserveChannelAuthorActivityForTest(ctx context.Context, selected any, opts authoractivity.ListOptions) (authoractivity.ListResult, error) {
 	if err := validateChannelObservationOwner(selected); err != nil {
 		return authoractivity.ListResult{}, err

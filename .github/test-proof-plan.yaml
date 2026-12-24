@@ -964,7 +964,7 @@ units:
   serveapp-channel-delivery:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^TestChannel(ActionWorker.*|Delivery(Backlog.*|Bare.*|Budget.*|Cancel.*|Change.*|Chooser.*|Compiled.*|Inbound.*|Invalid.*|Manual.*|Native.*|Notice.*|Ordered.*|Paged.*|Quoted.*|Real.*|Reconciliation.*|Recovery.*|Required.*|Resend.*|Shared.*|Skip.*|UncertainNotice.*|Verdict.*|View.*|WorkerRechecksResponsibilityBeforeRender)|Notice.*|OnboardingSucceededWakeWithoutBackstopBothStores|Worker(KeepsInPassHintAndJoinsExactProcess|DoesNotCreditFailedPass|FinalOutputUsesOriginalDeadline))$'
+    run: '^TestChannel(ActionWorker.*|Delivery(Backlog.*|Bare.*|Budget.*|Cancel.*|Change.*|Chooser.*|Compiled.*|Inbound.*|Invalid.*|Manual.*|Native.*|Notice.*|Ordered.*|Paged.*|Quoted.*|Real.*|Reconciliation.*|Recovery.*|Required.*|Resend.*|Shared.*|Skip.*|UncertainNotice.*|Verdict.*|View.*|WorkerRechecksResponsibilityBeforeRender)|Notice.*|OnboardingSucceededWakeWithoutBackstopBothStores|InputWorker.*|Worker(KeepsInPassHintAndJoinsExactProcess|DoesNotCreditFailedPass|FinalOutputUsesOriginalDeadline))$'
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
@@ -980,7 +980,7 @@ units:
   serveapp-channel-lifecycle:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^TestChannel(SelectedFork.*|Source.*)$'
+    run: '^Test(Channel(SelectedFork.*|Source.*)|Issue3214.*)$'
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
