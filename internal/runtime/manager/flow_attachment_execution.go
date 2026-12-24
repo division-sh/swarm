@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
+	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	runtimeflowidentity "github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
@@ -118,8 +119,9 @@ func (am *AgentManager) reconcileDeclaredDynamicFlowRuntimeReadiness(
 	if err != nil {
 		return err
 	}
-	if err := am.requireRunExecutionOwnership(admission.ctx, admission.key.runID); err != nil {
-		return err
+	refusal := am.inboundAwareExecutionRefusal(admission.ctx, admission.key.runID)
+	if refusal != nil && !runtimebus.OnlyPausedInboundAttachment(admission.ctx, admission.key.runID, refusal) {
+		return refusal
 	}
 	if admission.observed == nil {
 		current, found, err := am.workflowInstances.LoadDynamicFlowRuntimeReadiness(admission.ctx, admission.key.runID, admission.plan.Identity.Route())
@@ -133,6 +135,12 @@ func (am *AgentManager) reconcileDeclaredDynamicFlowRuntimeReadiness(
 	}
 	if admission.observed.AttemptOrdinal != admission.attemptOrdinal || admission.observed.PlanHash != admission.planHash {
 		return errDynamicFlowRuntimeReadinessPlanStale
+	}
+	if refusal != nil {
+		if !admission.observed.Eligible() {
+			return errDynamicFlowRuntimeReadinessPlanStale
+		}
+		return refusal
 	}
 	// The caller may stop waiting, but the accepted attempt must settle its
 	// retirement. Begin retains the exact Manager/standing/fork occurrence;

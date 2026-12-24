@@ -368,7 +368,11 @@ func (eb *EventBus) ApplyInboundDeliveryCommit(ctx context.Context, plan Inbound
 	prepared := append([]PreparedPublish(nil), plan.prepared...)
 	var finalizationErr error
 	for index := range prepared {
-		consequences, err := eb.finalizeCommittedPublicationConsequences(ctx, prepared[index], committed[index], false)
+		itemCtx := ctx
+		if committed[index].Acknowledged && committed[index].AppendOutcome == EventAppendInserted {
+			itemCtx = context.WithValue(ctx, inboundAttachmentKey{}, inboundAttachmentCheck{runID: prepared[index].Event.RunID()})
+		}
+		consequences, err := eb.finalizeCommittedPublicationConsequences(itemCtx, prepared[index], committed[index], false)
 		prepared[index] = consequences.prepared
 		finalizationErr = errors.Join(finalizationErr, err)
 	}

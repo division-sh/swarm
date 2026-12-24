@@ -3,8 +3,10 @@ package serveapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -12,12 +14,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/operatorread"
+	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/identity"
 	"github.com/division-sh/swarm/internal/runtime/inboundpublication"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/pipelineobligation"
+	"github.com/division-sh/swarm/internal/runtime/timerobligation"
+	"github.com/division-sh/swarm/internal/runtime/workspace"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 )
 
@@ -29,6 +36,7 @@ type a9ConstructorElectionBarrier struct {
 	committed chan inboundpublication.CommitResult
 	release   chan struct{}
 	joined    sync.Once
+	adjust    func(inboundpublication.CommitResult) inboundpublication.CommitResult
 }
 
 func (b *a9ConstructorElectionBarrier) unblock() { b.joined.Do(func() { close(b.release) }) }
@@ -50,11 +58,327 @@ func (b *a9ConstructorElectionBarrier) CommitInboundPublication(ctx context.Cont
 		b.committed <- result
 		select {
 		case <-b.release:
+			if b.adjust != nil {
+				result = b.adjust(result)
+			}
 		case <-ctx.Done():
 			return result, ctx.Err()
 		}
 	}
 	return result, err
+}
+
+func TestA9PausedForkRetainsAcknowledgedConstructionBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		for _, order := range []string{"ordinary", "live_fork", "paused_at_commit", "pause_after_commit", "continue_before_check", "continue_then_pause", "continue_before_release", "invalid_evidence", "pause_with_independent_error"} {
+			t.Run(backend+"/"+order, func(t *testing.T) { a9PausedForkConstruction(t, backend, order) })
+		}
+	}
+}
+
+func a9PausedForkConstruction(t *testing.T, backend, order string) {
+	t.Helper()
+	secret := a9SetRawIngressCredential(t)
+	root := canonicalrouting.CopyNestedKeyedRawIngress(t)
+	for path, source := range map[string]string{
+		"schema.yaml": `stages: []
+inputs: [probe.anchor, inbound.partner.raw]
+connect:
+  - {event: inbound.partner.raw, from: ., to: parent, resolution: select-or-create, key_from: payload.provider_event_type}
+  - {event: inbound.partner.raw, from: ., to: parent/middle/leaf, resolution: select-or-create, key_from: payload.provider}
+`,
+		"events.yaml":                    "probe.anchor:\n  note: text\n",
+		"state.yaml":                     "anchor_count: 0\n",
+		"nodes.yaml":                     "anchor:\n  probe.anchor:\n    data_accumulation:\n      writes: [{target_field: anchor_count, value: state.anchor_count + 1}]\n",
+		"partner/trigger.yaml":           "transport: webhook\npayload_object_required: true\nsecret: {required: true}\nsignature: {type: hmac_sha256, header: X-Signature, prefix: 'sha256=', signed_payload: raw_body}\ndelivery_id: {json_path: $.delivery_id, required: true}\nevent_type: {json_path: $.sender, required: true}\nevent_name: {literal: raw}\n",
+		"parent/schema.yaml":             "instance: id\ninputs: [inbound.partner.raw]\nstages:\n  waiting:\n    timers: [{after: 1h, advances_to: done}]\n  done: {final: true}\n",
+		"parent/middle/leaf/agents.yaml": "observer:\n  role: observer\n  intent: {inline: Observe a delivery.}\n  model: regular\n  subscriptions: [inbound.partner.raw]\n",
+	} {
+		writeWorkflowValidationFixtureFile(t, filepath.Join(root, path), source)
+	}
+	opts, start := clockDeploymentHarness(t, backend, root)
+	configureHostWorkspaceProofLifecycle(t)
+	opts.WorkspaceBackend, opts.WorkspaceBackendSet = workspace.BackendHost, true
+	opts.TestLLMRuntime = servedNoopLLMRuntime{}
+	barrier := &a9ConstructorElectionBarrier{mode: "winner_not_installed", prepared: make(chan inboundpublication.CommitCommand, 2), committed: make(chan inboundpublication.CommitResult, 1), release: make(chan struct{})}
+	if order == "invalid_evidence" {
+		barrier.adjust = func(result inboundpublication.CommitResult) inboundpublication.CommitResult {
+			result.Publications = append([]runtimebus.CommittedPublication(nil), result.Publications...)
+			result.Publications[0].AcceptedStage = &pipelineobligation.CommittedStageReceipt{}
+			return result
+		}
+	}
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	hold := &servedPublicationReleaseHold{entered: make(chan pipelineobligation.Claim, 1), release: release}
+	previous := projectRuntimePersistenceForServe
+	projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence {
+		projection := previous(owner)
+		barrier.Runner, projection.deps.InboundStore = projection.deps.InboundStore, barrier
+		if order == "continue_before_release" {
+			hold.Store = projection.deps.PipelineObligations
+			hold.ResumeAdmissionPreflighter = hold.Store.(pipelineobligation.ResumeAdmissionPreflighter)
+			projection.deps.PipelineObligations = struct {
+				*servedPublicationReleaseHold
+				pipelineobligation.ParentTransitionOwner
+				pipelineobligation.PublicationCommitObserver
+			}{hold, hold.Store.(pipelineobligation.ParentTransitionOwner), hold.Store.(pipelineobligation.PublicationCommitObserver)}
+		}
+		return projection
+	}
+	t.Cleanup(func() { projectRuntimePersistenceForServe = previous })
+	process, served := start()
+	t.Cleanup(func() {
+		if code := process.stop(); code != 0 {
+			t.Errorf("joined server shutdown = %d", code)
+		}
+	})
+	rt := servedTestProcessRuntime(t, process)
+	statuses, err := readServedLandingRuns(t.Context(), rt)
+	if err != nil || len(statuses) != 1 {
+		t.Fatalf("expected one original standing run: %+v, %v", statuses, err)
+	}
+	runID := statuses[0].RunID
+	if order != "ordinary" {
+		anchor := requireServedEventPublishRPCResult(t, served.Endpoint, map[string]any{"run_id": runID, "bundle_hash": served.BundleHash, "event_name": "probe.anchor", "payload": map[string]any{"note": "first"}, "idempotency_key": "anchor"})
+		a9RequireIngressDeliveries(t, served.Endpoint, anchor.EventID, 1)
+		var fork apiv1.RunForkExecutionResult
+		requireServedJSONRPCResult(t, served.Endpoint, "run.fork", map[string]any{
+			"source_run_id": runID, "bundle_hash": served.BundleHash, "fork_event_id": anchor.EventID, "idempotency_key": "ingress-handoff",
+		}, &fork)
+		requireServedRunStatus(t, served.Endpoint, runID, "paused")
+		runID = fork.ForkRunID
+	}
+	requireServedRunStatus(t, served.Endpoint, runID, "live")
+	control := func(action, key, status string) {
+		requireServedOKJSONRPC(t, served.Endpoint, "run."+action, map[string]any{"run_id": runID, "idempotency_key": key})
+		requireServedRunStatus(t, served.Endpoint, runID, status)
+	}
+	pausedAtCommit := order != "ordinary" && order != "live_fork" && order != "pause_after_commit"
+	if pausedAtCommit {
+		control("pause", "first-pause", "paused")
+	}
+	if order == "continue_before_release" {
+		hold.mu.Lock()
+		hold.armed = true
+		hold.mu.Unlock()
+	}
+	const body = `{"delivery_id":"left","sender":"alice"}`
+	endpoint := strings.TrimSuffix(served.Endpoint, "/v1/rpc") + "/webhooks/nested-shop/partner"
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	type response struct {
+		code int
+		body []byte
+		err  error
+	}
+	responses := make(chan response, 1)
+	var client sync.WaitGroup
+	client.Go(func() {
+		code, raw, err := a9SignedRawIngress(ctx, endpoint, secret, body)
+		responses <- response{code, raw, err}
+	})
+	defer func() { cancel(); barrier.unblock(); unblock(); client.Wait() }()
+	var result inboundpublication.CommitResult
+	select {
+	case result = <-barrier.committed:
+	case response := <-responses:
+		t.Fatalf("response before acknowledged native construction: %+v", response)
+	case <-ctx.Done():
+		t.Fatal("original ingress did not reach native acknowledgement")
+	}
+	if result.Record.ResolvedRunID != runID || len(result.Record.Events) != 1 || len(result.Publications) != 1 || len(result.Publications[0].Activations) == 0 {
+		t.Fatalf("held acknowledgement is not fresh scoped construction: %+v", result)
+	}
+	eventID := result.Record.Events[0].EventID
+	var mixedPause atomic.Bool
+	if order == "pause_with_independent_error" {
+		rt.Bus.SetCommittedAgentReadinessFinalizer(runtimebus.CommittedAgentReadinessFinalizerFunc(func(ctx context.Context, event events.Event, routes []events.DeliveryRoute) error {
+			err := rt.Manager.FinalizeCommittedAgentReadiness(ctx, event, routes)
+			if event.ID() == eventID && runtimebus.OnlyPausedInboundAttachment(ctx, runID, err) {
+				mixedPause.Store(true)
+				return errors.Join(err, errors.New("independent served readiness failure"))
+			}
+			return err
+		}))
+	}
+	var parent pipeline.WorkflowInstance
+	for _, activation := range result.Publications[0].Activations {
+		if activation.Plan.Identity.TemplateID == "parent" {
+			parent = activation.Plan.Instance
+		}
+	}
+	if parent.CurrentState != "waiting" || parent.EnteredStageAt.IsZero() {
+		t.Fatalf("no durable initial stage at acknowledgement: %+v", parent)
+	}
+	for _, cfg := range rt.Manager.ListAgentConfigs() {
+		if cfg.Identity.RunID == runID && cfg.Identity.AgentID() == "observer" {
+			t.Fatalf("descendant agent already attached before finalization: %+v", cfg.Identity)
+		}
+	}
+	scope, err := timerobligation.Run(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readTimers := func() []timerobligation.Activation {
+		view, err := rt.Pipeline.ReadTimerObligations(t.Context(), scope, time.Now())
+		if err != nil || len(view.Activations) != 1 || view.Activations[0].ActivationID == "" {
+			t.Fatalf("expected the original active stage timer: %+v, %v", view, err)
+		}
+		return view.Activations
+	}
+	beforeTimers := readTimers()
+	switch order {
+	case "pause_after_commit":
+		control("pause", "pause-after-ack", "paused")
+	case "continue_before_check", "continue_then_pause":
+		control("continue", "continue-before-check", "live")
+		leaf, found := a9FindCommittedDescendant(result.Publications[0].Activations, "parent/middle/leaf")
+		if !found || len(leaf.Plan.Readiness.Agents) != 1 {
+			t.Fatalf("no exact committed descendant agent: %+v", leaf)
+		}
+		// Keep the acknowledgement held until Continue has actually finished attaching.
+		for {
+			var status struct {
+				RuntimeReadiness *apiv1.RunRuntimeReadiness `json:"runtime_readiness"`
+			}
+			requireServedJSONRPCResult(t, served.Endpoint, "run.get", map[string]any{"run_id": runID}, &status)
+			if status.RuntimeReadiness != nil {
+				if status.RuntimeReadiness.Ready {
+					break
+				}
+				if status.RuntimeReadiness.Failure != nil {
+					t.Fatalf("Continue failed while acknowledgement was held: %+v", status.RuntimeReadiness)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("Continue did not finish attachment before the held check")
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		row, found, err := rt.Pipeline.LoadDynamicFlowRuntimeReadiness(ctx, runID, leaf.Plan.Identity.Route())
+		wantAgent := leaf.Plan.Readiness.Agents[0]
+		if err != nil || !found || row.Pending() || row.Phase != pipeline.FlowAttachmentReady || row.AttemptOrdinal != leaf.ReadinessAttemptOrdinal || row.Plan.Identity != leaf.Plan.Identity || !reflect.DeepEqual(row.Plan.Agents, leaf.Plan.Readiness.Agents) {
+			t.Fatalf("Continue did not complete the exact descendant attachment: row=%+v err=%v", row, err)
+		}
+		cfg, err := rt.Manager.ResolveAgentConfig(runID, wantAgent.Identity.AgentID(), wantAgent.Identity.FlowInstance())
+		if err != nil || cfg.Identity != wantAgent.Identity || cfg.EntityID != wantAgent.EntityID {
+			t.Fatalf("Continue did not install the exact descendant agent: cfg=%+v err=%v", cfg, err)
+		}
+		if order == "continue_then_pause" {
+			control("pause", "pause-again", "paused")
+		}
+	}
+	barrier.unblock()
+	if order == "continue_before_release" {
+		select {
+		case claim := <-hold.entered:
+			if claim.EventID() != eventID || claim.Purpose() != pipelineobligation.PurposePublication {
+				t.Fatalf("held different foreground publication: %s/%s", claim.EventID(), claim.Purpose())
+			}
+		case <-ctx.Done():
+			t.Fatal("no original foreground release to hold")
+		}
+		control("continue", "continue-before-release", "live")
+		unblock()
+	}
+	var first response
+	select {
+	case first = <-responses:
+	case <-ctx.Done():
+		t.Fatal("original response did not join")
+	}
+	wantStatus := http.StatusAccepted
+	if order == "invalid_evidence" || order == "pause_with_independent_error" {
+		wantStatus = http.StatusServiceUnavailable
+	}
+	if first.err != nil || first.code != wantStatus {
+		t.Fatalf("acknowledged ingress = %d %s, %v; want %d", first.code, first.body, first.err, wantStatus)
+	}
+	if wantStatus == http.StatusServiceUnavailable && strings.TrimSpace(string(first.body)) != "committed inbound publication evidence is invalid" {
+		t.Fatalf("wrong HTTP refusal: %s", first.body)
+	}
+	if order == "pause_with_independent_error" && !mixedPause.Load() {
+		t.Fatal("HTTP refusal did not join the independent error to the real pause result")
+	}
+	code, duplicate := a9PostSignedRawIngress(t, endpoint, secret, body)
+	if code != http.StatusOK {
+		t.Fatalf("exact repeat = %d %s; first = %s", code, duplicate, first.body)
+	}
+	wantReceipt := a9AliasReceipt(t, duplicate)
+	if wantStatus == http.StatusAccepted && !reflect.DeepEqual(a9AliasReceipt(t, first.body), wantReceipt) ||
+		wantReceipt["publication_id"] != result.Record.PublicationID || wantReceipt["run_id"] != runID || !reflect.DeepEqual(wantReceipt["event_ids"], []any{eventID}) {
+		t.Fatalf("exact repeat = %d %s; first = %s", code, duplicate, first.body)
+	}
+	if (pausedAtCommit || order == "pause_after_commit") && order != "continue_before_check" && order != "continue_before_release" {
+		var pending operatorread.OperatorEventFull
+		requireServedJSONRPCResult(t, served.Endpoint, "event.get", map[string]any{"event_id": eventID}, &pending)
+		for _, delivery := range pending.Deliveries {
+			if delivery.Terminal {
+				t.Fatalf("paused delivery advanced before Continue: %+v", delivery)
+			}
+		}
+		control("continue", "continue-after-response", "live")
+	}
+	settled := a9RequireIngressDeliveries(t, served.Endpoint, eventID, 3)
+	var agents int
+	for _, delivery := range settled.Deliveries {
+		if delivery.SubscriberType == "agent" {
+			if delivery.SubscriberID != "observer" || delivery.Target.FlowID != "parent/middle/leaf" {
+				t.Fatalf("wrong descendant agent handled original delivery: %+v", delivery)
+			}
+			agents++
+			continue
+		}
+		var entity operatorread.OperatorEntityFull
+		requireServedJSONRPCResult(t, served.Endpoint, "entity.get", map[string]any{"run_id": runID, "entity_id": delivery.Target.EntityID}, &entity)
+		if entity.Fields["seen"] != float64(1) {
+			t.Fatalf("original delivery did not run exactly once: %+v", entity)
+		}
+		if delivery.Target.FlowID == "parent" && (entity.Entity.CurrentState == nil || *entity.Entity.CurrentState != parent.CurrentState || entity.Entity.EnteredStateAt == nil || !entity.Entity.EnteredStateAt.Equal(parent.EnteredStageAt)) {
+			t.Fatalf("initial stage changed: admission=%+v observed=%+v", parent, entity.Entity)
+		}
+	}
+	if after := readTimers(); agents != 1 || !reflect.DeepEqual(beforeTimers, after) {
+		t.Fatalf("expected one actor and unchanged timer: agents=%d before=%+v after=%+v", agents, beforeTimers, after)
+	}
+	if order == "paused_at_commit" {
+		control("pause", "pause-reused-and-fresh", "paused")
+		var ids []string
+		for _, next := range []string{`{"delivery_id":"right","sender":"bob"}`, `{"delivery_id":"again","sender":"alice"}`} {
+			status, raw := a9PostSignedRawIngress(t, endpoint, secret, next)
+			if status != http.StatusAccepted {
+				t.Fatalf("fresh delivery for %s = %d %s", next, status, raw)
+			}
+			id := a9AliasReceipt(t, raw)["event_ids"].([]any)[0].(string)
+			ids = append(ids, id)
+		}
+		control("continue", "continue-reused-and-fresh", "live")
+		for i, id := range ids {
+			for _, delivery := range a9RequireIngressDeliveries(t, served.Endpoint, id, 3).Deliveries {
+				if delivery.Target.FlowID != "parent" {
+					continue
+				}
+				var entity operatorread.OperatorEntityFull
+				requireServedJSONRPCResult(t, served.Endpoint, "entity.get", map[string]any{"run_id": runID, "entity_id": delivery.Target.EntityID}, &entity)
+				if entity.Fields["seen"] != float64(i+1) || (delivery.Target.EntityID == parent.EntityID) != (i == 1) {
+					t.Fatalf("fresh and reused constructor recipients drifted: %+v", entity)
+				}
+			}
+		}
+	}
+}
+
+func a9FindCommittedDescendant(activations []pipeline.CommittedFlowInstanceActivation, flow string) (pipeline.CommittedFlowInstanceActivation, bool) {
+	for _, activation := range activations {
+		if activation.Plan.Identity.TemplateID == flow {
+			return activation, true
+		}
+		if descendant, found := a9FindCommittedDescendant(activation.Children, flow); found {
+			return descendant, true
+		}
+	}
+	return pipeline.CommittedFlowInstanceActivation{}, false
 }
 
 func TestA9ConcurrentKeyedIngressElectionBothStores(t *testing.T) {

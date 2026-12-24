@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/division-sh/swarm/internal/runtime/bus"
 )
 
 // RunExecutionOwnership is an observation, not permission retained across an
@@ -16,6 +18,7 @@ const (
 	// RunExecutionOtherNormalSource is not execution permission. Only the
 	// complete-source-set owner may consider its existing terminal reconciliation.
 	RunExecutionOtherNormalSource
+	RunExecutionPaused // A checked paused handoff is never executable.
 )
 
 type RunExecutionOwner interface {
@@ -40,6 +43,9 @@ func inspectRunExecutionOwnership(ctx context.Context, persistence AgentLifecycl
 	if err != nil {
 		return 0, err
 	}
+	if result == RunExecutionPaused && bus.ChecksInboundAttachment(ctx, runID) {
+		return result, bus.InboundAttachmentPaused{RunID: runID}
+	}
 	if result != RunExecutionOwned && result != RunExecutionForeign && result != RunExecutionOtherNormalSource {
 		return 0, errors.New("run execution ownership returned an invalid disposition")
 	}
@@ -55,6 +61,13 @@ func (am *AgentManager) requireRunExecutionOwnership(ctx context.Context, runID 
 		return fmt.Errorf("%w: %s", ErrRunExecutionNotOwned, runID)
 	}
 	return nil
+}
+
+func (am *AgentManager) inboundAwareExecutionRefusal(ctx context.Context, runID string) error {
+	if paused := bus.DeferredInboundAttachment(ctx, runID); paused != nil {
+		return paused
+	}
+	return am.requireRunExecutionOwnership(ctx, runID)
 }
 
 func (c *agentLifecycleCoordinator) requireRunExecutionOwnership(ctx context.Context, runID string) error {

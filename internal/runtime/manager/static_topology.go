@@ -67,8 +67,9 @@ func (am *AgentManager) FinalizeCommittedAgentReadiness(ctx context.Context, eve
 	if runID == "" {
 		return errors.New("committed agent readiness requires event run_id")
 	}
-	if err := am.requireRunExecutionOwnership(ctx, runID); err != nil {
-		return err
+	refusal := am.inboundAwareExecutionRefusal(ctx, runID)
+	if refusal != nil && !runtimebus.OnlyPausedInboundAttachment(ctx, runID, refusal) {
+		return refusal
 	}
 	seen := make(map[runtimeagentidentity.Identity]struct{}, len(routes))
 	for _, route := range events.NormalizeDeliveryRoutes(routes) {
@@ -93,23 +94,34 @@ func (am *AgentManager) FinalizeCommittedAgentReadiness(ctx context.Context, eve
 		if err != nil {
 			return err
 		}
-		switch state {
-		case committedRouteReady:
+		if refusal != nil {
+			if err := am.validatePausedInboundAgent(ctx, identity, route.Target.Route().EntityID, state); err != nil {
+				return err
+			}
 			continue
-		case committedRouteAbsent:
-			if err := am.finalizeAbsentCommittedAgentReadiness(ctx, identity); err != nil {
-				return err
-			}
-		case committedRouteLaunching, committedRouteRetiring:
-			return fmt.Errorf("agent %s: %w", identity.Description(), runtimebus.ErrCommittedAgentRouteTransition)
-		case committedRouteUnavailable:
-			return fmt.Errorf("committed agent %s is unavailable in lifecycle phase %s", identity.Description(), readiness.State.Phase)
 		}
-		if _, err := am.ensureExecutableAgentLifecycle(ctx, identity); err != nil {
-			if err := am.committedRouteFinalizeError(ctx, identity, err); err != nil {
-				return err
-			}
+		if err := am.finalizeExecutableCommittedAgent(ctx, identity, state, readiness.State.Phase); err != nil {
+			return err
 		}
+	}
+	return refusal
+}
+
+func (am *AgentManager) finalizeExecutableCommittedAgent(ctx context.Context, identity runtimeagentidentity.Identity, state committedRouteState, phase AgentLifecyclePhase) error {
+	switch state {
+	case committedRouteReady:
+		return nil
+	case committedRouteAbsent:
+		if err := am.finalizeAbsentCommittedAgentReadiness(ctx, identity); err != nil {
+			return err
+		}
+	case committedRouteLaunching, committedRouteRetiring:
+		return fmt.Errorf("agent %s: %w", identity.Description(), runtimebus.ErrCommittedAgentRouteTransition)
+	case committedRouteUnavailable:
+		return fmt.Errorf("committed agent %s is unavailable in lifecycle phase %s", identity.Description(), phase)
+	}
+	if _, err := am.ensureExecutableAgentLifecycle(ctx, identity); err != nil {
+		return am.committedRouteFinalizeError(ctx, identity, err)
 	}
 	return nil
 }
