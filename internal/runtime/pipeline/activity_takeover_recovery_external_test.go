@@ -176,6 +176,7 @@ func TestDisplacedHTTPActivityOriginalSessionRecoveryBothStores(t *testing.T) {
 			replacePipelineExternalWorkOccurrenceForSource(t, fact, pipelineExternalTestWorkOwnerForSource(t, fact))
 			resultCtx := testAuthorActivityContextForSource(t, context.Background(), fact)
 			resultCtx = correlation.WithRuntimeInstanceID(correlation.WithRunID(resultCtx, runID), successorRequest.RuntimeInstanceID)
+			resultCtx = correlation.WithSourceArtifactFact(resultCtx, fact)
 			resultCtx = authoractivity.WithScope(resultCtx, authoractivity.BundleScope(successorRequest.RuntimeInstanceID, fact.BundleHash()))
 			resultCtx = nativeOriginalProcessContextFixture(t, resultCtx, successor)
 			resultBus, err := newScopedTestEventBus(t, selected.events, runtimebus.EventBusOptions{

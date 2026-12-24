@@ -17,7 +17,7 @@ import (
 // DisplacedHTTPActivityResult prepares journal content, not execution or recovery
 // authority. The native owner must prove displacement before writing this value.
 func DisplacedHTTPActivityResult(request events.Event, record ActivityAttemptRecord, bundleHash string) (ActivityAttemptRecord, error) {
-	return (RecoveredHTTPActivity{Request: request, ActivityAttemptRecord: record, BundleHash: bundleHash}).PrepareResult()
+	return (RecoveredHTTPActivity{Request: request, ActivityAttemptRecord: record, OriginBundleHash: bundleHash}).PrepareResult()
 }
 
 func (recovered RecoveredHTTPActivity) PrepareResult() (ActivityAttemptRecord, error) {
@@ -47,7 +47,7 @@ func (recovered RecoveredHTTPActivity) PrepareResult() (ActivityAttemptRecord, e
 }
 
 func admitActivityRecoveryRequest(recovered RecoveredHTTPActivity) (runtimeengine.ActivityIntent, error) {
-	request, record, bundleHash := recovered.Request, recovered.ActivityAttemptRecord, recovered.BundleHash
+	request, record, bundleHash := recovered.Request, recovered.ActivityAttemptRecord, recovered.OriginBundleHash
 	if request.Type() != activityRequestEventType || request.ID() != record.RequestEventID || request.RunID() != record.RunID ||
 		request.ExecutionMode() != runtimeeffects.ExecutionModeLive || record.ExecutionMode != runtimeeffects.ExecutionModeLive {
 		return runtimeengine.ActivityIntent{}, fmt.Errorf("activity recovery requires its exact original live request")
@@ -56,9 +56,9 @@ func admitActivityRecoveryRequest(recovered RecoveredHTTPActivity) (runtimeengin
 	if err != nil {
 		return runtimeengine.ActivityIntent{}, err
 	}
-	// The native recovery owner has already matched the displaced grant to
-	// the run's source. Ordinary requests omit both pins; the decoder rejects
-	// partial pins, and canonical readback below still compares the payload.
+	// The exact displaced grant supplies the origin, not the current run.
+	// Ordinary requests omit both pins; the decoder rejects partial pins, and
+	// canonical readback below still compares the payload.
 	if bundleHash == "" || record.StartedAt.IsZero() ||
 		(intent.BundleHash != "" && intent.BundleHash != bundleHash) ||
 		(intent.BundleHash == "" && strings.HasPrefix(intent.Tool, runtimecontracts.PrivateChannelActivityPrefix)) {

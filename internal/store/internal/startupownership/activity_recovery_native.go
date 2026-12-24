@@ -97,7 +97,7 @@ func activityRecoveryRequestIDs(ctx context.Context, tx *sql.Tx) ([]string, erro
 	return ids, errors.Join(rows.Err(), rows.Close())
 }
 
-func reconcileDisplacedHTTPActivity(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, dialect activityjournal.Dialect, record runtimepipeline.ActivityAttemptRecord, bundleHash string) (runtimepipeline.RecoveredHTTPActivity, error) {
+func reconcileDisplacedHTTPActivity(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, dialect activityjournal.Dialect, record runtimepipeline.ActivityAttemptRecord, originBundleHash string) (runtimepipeline.RecoveredHTTPActivity, error) {
 	var absent runtimepipeline.RecoveredHTTPActivity
 	if record.ExecutionMode != runtimeeffects.ExecutionModeLive {
 		return absent, errors.New("activity recovery requires exact live mode")
@@ -114,9 +114,6 @@ func reconcileDisplacedHTTPActivity(ctx context.Context, tx *sql.Tx, attempt *mu
 	if err != nil {
 		return absent, err
 	}
-	if bundle != bundleHash {
-		return absent, errors.New("activity recovery run differs from the original execution source")
-	}
 	scope, err := runtimeauthoractivity.BundleScopeForSource(ctx, bundle)
 	if err != nil {
 		return absent, err
@@ -129,7 +126,9 @@ func reconcileDisplacedHTTPActivity(ctx context.Context, tx *sql.Tx, attempt *mu
 	if !found {
 		return absent, errors.New("activity recovery original request is missing")
 	}
-	recovered := runtimepipeline.RecoveredHTTPActivity{ActivityAttemptRecord: record, Request: request, BundleHash: bundleHash}
+	recovered := runtimepipeline.RecoveredHTTPActivity{
+		ActivityAttemptRecord: record, Request: request, OriginBundleHash: originBundleHash, BundleHash: bundle,
+	}
 	if parent := request.ParentEventID(); parent != record.SourceEventID && (record.SourceEventID != "" || parent != record.ParentEventID) {
 		recovered.Approval, err = loadActivityRecoveryApproval(rowCtx, tx, dialect, request.ParentEventID())
 		if err != nil {
