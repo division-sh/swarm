@@ -3,6 +3,7 @@ package releasee2e
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -142,6 +143,7 @@ func assertForkPinRefusesBeforePause(t *testing.T, ctx context.Context, process 
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantStatus := "Run " + runID + " was not paused by this command."
 	if cli {
 		first := importVersion("retired", receiptRestartHead{State: "absent"})
 		last := importVersion("current", first.Head.After)
@@ -152,7 +154,7 @@ func assertForkPinRefusesBeforePause(t *testing.T, ctx context.Context, process 
 		}
 		result := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binary, "run", "fork", runID, "--api-server", process.apiBase,
 			"--api-token-file", "api-token", "--pin", "company.registered@"+first.Candidate.VersionID)
-		if result.err == nil || !strings.Contains(result.output, "DATA_PAYLOAD_PRUNED") {
+		if result.err == nil || !strings.Contains(result.output, "DATA_PAYLOAD_PRUNED") || !strings.HasSuffix(result.output, wantStatus+"\n") {
 			t.Fatalf("expected the server's pruned pin refusal: %v\n%s", result.err, result.output)
 		}
 	} else {
@@ -167,7 +169,8 @@ func assertForkPinRefusesBeforePause(t *testing.T, ctx context.Context, process 
 			var result map[string]any
 			err := process.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": runID,
 				"data_pin_overrides": []any{map[string]any{"declaration": tc.ref, "version_id": unknownVersion}}}, &result)
-			if err == nil || !strings.Contains(err.Error(), tc.code) {
+			var refusal *releaseRPCRejection
+			if !errors.As(err, &refusal) || refusal.appCode != tc.code || refusal.remediation != wantStatus {
 				t.Fatalf("expected %s: %v", tc.code, err)
 			}
 		}

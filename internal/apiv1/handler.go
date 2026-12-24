@@ -331,7 +331,11 @@ func (h *Handler) responseFromResult(req Request, result any, err error) rpcResp
 		}
 		failure := runtimefailures.Normalize(err, "api", strings.TrimSpace(req.Method))
 		h.logInternalFallback(req, failure, err)
-		return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: h.standardError(codeInternalError, "internal error", req.CorrelationID, map[string]any{"failure": failure})}
+		details := map[string]any{"failure": failure}
+		if notice, ok := err.(*runForkReportedRefusal); ok {
+			details["remediation"] = notice.remediation
+		}
+		return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Error: h.standardError(codeInternalError, "internal error", req.CorrelationID, details)}
 	}
 	return rpcResponse{JSONRPC: jsonRPCVersion, ID: req.ID, Result: result}
 }
