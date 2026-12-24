@@ -641,7 +641,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -1114,7 +1114,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -1369,7 +1369,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -4225,7 +4225,7 @@
       },
       "errors": [
         {
-          "code": -32065,
+          "code": -32066,
           "message": "Application error: SESSION_NOT_FOUND",
           "data": {
             "additionalProperties": false,
@@ -4263,7 +4263,7 @@
           }
         },
         {
-          "code": -32066,
+          "code": -32067,
           "message": "Application error: TURN_NOT_FOUND",
           "data": {
             "additionalProperties": false,
@@ -4803,7 +4803,7 @@
       },
       "errors": [
         {
-          "code": -32065,
+          "code": -32066,
           "message": "Application error: SESSION_NOT_FOUND",
           "data": {
             "additionalProperties": false,
@@ -4841,7 +4841,7 @@
           }
         },
         {
-          "code": -32066,
+          "code": -32067,
           "message": "Application error: TURN_NOT_FOUND",
           "data": {
             "additionalProperties": false,
@@ -4989,7 +4989,7 @@
       },
       "errors": [
         {
-          "code": -32065,
+          "code": -32066,
           "message": "Application error: SESSION_NOT_FOUND",
           "data": {
             "additionalProperties": false,
@@ -6409,7 +6409,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -6657,7 +6657,7 @@
           }
         },
         {
-          "code": -32067,
+          "code": -32068,
           "message": "Application error: UNSUPPORTED_BUNDLE_HASH",
           "data": {
             "additionalProperties": false,
@@ -7547,7 +7547,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -8297,7 +8297,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -8658,7 +8658,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -8935,7 +8935,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -9334,7 +9334,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -9846,7 +9846,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -10931,7 +10931,7 @@
       },
       "errors": [
         {
-          "code": -32064,
+          "code": -32065,
           "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
           "data": {
             "additionalProperties": false,
@@ -11459,7 +11459,7 @@
           }
         },
         {
-          "code": -32067,
+          "code": -32068,
           "message": "Application error: UNSUPPORTED_BUNDLE_HASH",
           "data": {
             "additionalProperties": false,
@@ -12091,7 +12091,7 @@
     },
     {
       "name": "run.stop",
-      "description": "Stop an in-progress run. Pending events are abandoned; in-flight handlers complete or roll back per their own semantics. The selected run-control store terminalizes pending same-run `event_deliveries` rows for canonical runtime subscriber types (`agent` and `node`) as `dead_letter` with `reason_code=run_stopped`, and writes the matching agent or node receipt. For events that already have a platform/pipeline receipt, run.stop preserves that receipt as the authoritative routing outcome while terminalizing the pending delivery. When a stopped event lacks a platform/pipeline receipt and no active delivery remains, the store writes a stopped-run pipeline dead-letter so missing-pipeline-receipt replay cannot resurrect abandoned work. The committed response reports timer projection recovery as complete, pending in the family lifecycle recovery loops, or failed with a diagnostic. Idempotent replay returns that exact response and never repeats the committed stop. A live deployment/flow run must be paused first; run.stop refuses RUN_NOT_PAUSED while it is live.\n",
+      "description": "Stop an in-progress run. Pending events are abandoned; in-flight handlers complete or roll back per their own semantics. The selected run-control store terminalizes pending same-run `event_deliveries` rows for canonical runtime subscriber types (`agent` and `node`) as `dead_letter` with `reason_code=run_stopped`, and writes the matching agent or node receipt. For events that already have a platform/pipeline receipt, run.stop preserves that receipt as the authoritative routing outcome while terminalizing the pending delivery. When a stopped event lacks a platform/pipeline receipt and no active delivery remains, the store writes a stopped-run pipeline dead-letter so missing-pipeline-receipt replay cannot resurrect abandoned work. The committed response reports timer projection recovery as complete, pending in the family lifecycle recovery loops, or failed with a diagnostic. Idempotent replay returns that exact response and never repeats the committed stop. A live deployment/flow run must be paused first; run.stop refuses RUN_NOT_PAUSED while it is live. If an ordinary run's foreground step still holds its publication claim, run.stop refuses with retryable RUN_STEP_STILL_WORKING without changing the run. A paused run stays paused.\n",
       "params": [
         {
           "name": "run_id",
@@ -12218,6 +12218,48 @@
                   "detail": {
                     "description": "Canonical standing-control guidance when suspension or orphaning owns the paused generation; generic run.continue cannot clear that authority.",
                     "type": "string"
+                  },
+                  "run_id": {
+                    "$ref": "#/components/schemas/OpaqueId"
+                  }
+                },
+                "required": [
+                  "run_id",
+                  "current_status"
+                ],
+                "type": "object"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "code",
+              "details",
+              "retryable",
+              "correlation_id"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "code": -32064,
+          "message": "Application error: RUN_STEP_STILL_WORKING",
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "const": "RUN_STEP_STILL_WORKING",
+                "type": "string"
+              },
+              "correlation_id": {
+                "type": "string"
+              },
+              "details": {
+                "additionalProperties": false,
+                "properties": {
+                  "current_status": {
+                    "$ref": "#/components/schemas/RunStatus"
                   },
                   "run_id": {
                     "$ref": "#/components/schemas/OpaqueId"
@@ -13390,7 +13432,7 @@
           }
         },
         {
-          "code": -32067,
+          "code": -32068,
           "message": "Application error: UNSUPPORTED_BUNDLE_HASH",
           "data": {
             "additionalProperties": false,
@@ -27066,8 +27108,50 @@
           "type": "object"
         }
       },
-      "SELECTED_FORK_CONTROL_UNSUPPORTED": {
+      "RUN_STEP_STILL_WORKING": {
         "code": -32064,
+        "message": "Application error: RUN_STEP_STILL_WORKING",
+        "data": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "const": "RUN_STEP_STILL_WORKING",
+              "type": "string"
+            },
+            "correlation_id": {
+              "type": "string"
+            },
+            "details": {
+              "additionalProperties": false,
+              "properties": {
+                "current_status": {
+                  "$ref": "#/components/schemas/RunStatus"
+                },
+                "run_id": {
+                  "$ref": "#/components/schemas/OpaqueId"
+                }
+              },
+              "required": [
+                "run_id",
+                "current_status"
+              ],
+              "type": "object"
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "code",
+            "details",
+            "retryable",
+            "correlation_id"
+          ],
+          "type": "object"
+        }
+      },
+      "SELECTED_FORK_CONTROL_UNSUPPORTED": {
+        "code": -32065,
         "message": "Application error: SELECTED_FORK_CONTROL_UNSUPPORTED",
         "data": {
           "additionalProperties": false,
@@ -27134,7 +27218,7 @@
         }
       },
       "SESSION_NOT_FOUND": {
-        "code": -32065,
+        "code": -32066,
         "message": "Application error: SESSION_NOT_FOUND",
         "data": {
           "additionalProperties": false,
@@ -27172,7 +27256,7 @@
         }
       },
       "TURN_NOT_FOUND": {
-        "code": -32066,
+        "code": -32067,
         "message": "Application error: TURN_NOT_FOUND",
         "data": {
           "additionalProperties": false,
@@ -27214,7 +27298,7 @@
         }
       },
       "UNSUPPORTED_BUNDLE_HASH": {
-        "code": -32067,
+        "code": -32068,
         "message": "Application error: UNSUPPORTED_BUNDLE_HASH",
         "data": {
           "additionalProperties": false,
@@ -27249,7 +27333,7 @@
         }
       },
       "UNSUPPORTED_BUNDLE_HASH_FORK": {
-        "code": -32068,
+        "code": -32069,
         "message": "Application error: UNSUPPORTED_BUNDLE_HASH_FORK",
         "data": {
           "additionalProperties": false,

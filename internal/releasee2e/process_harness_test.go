@@ -461,9 +461,12 @@ type releaseRPCClient struct {
 }
 
 type releaseRPCRejection struct {
-	evidence    string
-	code        float64
-	failureCode string
+	evidence      string
+	code          float64
+	appCode       string
+	retryable     bool
+	runID         string
+	currentStatus string
 }
 
 func (e *releaseRPCRejection) Error() string { return e.evidence }
@@ -525,18 +528,18 @@ func (c *releaseRPCClient) call(ctx context.Context, method string, params map[s
 	}
 	if envelope.Error != nil {
 		var data struct {
-			Details struct {
-				Failure struct {
-					Detail struct {
-						Code string `json:"code"`
-					} `json:"detail"`
-				} `json:"failure"`
+			Code      string `json:"code"`
+			Retryable bool   `json:"retryable"`
+			Details   struct {
+				RunID         string `json:"run_id"`
+				CurrentStatus string `json:"current_status"`
 			} `json:"details"`
 		}
 		code, _ := envelope.Error.Code.(float64)
 		rejection := &releaseRPCRejection{evidence: fmt.Sprintf("%s failed; %s", method, c.failureEvidence(method, response.StatusCode, body)), code: code}
 		if json.Unmarshal(envelope.Error.Data, &data) == nil {
-			rejection.failureCode = data.Details.Failure.Detail.Code
+			rejection.appCode, rejection.retryable = data.Code, data.Retryable
+			rejection.runID, rejection.currentStatus = data.Details.RunID, data.Details.CurrentStatus
 		}
 		return rejection
 	}

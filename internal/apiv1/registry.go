@@ -42,6 +42,7 @@ const (
 	RunNotFoundCode                        = "RUN_NOT_FOUND"
 	RunAlreadyTerminalCode                 = "RUN_ALREADY_TERMINAL"
 	RunNotPausedCode                       = "RUN_NOT_PAUSED"
+	RunStepStillWorkingCode                = "RUN_STEP_STILL_WORKING"
 	RunAlreadyPausedCode                   = "RUN_ALREADY_PAUSED"
 	RunFlowAlreadyLiveCode                 = "RUN_FLOW_ALREADY_LIVE"
 	MailboxNotFoundCode                    = "MAILBOX_NOT_FOUND"

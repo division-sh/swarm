@@ -141,7 +141,7 @@ func completeRunControlTransition(ctx context.Context, opts RunControlHandlerOpt
 		switch action {
 		case "stop":
 			if !selectedStop {
-				result, err = controller.Stop(ctx, controlReq)
+				result, err = stopOrdinaryRun(ctx, controller, controlReq)
 			}
 		case "pause":
 			result, err = controller.Pause(ctx, controlReq)
@@ -155,6 +155,16 @@ func completeRunControlTransition(ctx context.Context, opts RunControlHandlerOpt
 		return apiidempotency.Completion{}, runControlError(runID, err)
 	}
 	return runControlTransitionCompletion(result, action)
+}
+
+func stopOrdinaryRun(ctx context.Context, controller RunControlController, req runtimeruncontrol.TransitionRequest) (runtimeruncontrol.TransitionResult, error) {
+	result, err := controller.Stop(ctx, req)
+	if working, ok := runtimeruncontrol.StepWorkingRefusal(err); ok && working.RunID == req.RunID {
+		return result, NewApplicationError(RunStepStillWorkingCode, true, map[string]any{
+			"run_id": req.RunID, "current_status": working.CurrentStatus,
+		})
+	}
+	return result, err
 }
 
 func runControlTransitionCompletion(result runtimeruncontrol.TransitionResult, action string) (apiidempotency.Completion, error) {

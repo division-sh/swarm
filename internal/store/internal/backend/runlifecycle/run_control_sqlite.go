@@ -241,7 +241,7 @@ func (s *RunLifecycleSQLiteOwner) stopRunControlTx(ctx context.Context, tx *sql.
 	}
 	abandoned, cancellations, err := s.quiesceStoppedRunWorkTx(ctx, tx, attempt, state.RunID, req.Reason, req.Now.UTC())
 	if err != nil {
-		return runtimeruncontrol.State{}, err
+		return runtimeruncontrol.State{}, runtimeruncontrol.StopWorkRefusal(state, err)
 	}
 	if _, _, err := s.markRunTerminalTx(ctx, tx, attempt, runtimerunlifecycle.TerminalRequest{RunID: state.RunID, State: runtimerunlifecycle.StateCancelled, EndedAt: req.Now.UTC()}, changes); err != nil {
 		return runtimeruncontrol.State{}, runtimeruncontrol.StopFailure("terminal_state", err)

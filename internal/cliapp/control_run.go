@@ -3,11 +3,13 @@ package cliapp
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
 
+	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/cli/argcount"
 	"github.com/spf13/cobra"
 )
@@ -160,7 +162,9 @@ func runControlRunCommand(ctx context.Context, out, errOut io.Writer, args []str
 	}
 
 	if err := callControlOK(ctx, client, opts.runMethod, controlRunParams(runID, idempotencyKey)); err != nil {
-		writeCLIAPIError(errOut, err)
+		if opts.action != "stop" || !writeControlStopWorking(errOut, runID, err) {
+			writeCLIAPIError(errOut, err)
+		}
 		return commandExitError{code: controlCommandErrorExitCode(err)}
 	}
 	writeControlOK(out, opts.action, "run", runID)
@@ -343,8 +347,32 @@ func writeControlStopAllFailures(errOut io.Writer, failures []controlStopAllFail
 		return
 	}
 	for _, failure := range failures {
-		writeCLIAPIError(errOut, controlStopAllFailureError(failure))
+		if !writeControlStopWorking(errOut, failure.runID, failure.err) {
+			writeCLIAPIError(errOut, controlStopAllFailureError(failure))
+		}
 	}
+}
+
+func writeControlStopWorking(out io.Writer, runID string, err error) bool {
+	var rpcErr *jsonRPCError
+	if !errors.As(err, &rpcErr) || rpcErr == nil {
+		return false
+	}
+	var data struct {
+		Code    string `json:"code"`
+		Details struct {
+			RunID         string `json:"run_id"`
+			CurrentStatus string `json:"current_status"`
+		} `json:"details"`
+	}
+	if json.Unmarshal(rpcErr.Data, &data) != nil || data.Code != apiv1.RunStepStillWorkingCode || data.Details.RunID != runID {
+		return false
+	}
+	fmt.Fprintf(out, "Run %s is still working on a step, so it was not stopped. Nothing was changed. Try again shortly. If the step waits for an outside service, it can take until the service answers or the call times out.\n", runID)
+	if data.Details.CurrentStatus == controlCommandStatusPaused {
+		fmt.Fprintln(out, "The run stays paused.")
+	}
+	return true
 }
 
 func controlStopAllFailureError(failure controlStopAllFailure) error {
