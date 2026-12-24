@@ -4,14 +4,17 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path"
 	"sort"
 	"strings"
 
 	"github.com/division-sh/swarm/internal/cli/argcount"
+	"github.com/division-sh/swarm/internal/packartifact"
 	"github.com/division-sh/swarm/internal/runtime/authoringview"
 	runtimebootverify "github.com/division-sh/swarm/internal/runtime/bootverify"
 	"github.com/division-sh/swarm/internal/runtime/routingtopology"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/spf13/cobra"
 )
 
@@ -25,8 +28,9 @@ type describeCommandOptions struct {
 
 type describeCommandOutput struct {
 	authoringview.View
-	ValidationScope string `json:"validation_scope"`
-	LiveReadiness   string `json:"live_readiness"`
+	ValidationScope string                         `json:"validation_scope"`
+	LiveReadiness   string                         `json:"live_readiness"`
+	Providers       []packartifact.PackageProvider `json:"providers,omitempty"`
 }
 
 type describeRoutesCommandOptions struct {
@@ -212,15 +216,32 @@ func runDescribeCommandWithOutput(ctx context.Context, repo string, opts describ
 		View:            view,
 		ValidationScope: "structural",
 		LiveReadiness:   "not_evaluated",
+		Providers:       describeProjectProviders(bundle.SourceArtifact),
 	}
 	if err := renderCLIOutput(out, errOut, opts.output, output, func(w io.Writer) {
 		writeDescribeText(w, view)
+		if len(output.Providers) != 0 {
+			fmt.Fprintln(w, "providers:")
+			for _, provider := range output.Providers {
+				fmt.Fprintf(w, "  - %s %s at %s\n", provider.Name, provider.Version, provider.Path)
+			}
+		}
 	}, func() ([]string, error) {
 		return describeQuietValues(view), nil
 	}); err != nil {
 		return 2
 	}
 	return 0
+}
+
+func describeProjectProviders(artifact *sourceartifact.AdmittedSourceArtifact) []packartifact.PackageProvider {
+	var providers []packartifact.PackageProvider
+	for _, directory := range artifact.ProviderDirectories() {
+		providers = append(providers, packartifact.PackageProvider{
+			Name: path.Base(directory.Path()), Path: directory.Path(), Version: directory.Manifest().Version,
+		})
+	}
+	return providers
 }
 
 func writeDescribeText(out io.Writer, view authoringview.View) {

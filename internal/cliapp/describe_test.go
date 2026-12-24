@@ -25,6 +25,48 @@ func writeStandingTelegramServeFixture(t testing.TB, telegramBaseURL string) str
 	return canonicalrouting.CopyExample(t, canonicalrouting.TelegramAgent)
 }
 
+func TestDescribeProjectProviders(t *testing.T) {
+	isolateCLIAPIConfigEnv(t)
+	root := canonicalrouting.CopyExample(t, canonicalrouting.RootIngress)
+	read := func(want []string) {
+		t.Helper()
+		code, out, errOut := runPacksCommand(t, root, "describe", "--json")
+		var report describeCommandOutput
+		if err := json.Unmarshal([]byte(out), &report); err != nil || code != 0 || errOut != "" {
+			t.Fatalf("describe JSON: exit=%d, stdout=%q, stderr=%q, decode=%v", code, out, errOut, err)
+		}
+		var paths []string
+		for _, provider := range report.Providers {
+			if provider.Name != filepath.Base(provider.Path) || provider.Version != "0.1.0" {
+				t.Fatalf("wrong provider identity: %+v", provider)
+			}
+			paths = append(paths, provider.Path)
+		}
+		code, text, errOut := runPacksCommand(t, root, "describe")
+		if !reflect.DeepEqual(paths, want) || code != 0 || errOut != "" ||
+			(len(want) == 0 && (strings.Contains(out, `"providers":`) || strings.Contains(text, "\nproviders:\n"))) {
+			t.Fatalf("paths=%v want=%v; text exit=%d stdout=%q stderr=%q", paths, want, code, text, errOut)
+		}
+		for _, path := range want {
+			if !strings.Contains(text, "\n  - "+filepath.Base(path)+" 0.1.0 at "+path+"\n") {
+				t.Errorf("missing path %q in %s", path, text)
+			}
+		}
+	}
+	read(nil)
+	for _, child := range []string{"left", "right", "inherits"} {
+		if err := os.CopyFS(filepath.Join(root, child), os.DirFS(filepath.Join(RepoRoot(), "examples/routing/root-ingress"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, provider := range []string{"left/notion", "right/notion", "stripe"} {
+		if err := os.CopyFS(filepath.Join(root, provider), os.DirFS(filepath.Join(RepoRoot(), "packs/providers", filepath.Base(provider)))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read([]string{"left/notion", "right/notion", "stripe"})
+}
+
 func TestDescribeCommandJSONRendersExpandedAuthoringView(t *testing.T) {
 	sourceRoot := templateflowpilot.Write(t, templateflowpilot.Options{})
 	var stdout, stderr bytes.Buffer

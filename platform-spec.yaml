@@ -28557,6 +28557,7 @@ cli_specification:
               fact_owner: local authoring view over the same admitted effective source and structural validation report as verify
               json_shape: >
                 describe authoring view result object with validation_scope: structural and live_readiness: not_evaluated.
+                When nonempty, providers lists the admitted project provider names, paths, and versions. Inherited copies and the embedded inventory are excluded.
                 workspace_backend is retired. Preserve source identity/authority, graph, routing topology, diagnostics,
                 root, flows and approvals. Diagnostic views retain invalid-source findings instead of asserting live readiness.
                 Root and flow policy fields expose cloned effective literal values; rules fields expose the nearest
