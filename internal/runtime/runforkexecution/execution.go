@@ -130,6 +130,15 @@ func executeSelectedContractRunFork(ctx context.Context, req SelectedContractExe
 	return out, finalErr
 }
 
+func prepareSelectedMaterialization(ctx context.Context, req SelectedContractExecutionRequest, prepared *PreparedSelectedFork) (runfork.RunForkMaterialization, bool, error) {
+	if req.Recovery != nil {
+		materialization, err := req.Owner.resumePrepared(ctx, prepared, *req.Recovery)
+		return materialization, err == nil, err
+	}
+	live := req.LiveRuntime != nil || req.AcquireLiveRuntime != nil
+	return req.Owner.materializePreparedWithSourceStatus(ctx, prepared, live && req.requirePausedSource)
+}
+
 func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedContractExecutionRequest, prepared *PreparedSelectedFork) (out SelectedContractExecutionResult, finalErr error) {
 	callerContext := ctx
 	var err error
@@ -140,20 +149,7 @@ func executePreparedSelectedContractRunFork(ctx context.Context, req SelectedCon
 	agentRuntime := prepared.agentRuntime
 	deferredWorkAdmission := prepared.deferredWorkAdmission
 	sourceEventIDs := selectedContractExecutionFrontierEventIDs(frontier.FrontierEvents)
-	ctx = operation.PreparationContext()
-	var materialization runfork.RunForkMaterialization
-	var acknowledged bool
-	var materializationDiagnostic error
-	if req.Recovery != nil {
-		materialization, materializationDiagnostic = req.Owner.resumePrepared(ctx, prepared, *req.Recovery)
-		acknowledged = materializationDiagnostic == nil
-	} else {
-		if req.LiveRuntime != nil || req.AcquireLiveRuntime != nil {
-			materialization, acknowledged, materializationDiagnostic = req.Owner.materializePreparedWithSourceStatus(ctx, prepared, req.requirePausedSource)
-		} else {
-			materialization, acknowledged, materializationDiagnostic = req.Owner.materializePrepared(ctx, prepared)
-		}
-	}
+	materialization, acknowledged, materializationDiagnostic := prepareSelectedMaterialization(operation.PreparationContext(), req, prepared)
 	if !acknowledged {
 		if materialization.ForkRunID != "" {
 			return SelectedContractExecutionResult{Owner: runfork.RunForkSelectedContractExecutionOwner, Materialization: materialization}, materializationDiagnostic

@@ -317,7 +317,40 @@ func runForkUnconfirmedMessage(first, second RunForkUnconfirmedCause) string {
 	}
 }
 
+const runForkPublicUnconfirmedEnding = " Do not fork again yet: that can start a second fork, unless you used an idempotency key and send the same request with it again. The original run may be paused: `swarm run status <run_id>` shows it. A new run may exist: `swarm run list --json` shows which run each one was made from. Finding none does not prove that forking again is safe."
+
+const runForkReportURL = "\nhttps://github.com/division-sh/swarm/issues"
+const runForkReportUnknownOutcome = "\nPlease report this with the whole message and your Swarm version:" + runForkReportURL
+const runForkReportKnownCauses = "\nThis should not happen. Please report it with this message and your Swarm version:" + runForkReportURL
+
+var publicUnconfirmedForkMessages = map[string]string{
+	runForkCommitUnconfirmedMessage: "The fork may or may not have been written." + runForkPublicUnconfirmedEnding + runForkReportUnknownOutcome,
+	runForkUnconfirmedMessage(RunForkWriterConflict, RunForkPredecessorRetirement): "The fork could not be confirmed: another write got in first, and earlier work was still stopping." + runForkPublicUnconfirmedEnding + runForkReportKnownCauses,
+	runForkUnconfirmedMessage(RunForkWriterConflict, RunForkOutcomeReadback):       "The fork could not be confirmed: another write got in first, and Swarm could not read whether the fork was written." + runForkPublicUnconfirmedEnding + runForkReportUnknownOutcome,
+	runForkUnconfirmedMessage(RunForkExecutionFailure, RunForkOutcomeReadback):     "The fork could not be confirmed: it failed, and Swarm could not read whether it was written." + runForkPublicUnconfirmedEnding + runForkReportUnknownOutcome,
+}
+
+// ProjectUnconfirmedForkMessage uses the ruled public wording without changing
+// the templates already stored in native failure envelopes.
+func ProjectUnconfirmedForkMessage(err error) error {
+	failure, ok := As(err)
+	if !ok || failure.Failure.Class != ClassOutcomeUncertain || failure.Failure.Detail.Code != "run_fork_commit_unconfirmed" {
+		return err
+	}
+	if message, ok := publicUnconfirmedForkMessages[failure.Failure.Message]; ok {
+		envelope := failure.Failure
+		envelope.Message = message
+		return &Error{Failure: envelope, cause: err}
+	}
+	return err
+}
+
 func validRunForkUnconfirmedMessage(message string) bool {
+	for _, current := range publicUnconfirmedForkMessages {
+		if message == current {
+			return true
+		}
+	}
 	for _, pair := range [][2]RunForkUnconfirmedCause{
 		{RunForkWriterConflict, RunForkPredecessorRetirement},
 		{RunForkWriterConflict, RunForkOutcomeReadback},
