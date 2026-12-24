@@ -1197,16 +1197,7 @@ func writeChannelList(out io.Writer, result channelListResult) {
 		}
 		ready, nativeInbox, reason := "-", "-", row.Identity.Reason
 		ready, nativeInbox, reason, footers = channelListReadiness(row, ready, nativeInbox, reason, footers)
-		if row.Recovery != nil {
-			reason = string(row.Recovery.Reason)
-			for _, command := range row.Recovery.Commands {
-				if row.Operation != nil && !row.Operation.Phase.Terminal() {
-					footers = append(footers, fmt.Sprintf("channel %s: onboarding %s (%s) - run %s", row.Recovery.Provider, row.Operation.Phase, row.Operation.OperationID, command))
-				} else {
-					footers = append(footers, fmt.Sprintf("channel %s: identity verified, activation lost with store - run %s", row.Recovery.Provider, command))
-				}
-			}
-		}
+		reason, footers = channelListRecovery(row, reason, footers)
 		bundle, target := "-", "-"
 		if row.Activation != nil {
 			bundle = sourceartifact.ShortHashLabel(row.Activation.Coordinate.BundleHash)
@@ -1230,6 +1221,20 @@ func writeChannelList(out io.Writer, result channelListResult) {
 		Columns: []cliTableColumn{{Header: "PACK"}, {Header: "STATUS"}, {Header: "READY"}, {Header: "NATIVE INBOX"}, {Header: "ACCOUNT"}, {Header: "REVISION"}, {Header: "SCOPE"}, {Header: "REASON"}, {Header: "BUNDLE"}, {Header: "TARGET"}, {Header: "SELECTOR", KeyColumn: true, IdentifierFamily: cliIdentifierFamilyOperatorChannel}},
 		Rows:    rows, EmptyMessage: "No operator channels are active.", FooterLines: footers,
 	})
+}
+
+func channelListRecovery(row channelReadbackResult, reason string, footers []string) (string, []string) {
+	if row.Recovery == nil {
+		return reason, footers
+	}
+	for _, command := range row.Recovery.Commands {
+		if row.Operation != nil && !row.Operation.Phase.Terminal() {
+			footers = append(footers, fmt.Sprintf("channel %s: onboarding %s (%s) - run %s", row.Recovery.Provider, row.Operation.Phase, row.Operation.OperationID, command))
+		} else {
+			footers = append(footers, fmt.Sprintf("channel %s: identity verified, activation lost with store - run %s", row.Recovery.Provider, command))
+		}
+	}
+	return string(row.Recovery.Reason), footers
 }
 
 func channelListReadiness(row channelReadbackResult, ready, nativeInbox, reason string, footers []string) (string, string, string, []string) {
