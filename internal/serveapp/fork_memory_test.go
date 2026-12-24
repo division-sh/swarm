@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
+	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
 	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/servedparity"
@@ -22,16 +24,24 @@ import (
 
 type forkMemoryEntryObserver struct {
 	startupownership.ProcessCapability
-	before func()
+	before func(string)
 }
 
 func (o forkMemoryEntryObserver) IssueSelectedForkGenerationGrant(ctx context.Context, req startupownership.SelectedForkGrantRequest) (startupownership.GenerationGrant, error) {
-	o.before()
+	o.before(req.Binding.ForkRunID)
 	return o.ProcessCapability.IssueSelectedForkGenerationGrant(ctx, req)
 }
 
 func TestForkMemoryControlAtEntryBothStores(t *testing.T) {
+	if cut := os.Getenv("SWARM_TEST_MEMORY_ENTRY"); cut != "" {
+		observeForkEntry(t, nil, cut)
+		TestSelectedForkPrecommitServeProcessHelper(t)
+		return
+	}
 	for _, store := range []string{"sqlite", "postgres"} {
+		for _, cut := range []string{"before", "after"} {
+			t.Run(store+"/"+cut, func(t *testing.T) { proveInterruptedForkMemory(t, store, cut) })
+		}
 		for _, action := range []string{"stop", "continue"} {
 			t.Run(store+"/"+action, func(t *testing.T) {
 				denyProviderJourneyExternalNetwork(t)
@@ -44,20 +54,7 @@ func TestForkMemoryControlAtEntryBothStores(t *testing.T) {
 				_, start := issue2564ServeHarnessWithPosture(t, store, writeForkMemorySource(t, "Observe.", false), false, "", executionposture.Live)
 				configureHostWorkspaceProofLifecycle(t)
 				var before func()
-				previous := buildSelectedAPICapabilities
-				buildSelectedAPICapabilities = func(owner *selectedStoreOwner, req selectedAPICapabilityRequest) (selectedAPICapabilities, error) {
-					caps, err := previous(owner, req)
-					if executor, ok := caps.RunFork.(apiv1.SelectedContractRunForkExecutor); err == nil && ok {
-						execute := executor.ExecuteSelectedContractRunFork
-						executor.ExecuteSelectedContractRunFork = func(ctx context.Context, request runforkexecution.SelectedContractExecutionRequest) (runforkexecution.SelectedContractExecutionResult, error) {
-							request.AgentRuntime.ProcessCapability = forkMemoryEntryObserver{request.AgentRuntime.ProcessCapability, before}
-							return execute(ctx, request)
-						}
-						caps.RunFork = executor
-					}
-					return caps, err
-				}
-				t.Cleanup(func() { buildSelectedAPICapabilities = previous })
+				observeForkEntry(t, func() { before() }, "")
 				process, rt := start()
 				defer func() {
 					if code := process.stop(); code != 0 {
@@ -103,6 +100,110 @@ func TestForkMemoryControlAtEntryBothStores(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func observeForkEntry(t *testing.T, before func(), cut string) {
+	previous := buildSelectedAPICapabilities
+	t.Cleanup(func() { buildSelectedAPICapabilities = previous })
+	buildSelectedAPICapabilities = func(owner *selectedStoreOwner, req selectedAPICapabilityRequest) (selectedAPICapabilities, error) {
+		caps, err := previous(owner, req)
+		executor, ok := caps.RunFork.(apiv1.SelectedContractRunForkExecutor)
+		if err != nil || !ok {
+			return caps, err
+		}
+		execute := executor.ExecuteSelectedContractRunFork
+		executor.ExecuteSelectedContractRunFork = func(ctx context.Context, request runforkexecution.SelectedContractExecutionRequest) (runforkexecution.SelectedContractExecutionResult, error) {
+			hold := func(id string) {
+				if cut == "" {
+					before()
+					return
+				}
+				op, found, err := caps.RunForkOperations.LoadForkOperationByID(ctx, request.ForkOperation.OperationID)
+				snapshot := readWorkspaceProofApplication(t, owner.RuntimeDeps().EventStore)
+				agents, sessions := snapshot["agents"].Rows, snapshot["agent_sessions"].Rows
+				want := map[string]int{"before": 1, "after": 2}[cut]
+				if err != nil || !found || op.Status != runfork.ForkOperationMaterialized || op.ForkRunID != id ||
+					len(agents) != want || len(sessions) != want || strings.Contains(strings.Join(agents, ""), id) != (cut == "after") ||
+					slices.ContainsFunc(sessions, func(row string) bool {
+						return strings.Contains(row, id) && strings.Contains(row, "fact-one")
+					}) != (cut == "after") {
+					t.Errorf("not at %s entry: %v %v", cut, op.Status, err)
+					return
+				}
+				fmt.Fprintf(os.Stdout, "FORK_MEMORY_ENTRY=%s\n", id)
+				<-ctx.Done()
+			}
+			if cut == "after" {
+				ctx = startupownership.WithSelectedAgentCommitObserverForTest(ctx, hold)
+			} else {
+				request.AgentRuntime.ProcessCapability = forkMemoryEntryObserver{request.AgentRuntime.ProcessCapability, hold}
+			}
+			return execute(ctx, request)
+		}
+		caps.RunFork = executor
+		return caps, nil
+	}
+}
+
+func proveInterruptedForkMemory(t *testing.T, store, cut string) {
+	t.Helper()
+	unsetStoreSelectorEnv(t)
+	const key = "fork-interruption"
+	provider := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", key, func(req llmapi.Request) (llmapi.Reply, error) {
+		return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "resume-model", Text: "Observed.", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}, nil
+	})
+	setDoctorProviderSecret(t, "OPENAI_COMPATIBLE_API_KEY", key)
+	source := writeForkMemorySource(t, "Observe.", false)
+	config := writeProviderResumeConfig(t, store, "openai_compatible", t.TempDir(), provider.URL)
+	raw, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWorkflowValidationFixtureFile(t, config, strings.Replace(string(raw), "resume-model:", "regular:", 1))
+	env := []string{"SWARM_TEST_FORK_CRASH_CONFIG=" + config, "SWARM_TEST_FORK_CRASH_SOURCE=" + source, "TMPDIR=" + ownedMockLifecycleRoot(t)}
+	const helper = "TestForkMemoryControlAtEntryBothStores"
+	first := startServedCrashProcess(t, helper, append(env, "SWARM_TEST_MEMORY_ENTRY="+cut))
+	endpoint := first.endpoint(t) + "/v1/rpc"
+	hash := servedEventPublishFixtureBundleHash(t, source)
+	parent := requireServedLiveLandingRunID(t, endpoint, hash, ".")
+	turn := func(run, note string, count int) {
+		t.Helper()
+		requireServedEventPublishRPCResult(t, endpoint, map[string]any{"run_id": run, "event_name": "account.asked", "payload": map[string]any{"account_id": "a", "note": note}, "idempotency_key": note})
+		requireProviderMemoryTurns(t, endpoint, run, count)
+	}
+	turn(parent, "fact-one", 1)
+	done := make(chan int, 1)
+	go func() {
+		_, _, code := runServedCLICommand(t, endpoint, []string{"run", "fork", parent})
+		done <- code
+	}()
+	deadline := time.Now().Add(serveRuntimeReadyTimeout)
+	var child string
+	for child == "" {
+		if _, suffix, ok := strings.Cut(first.output.String(), "FORK_MEMORY_ENTRY="); ok {
+			child, _, _ = strings.Cut(suffix, "\n")
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(first.output.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := first.kill(); err != nil || <-done == 0 {
+		t.Fatalf("interrupted fork: %v", err)
+	}
+	second := startServedCrashProcess(t, helper, env)
+	endpoint = second.endpoint(t) + "/v1/rpc"
+	requireServedRunStatus(t, endpoint, child, "cancelled")
+	requireServedRunStatus(t, endpoint, parent, "paused")
+	requireServedOKJSONRPC(t, endpoint, "run.continue", map[string]any{"run_id": parent, "idempotency_key": "resume"})
+	turn(parent, "fact-two", 2)
+	next := requireSelectedForkExecutionRPCResult(t, endpoint, map[string]any{"source_run_id": parent, "idempotency_key": "again"}).ForkRunID
+	turn(next, "fact-three", 1)
+	calls := provider.Requests()
+	if len(calls) != 3 || !strings.Contains(string(calls[1].Body), "fact-one") || !strings.Contains(string(calls[2].Body), "fact-one") || !strings.Contains(string(calls[2].Body), "fact-two") {
+		t.Fatal("interruption lost or replayed the conversation")
 	}
 }
 
