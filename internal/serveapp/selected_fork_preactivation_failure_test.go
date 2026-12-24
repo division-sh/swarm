@@ -108,6 +108,12 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 	if _, got, code := runServedCLICommand(t, h.endpoint, failedArgs); code != exit || got != stderr {
 		t.Fatalf("same key gave another answer: exit=%d, %q", code, got)
 	}
+	reply := requireServedJSONRPCError(t, h.rpcEndpoint(), "run.fork", map[string]any{
+		"source_run_id": seed.RunID, "fork_event_id": frontier.EventID, "idempotency_key": "faulted-fork",
+	})
+	if endedForkNotice(t, reply) != strings.TrimSpace(stderr) {
+		t.Fatal("same key changed the confirmed answer")
+	}
 	requireServedRunStatus(t, h.rpcEndpoint(), record.ForkRunID, "cancelled")
 	readExecutor := func(child string) storetest.SelectedExecutionStorage {
 		execution, err := storetest.ReadSelectedExecutionStorage(t.Context(), native.store, child)
