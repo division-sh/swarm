@@ -548,19 +548,24 @@ func (pc *PipelineCoordinator) commitHumanTaskRoute(
 	return true, errors.Join(err, dispatcher.DispatchPostCommit(context.WithoutCancel(ctx), []runtimeengine.EmitIntent{intent}))
 }
 
+// errGateReceiverElected asks for one more pass after another publication
+// constructed the receiver of the rolled-back gate outcome.
+var errGateReceiverElected = errors.New("gate outcome receiver was elected by another publication")
+
 func (pc *PipelineCoordinator) routeWorkflowGateDecision(ctx context.Context, card decisioncard.Card, evt events.Event, route gateruntime.Route, emitted *events.Event) (bool, error) {
+	var elections ConstructionElections
 	for {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		committed, err := pc.routeWorkflowGateDecisionAttempt(ctx, card, evt, route, emitted)
-		if committed || !runtimefailures.IsStateContention(err) {
+		committed, err := pc.routeWorkflowGateDecisionAttempt(ctx, card, evt, route, emitted, &elections)
+		if committed || (err != errGateReceiverElected && !runtimefailures.IsStateContention(err)) {
 			return committed, err
 		}
 	}
 }
 
-func (pc *PipelineCoordinator) routeWorkflowGateDecisionAttempt(ctx context.Context, card decisioncard.Card, evt events.Event, route gateruntime.Route, emitted *events.Event) (bool, error) {
+func (pc *PipelineCoordinator) routeWorkflowGateDecisionAttempt(ctx context.Context, card decisioncard.Card, evt events.Event, route gateruntime.Route, emitted *events.Event, elections *ConstructionElections) (bool, error) {
 	if evt.RunID() != card.RunID {
 		return false, fmt.Errorf("gate decision event disagrees with its exact card run")
 	}
@@ -632,6 +637,10 @@ func (pc *PipelineCoordinator) routeWorkflowGateDecisionAttempt(ctx context.Cont
 		}
 		if planner, ok := pc.bus.(EnginePublicationPlanner); ok {
 			err = errors.Join(err, planner.ReleaseEnginePublications(context.WithoutCancel(ctx), publications))
+		}
+		again, err := elections.Next(committed.RolledBackConstruction, err, engineConstructionReconciliation(ctx, pc.bus, publications))
+		if again {
+			return false, errGateReceiverElected
 		}
 		return false, err
 	}

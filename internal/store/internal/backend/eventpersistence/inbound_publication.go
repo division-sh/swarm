@@ -234,13 +234,7 @@ func (s *EventPostgresOwner) CommitInboundPublication(ctx context.Context, comma
 }
 
 func rolledBackInboundConstruction(phase mutationprotocol.Phase, err error) runtimeinbound.CommitResult {
-	if phase != mutationprotocol.DomainWrite {
-		return runtimeinbound.CommitResult{}
-	}
-	if owner, isolated := runtimepipeline.IsolatedFlowInstanceActivationConflict(err); isolated {
-		return runtimeinbound.CommitResult{RolledBackConstruction: &owner}
-	}
-	return runtimeinbound.CommitResult{}
+	return runtimeinbound.CommitResult{RolledBackConstruction: runtimepipeline.RolledBackFlowConstruction(phase == mutationprotocol.DomainWrite, err)}
 }
 
 func (s *EventPostgresOwner) LoadInboundPublicationByIdentity(ctx context.Context, identity runtimeinbound.Identity) (runtimeinbound.Record, bool, error) {

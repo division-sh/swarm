@@ -312,7 +312,9 @@ func commitPublication(
 	})
 	result, acknowledged := outcome.Value()
 	if !acknowledged {
-		return runtimebus.CommittedPublication{}, classifyPublicationFailure(ctx, store, command, outcome.Err())
+		return runtimebus.CommittedPublication{
+			RolledBackConstruction: runtimepipeline.RolledBackFlowConstruction(outcome.Phase() == mutationprotocol.DomainWrite, outcome.Err()),
+		}, classifyPublicationFailure(ctx, store, command, outcome.Err())
 	}
 	result = result.WithCommitAcknowledgment()
 	if err := result.Validate(); err != nil {
@@ -487,6 +489,9 @@ func (s *EventPostgresOwner) CommitAPIEventPublication(ctx context.Context, comm
 	})
 	var acknowledged bool
 	result, acknowledged = outcome.Value()
+	if !acknowledged {
+		result.Publication.RolledBackConstruction = runtimepipeline.RolledBackFlowConstruction(outcome.Phase() == mutationprotocol.DomainWrite, outcome.Err())
+	}
 	return s.finishPostgresAPIEventPublication(ctx, command.Publication, result, acknowledged, outcome.Err())
 }
 
@@ -604,6 +609,7 @@ func (s *EventSQLiteOwner) CommitAPIEventPublication(ctx context.Context, comman
 	var acknowledged bool
 	result, acknowledged = outcome.Value()
 	if !acknowledged {
+		result.Publication.RolledBackConstruction = runtimepipeline.RolledBackFlowConstruction(outcome.Phase() == mutationprotocol.DomainWrite, outcome.Err())
 		return result, classifyPublicationFailure(ctx, s, command.Publication, outcome.Err())
 	}
 	result.Acknowledged = true

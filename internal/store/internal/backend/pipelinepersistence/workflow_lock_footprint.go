@@ -309,6 +309,15 @@ func acquireWorkflowPublicationFootprintTx(ctx context.Context, tx *sql.Tx, foot
 	if err := lockWorkflowInstancesTx(ctx, tx, true, ordered); err != nil {
 		return err
 	}
+	// Readiness precedes the header, as in every activation transaction: a second
+	// constructor would otherwise deadlock with the elected instance's start.
+	for _, owner := range ordered {
+		if ready[owner] {
+			if _, _, err := loadDynamicFlowRuntimeReadiness(ctx, tx, true, owner.RunID, owner.Route, true); err != nil {
+				return fmt.Errorf("lock prepared workflow readiness %v: %w", owner, err)
+			}
+		}
+	}
 	for _, owner := range ordered {
 		if strong[owner] {
 			var id string
@@ -328,13 +337,6 @@ func acquireWorkflowPublicationFootprintTx(ctx context.Context, tx *sql.Tx, foot
 			err := tx.QueryRowContext(ctx, `SELECT entity_id FROM flow_instances WHERE run_id=$1::uuid AND instance_path=$2 FOR SHARE`, owner.RunID, owner.Route.InstancePath).Scan(&id)
 			if workflowFootprintReadFailed(err) {
 				return fmt.Errorf("lock prepared publication stage %v: %w", owner, err)
-			}
-		}
-	}
-	for _, owner := range ordered {
-		if ready[owner] {
-			if _, _, err := loadDynamicFlowRuntimeReadiness(ctx, tx, true, owner.RunID, owner.Route, true); err != nil {
-				return fmt.Errorf("lock prepared workflow readiness %v: %w", owner, err)
 			}
 		}
 	}
