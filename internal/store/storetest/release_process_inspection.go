@@ -11,8 +11,8 @@ func SetAdoptionWriteFault(ctx context.Context, backend, location, delivery stri
 	return pipelinepersistence.SetAdoptionWriteFaultForTest(ctx, backend, location, delivery, enabled)
 }
 
-func BlockStoppedNumericFeed(ctx context.Context, backend, location, run, feed string, cursor int) error {
-	return pipelinepersistence.BlockStoppedNumericFeedForTest(ctx, backend, location, run, feed, cursor)
+func BlockStoppedNumericFeed(ctx context.Context, backend, location, run, feed string, cursor, total int) error {
+	return pipelinepersistence.BlockStoppedNumericFeedForTest(ctx, backend, location, run, feed, cursor, total)
 }
 
 type ReleaseProcessReadOnlyInspection = store.ReadOnlyInspection

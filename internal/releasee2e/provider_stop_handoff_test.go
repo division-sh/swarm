@@ -747,7 +747,7 @@ func blockStoppedNumericFeed(t *testing.T, store goldenStoreSelection, checkpoin
 	if store.name == "postgres" {
 		location = store.inspectionPostgresDSN
 	}
-	if err := storetest.BlockStoppedNumericFeed(t.Context(), store.name, location, checkpoint.Key.RunID, checkpoint.Key.FeedID, checkpoint.Cursor); err != nil {
+	if err := storetest.BlockStoppedNumericFeed(t.Context(), store.name, location, checkpoint.Key.RunID, checkpoint.Key.FeedID, checkpoint.Cursor, checkpoint.Cardinality); err != nil {
 		t.Fatal(err)
 	}
 }
