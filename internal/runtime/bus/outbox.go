@@ -391,7 +391,9 @@ func (eb *EventBus) finalizeCommittedPublicationConsequences(ctx context.Context
 
 func (eb *EventBus) finalizeBoundPublicationPrerequisites(ctx context.Context, result *committedPublicationConsequences, committed CommittedPublication, stageEngineInternalDelivery bool) error {
 	activationErr := eb.finalizeCommittedFlowInstanceActivations(ctx, committed.Activations)
-	transitions, readinessErr := eb.finalizePublicationAgentReadiness(ctx, result.prepared.Event, result.prepared.plan.DeliveryRoutes())
+	event := result.prepared.Event
+	agentCtx := DeferPausedInboundAttachment(ctx, event.RunID(), activationErr)
+	transitions, readinessErr := eb.finalizePublicationAgentReadiness(agentCtx, event, result.prepared.plan.DeliveryRoutes())
 	var internalErr error
 	if stageEngineInternalDelivery {
 		internalErr = eb.finalizeEngineInternalDelivery(result.prepared.Event.ID(), result.prepared.plan.InternalRecipientIDs())
@@ -404,7 +406,7 @@ func (eb *EventBus) finalizeBoundPublicationPrerequisites(ctx context.Context, r
 		result.prepared.agentHandoff = transferredAgentHandoff
 		return nil
 	}
-	return prerequisiteErr
+	return eb.queuePausedInboundAttachment(ctx, result, committed, prerequisiteErr)
 }
 
 func (eb *EventBus) finalizeEngineInternalDelivery(eventID string, recipients []string) (err error) {

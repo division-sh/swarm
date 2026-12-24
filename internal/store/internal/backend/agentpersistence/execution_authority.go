@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/agenttopology"
+	"github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	runtimeidentity "github.com/division-sh/swarm/internal/runtime/core/identity"
 	runtimeprocessbinding "github.com/division-sh/swarm/internal/runtime/core/processbinding"
@@ -382,14 +383,14 @@ func inspectCurrentRunExecutionOwnershipTx(ctx context.Context, tx *sql.Tx, evid
 	} else if err := generationauthority.ObserveCurrentGrantTx(ctx, tx, evidence); err != nil {
 		return 0, err
 	}
-	return inspectRunExecutionOwnershipModeTx(ctx, tx, evidence, runID, sqlite, lock)
+	return inspectRunExecutionOwnershipModeTx(ctx, tx, evidence, runID, sqlite, lock, lock && bus.ChecksInboundAttachment(ctx, runID))
 }
 
 func inspectRunExecutionOwnershipTx(ctx context.Context, tx *sql.Tx, evidence startupownership.GrantEvidence, runID string, sqlite bool) (manager.RunExecutionOwnership, error) {
-	return inspectRunExecutionOwnershipModeTx(ctx, tx, evidence, runID, sqlite, true)
+	return inspectRunExecutionOwnershipModeTx(ctx, tx, evidence, runID, sqlite, true, false)
 }
 
-func inspectRunExecutionOwnershipModeTx(ctx context.Context, tx *sql.Tx, evidence startupownership.GrantEvidence, runID string, sqlite, lock bool) (manager.RunExecutionOwnership, error) {
+func inspectRunExecutionOwnershipModeTx(ctx context.Context, tx *sql.Tx, evidence startupownership.GrantEvidence, runID string, sqlite, lock, checkPaused bool) (manager.RunExecutionOwnership, error) {
 	if err := evidence.Validate(); err != nil {
 		return 0, err
 	}
@@ -405,7 +406,7 @@ func inspectRunExecutionOwnershipModeTx(ctx context.Context, tx *sql.Tx, evidenc
 	}
 	if evidence.SelectedFork == nil {
 		if bindingID.Valid && hash == evidence.BundleHash {
-			applicable, err := sourceadmission.ObserveLiveHandoff(ctx, tx, runID, hash)
+			applicable, paused, err := sourceadmission.ObserveHandoffForInboundAttachment(ctx, tx, runID, hash, checkPaused)
 			if err != nil || !applicable {
 				return manager.RunExecutionForeign, err
 			}
@@ -416,7 +417,7 @@ func inspectRunExecutionOwnershipModeTx(ctx context.Context, tx *sql.Tx, evidenc
 			} else if evidence.State != startupownership.GrantAdmitted {
 				return manager.RunExecutionForeign, nil
 			}
-			return manager.RunExecutionOwned, nil
+			return ordinaryHandoffOwnership(paused), nil
 		}
 		return classifyOrdinaryRunSource(hash, bindingID, evidence.BundleHash), nil
 	}
@@ -437,6 +438,13 @@ func inspectRunExecutionOwnershipModeTx(ctx context.Context, tx *sql.Tx, evidenc
 		return manager.RunExecutionForeign, nil
 	}
 	return manager.RunExecutionOwned, nil
+}
+
+func ordinaryHandoffOwnership(paused bool) manager.RunExecutionOwnership {
+	if paused {
+		return manager.RunExecutionPaused
+	}
+	return manager.RunExecutionOwned
 }
 
 func proveGrantProcessTx(ctx context.Context, tx *sql.Tx, evidence startupownership.GrantEvidence, sqlite, lock bool) error {

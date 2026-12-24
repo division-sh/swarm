@@ -3,11 +3,66 @@ package manager
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 )
+
+// A paused route can wait for an actor only if its exact durable plan accounts
+// for it. In particular a missing agent is not, on its own, a pause consequence.
+func (am *AgentManager) validatePausedInboundAgent(ctx context.Context, identity agentidentity.Identity, entityID string, state committedRouteState) error {
+	if state == committedRouteReady {
+		return nil
+	}
+	if state == committedRouteLaunching {
+		observed, planned, err := am.observeCommittedAgentAttachment(ctx, identity)
+		if err != nil || observed && planned {
+			return err
+		}
+		current, _, err := am.lifecycle.committedRouteStateByIdentity(identity)
+		if err != nil || current == committedRouteReady {
+			return err
+		}
+	}
+	refused := fmt.Errorf("paused inbound agent %s has no matching readiness owner", identity.Description())
+	if state != committedRouteAbsent && state != committedRouteMaterializable || am.workflowInstances == nil || identity.Name.Source != agentidentity.NameSourceDeclared {
+		return refused
+	}
+	row, found, err := am.workflowInstances.LoadDynamicFlowRuntimeReadiness(ctx, identity.RunID, agentReadinessRoute(identity))
+	if err != nil {
+		return err
+	}
+	if !found || !row.Pending() || row.AttemptState != "planned" && row.AttemptState != "accepted" {
+		return refused
+	}
+	source, err := am.dynamicFlowRuntimeReadinessSource(ctx)
+	if err != nil {
+		return err
+	}
+	if !row.OwningRunSource.Matches(source.fact) {
+		return refused
+	}
+	if err := validateDynamicFlowRuntimeReadinessCallbackSource(row.Plan, source); err != nil {
+		return err
+	}
+	// The native plan decoder binds each declared agent to its exact run and route.
+	for _, agent := range row.Plan.Agents {
+		if agent.Identity == identity && agent.EntityID == entityID {
+			return nil
+		}
+	}
+	return refused
+}
+
+func agentReadinessRoute(identity agentidentity.Identity) flowidentity.Route {
+	path := identity.Route.InstancePath
+	if identity.Route.Presence == agentidentity.RouteRoot {
+		path = "."
+	}
+	return flowidentity.RouteForInstancePath(path)
+}
 
 // A persisted delivery can see Continue's live commit before the process has
 // restored the flow. Only its exact admitted handoff and owned actor plan may
@@ -20,11 +75,7 @@ func (am *AgentManager) attachContinuedForkAgent(ctx context.Context, identity a
 	if err != nil || !current {
 		return err
 	}
-	instancePath := identity.Route.InstancePath
-	if identity.Route.Presence == agentidentity.RouteRoot {
-		instancePath = "."
-	}
-	row, found, err := am.workflowInstances.LoadDynamicFlowRuntimeReadiness(ctx, identity.RunID, flowidentity.RouteForInstancePath(instancePath))
+	row, found, err := am.workflowInstances.LoadDynamicFlowRuntimeReadiness(ctx, identity.RunID, agentReadinessRoute(identity))
 	if err != nil || !found || !row.Eligible() || !readinessPlanOwnsAgent(row.Plan, identity) {
 		return err
 	}

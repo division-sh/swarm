@@ -15,22 +15,27 @@ import (
 // Only the activation owner's immutable live ACK distinguishes the handoff
 // from an arbitrarily closed selected executor or detached historical record.
 func ObserveLiveHandoff(ctx context.Context, q RowQueryer, runID, bundleHash string) (bool, error) {
-	return observeLiveHandoff(ctx, q, runID, bundleHash, false, false)
+	return observeLiveHandoff(ctx, q, runID, bundleHash, false, false, nil)
 }
 
 // A paused handoff stays applicable to controls and retained-source inspection,
 // but is not positive evidence for an executable ordinary generation.
 func ObserveRetainedLiveHandoff(ctx context.Context, q RowQueryer, runID, bundleHash string) (bool, error) {
-	return observeLiveHandoff(ctx, q, runID, bundleHash, true, false)
+	return observeLiveHandoff(ctx, q, runID, bundleHash, true, false, nil)
 }
 
 // Historical diagnostic projection consumes the immutable handoff, including
 // after later terminalization. It cannot be used as current execution admission.
 func ObserveHistoricalLiveHandoff(ctx context.Context, q RowQueryer, runID, bundleHash string) (bool, error) {
-	return observeLiveHandoff(ctx, q, runID, bundleHash, false, true)
+	return observeLiveHandoff(ctx, q, runID, bundleHash, false, true, nil)
 }
 
-func observeLiveHandoff(ctx context.Context, q RowQueryer, runID, bundleHash string, includePaused, historical bool) (bool, error) {
+func ObserveHandoffForInboundAttachment(ctx context.Context, q RowQueryer, runID, bundleHash string, checkPaused bool) (applicable, paused bool, err error) {
+	applicable, err = observeLiveHandoff(ctx, q, runID, bundleHash, checkPaused, false, &paused)
+	return
+}
+
+func observeLiveHandoff(ctx context.Context, q RowQueryer, runID, bundleHash string, includePaused, historical bool, paused *bool) (bool, error) {
 	if ctx == nil || q == nil {
 		return false, errors.New("live handoff observation requires context and query owner")
 	}
@@ -38,11 +43,14 @@ func observeLiveHandoff(ctx context.Context, q RowQueryer, runID, bundleHash str
 		return false, err
 	}
 	var requestRaw, resultRaw []byte
-	var sourceRunID, kind string
+	var sourceRunID, kind, status string
+	var pausedControl bool
 	var revision int64
 	var eventID sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT operation.request_json,operation.result_json,
-		operation.source_run_id,operation.fork_point_kind,operation.fork_revision,operation.fork_event_id
+		operation.source_run_id,operation.fork_point_kind,operation.fork_revision,operation.fork_event_id,
+		run.status, EXISTS (SELECT 1 FROM run_control_state control WHERE control.run_id=run.run_id AND control.control_status='paused'
+			AND EXISTS (SELECT 1 FROM source_artifacts source WHERE source.bundle_hash=run.bundle_hash))
 		FROM runs AS run
 		JOIN run_fork_selected_contract_bindings AS binding ON binding.fork_run_id=run.run_id
 		JOIN run_fork_operations AS operation ON operation.selected_binding_id=binding.binding_id
@@ -58,7 +66,7 @@ func observeLiveHandoff(ctx context.Context, q RowQueryer, runID, bundleHash str
 			AND execution.lease_expires_at IS NULL AND execution.terminal_at IS NOT NULL
 			AND execution.generation=(SELECT MAX(current.generation) FROM run_fork_selected_contract_runtime_executions current WHERE current.fork_run_id=run.run_id)
 			AND NOT EXISTS (SELECT 1 FROM run_fork_selected_contract_runtime_executions current WHERE current.fork_run_id=run.run_id AND current.state<>'closed')`,
-		runID, bundleHash, includePaused, historical).Scan(&requestRaw, &resultRaw, &sourceRunID, &kind, &revision, &eventID)
+		runID, bundleHash, includePaused, historical).Scan(&requestRaw, &resultRaw, &sourceRunID, &kind, &revision, &eventID, &status, &pausedControl)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -86,6 +94,10 @@ func observeLiveHandoff(ctx context.Context, q RowQueryer, runID, bundleHash str
 	if request.SourceRunID != sourceRunID || result.BundleHash != start.SourceBundleHash ||
 		string(result.ForkPoint.Kind) != kind || result.ForkPoint.Revision != revision || result.ForkPoint.EventID != eventID.String {
 		return false, errors.New("committed live handoff contradicts its exact selected lineage")
+	}
+	if paused != nil && status == "paused" {
+		*paused = pausedControl && result.ForkRunStatus == runfork.RunForkLiveStatus
+		return *paused, nil
 	}
 	return result.ForkRunStatus == runfork.RunForkLiveStatus, nil
 }

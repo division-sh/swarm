@@ -12,6 +12,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/engine"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 	"github.com/google/uuid"
 )
 
@@ -62,6 +63,40 @@ func TestCommittedAgentTransitionTransfersExactHandoff(t *testing.T) {
 	}
 	if owner.settlements != 1 || coordinator.dispatches != 0 {
 		t.Fatalf("handoff performed direct delivery or skipped settlement: settlements=%d direct=%d", owner.settlements, coordinator.dispatches)
+	}
+}
+
+func TestInboundAttachmentPausePreservesPrerequisiteRefusals(t *testing.T) {
+	for _, mode := range []string{"exact", "wrong_run", "independent", "canceled", "no_ack", "invalid_stage"} {
+		t.Run(mode, func(t *testing.T) {
+			bus, prepared, committed, owner, coordinator := preparedAgentTransition(t)
+			runID := prepared.Event.RunID()
+			ctx, cancel := context.WithCancel(context.WithValue(t.Context(), inboundAttachmentKey{}, inboundAttachmentCheck{runID: runID}))
+			defer cancel()
+			var observed error = InboundAttachmentPaused{RunID: runID}
+			switch mode {
+			case "wrong_run":
+				observed = InboundAttachmentPaused{RunID: "another-run"}
+			case "independent":
+				observed = errors.Join(observed, errors.New("independent route failure"))
+			case "canceled":
+				cancel()
+			case "no_ack":
+				committed.Acknowledged = false
+			case "invalid_stage":
+				committed.AcceptedStage = &pipelineobligation.CommittedStageReceipt{}
+			}
+			bus.SetCommittedAgentReadinessFinalizer(CommittedAgentReadinessFinalizerFunc(func(context.Context, events.Event, []events.DeliveryRoute) error {
+				return observed
+			}))
+			result, err := bus.finalizeCommittedPublicationConsequences(ctx, prepared, committed, false)
+			if (err == nil) != (mode == "exact") || result.ready != (mode == "exact") || result.prepared.dispatchQueued != (mode == "exact") {
+				t.Fatalf("pause outcome: ready=%t queued=%t, err=%v", result.ready, result.prepared.dispatchQueued, err)
+			}
+			if result.prepared.agentHandoff == transferredAgentHandoff || owner.settlements != 0 || coordinator.dispatches != 0 {
+				t.Fatal("post-commit check prematurely transferred or executed work")
+			}
+		})
 	}
 }
 
