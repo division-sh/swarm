@@ -346,17 +346,8 @@ func ProjectUnconfirmedForkMessage(err error) error {
 }
 
 func validRunForkUnconfirmedMessage(message string) bool {
-	for _, current := range publicUnconfirmedForkMessages {
-		if message == current {
-			return true
-		}
-	}
-	for _, pair := range [][2]RunForkUnconfirmedCause{
-		{RunForkWriterConflict, RunForkPredecessorRetirement},
-		{RunForkWriterConflict, RunForkOutcomeReadback},
-		{RunForkExecutionFailure, RunForkOutcomeReadback},
-	} {
-		if message == runForkUnconfirmedMessage(pair[0], pair[1]) {
+	for legacy, current := range publicUnconfirmedForkMessages {
+		if message == legacy || message == current {
 			return true
 		}
 	}
