@@ -1106,11 +1106,11 @@ event_name: {literal: raw}
 		if err := p.rpc.call(ctx, "run.stop", stopParams, new(map[string]any)); !isPausedStepStillWorking(err, run) {
 			t.Fatalf("held event %s: want retryable RUN_STEP_STILL_WORKING, got %v", heldEvent, err)
 		}
-		stopCLI := func(args ...string) releaseCommandResult {
+		stopCLI := func(timeout time.Duration, args ...string) releaseCommandResult {
 			t.Helper()
 			command := append([]string{"control", "stop"}, args...)
 			command = append(command, "--config", config, "--api-server", p.apiBase, "--api-token-file", token)
-			return runReleaseCommand(t, 12*time.Second, root, env, "", binary, command...)
+			return runReleaseCommand(t, timeout, root, env, "", binary, command...)
 		}
 		wantText := fmt.Sprintf("Run %s is still working on a step, so it was not stopped. Nothing was changed. Try again shortly. If the step waits for an outside service, it can take until the service answers or the call times out.\nThe run stays paused.\n", run)
 		assertCLIRefusal := func(result releaseCommandResult) {
@@ -1120,7 +1120,7 @@ event_name: {literal: raw}
 				t.Fatalf("held step CLI = %q, err=%v; want exit 3 and %q", result.output, result.err, wantText)
 			}
 		}
-		single := stopCLI(run, "--idempotency-key", "stop-held-3196")
+		single := stopCLI(12*time.Second, run, "--idempotency-key", "stop-held-3196")
 		assertCLIRefusal(single)
 		if single.output != wantText {
 			t.Fatalf("single stop output = %q, want %q", single.output, wantText)
@@ -1129,7 +1129,7 @@ event_name: {literal: raw}
 			if err := p.rpc.call(ctx, "run.pause", map[string]any{"run_id": sibling}, new(map[string]any)); err != nil {
 				t.Fatal(err)
 			}
-			bulk := stopCLI("--all", "--yes")
+			bulk := stopCLI(12*time.Second, "--all", "--yes")
 			assertCLIRefusal(bulk)
 			waitForFullLifecycleRunStatus(t, p.rpc, sibling, "cancelled")
 		}
@@ -1156,10 +1156,30 @@ event_name: {literal: raw}
 			}
 			return false, err
 		})
-		stopped := stopCLI(run, "--idempotency-key", "stop-held-3196")
-		if stopped.err != nil || !strings.Contains(stopped.output, "control stop ok: scope=run run_id="+run) {
-			t.Fatalf("same stop after the step finished: %v %q", stopped.err, stopped.output)
+		// Result publication can precede release of the foreground claim.
+		stopCtx, cancelStop := context.WithTimeout(ctx, 10*time.Second)
+		defer cancelStop()
+		stopDeadline, _ := stopCtx.Deadline()
+		stops := 0
+		stopErr := pollReleaseCondition(stopCtx, 100*time.Millisecond, func() (bool, error) {
+			if err := stopCtx.Err(); err != nil {
+				return false, err
+			}
+			stops++
+			stopped := stopCLI(time.Until(stopDeadline), run, "--idempotency-key", "stop-held-3196")
+			if stopped.err == nil && strings.Contains(stopped.output, "control stop ok: scope=run run_id="+run) {
+				return true, nil
+			}
+			var exit *exec.ExitError
+			if errors.As(stopped.err, &exit) && exit.ExitCode() == 3 && stopped.output == wantText {
+				return false, nil
+			}
+			return false, fmt.Errorf("stop result: %v %q", stopped.err, stopped.output)
+		})
+		if stopErr != nil {
+			t.Fatalf("same stop after the step finished (%d requests): %v", stops, stopErr)
 		}
+		t.Logf("Same-key stop accepted on request %d (%d RUN_STEP_STILL_WORKING refusals)", stops, stops-1)
 		waitForFullLifecycleRunStatus(t, p.rpc, run, "cancelled")
 		if err := p.stopAndWait(12 * time.Second); err != nil {
 			t.Fatal(err)
