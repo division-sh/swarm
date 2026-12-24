@@ -879,6 +879,9 @@ func (g *generationGrant) CommitAgentLifecycleTransition(ctx context.Context, re
 		err = g.owner.retireOnPossessionFailure(err)
 		return result, err
 	}
+	if observe, ok := ctx.Value(selectedAgentCommitObserverKey{}).(func(string)); ok && evidence.SelectedFork != nil && req.ExpectedGeneration == 0 {
+		observe(req.Identity.RunID)
+	}
 	return result, g.owner.requireLive()
 }
 
