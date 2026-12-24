@@ -976,7 +976,7 @@ event_name: {literal: raw}
 		BinaryPath: binary, WorkingDir: root, ConfigPath: config, Source: source,
 		Store: backend, Env: env, DefaultExecutionSelection: true,
 		TokenFile: token, Token: goldenAPIToken, ShutdownGrace: 2 * time.Second,
-		Verbose: cut == "unpublished_result",
+		Verbose: cut == "unpublished_result" || cut == "result_schema_changed" || cut == "moved_stored_outcome",
 	}
 	var moveVerification releaseCommandResult
 	moveActivity := func() {
