@@ -77,26 +77,37 @@ func proveSelectedForkSourceRevision(t *testing.T, backend, mode string) {
 		}
 		return fact, rooted.Admission()
 	}
-	creationRoot, creationHash := root, rt.BundleHash
-	var selection []string
+	original, err := selected.SourceArtifactStore().LoadRunRootedSource(t.Context(), seed.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondRoot := original.Admission().Reference()
+	firstRoot := secondRoot
+	var firstSelection, secondSelection []string
+	wantMode := runfork.RunForkContractSelectionModeSelectedContracts
 	if mode == "explicit" {
-		fact, _ := admit(target)
-		if fact.BundleHash() == rt.BundleHash {
+		_, admitted := admit(target)
+		firstRoot = admitted.Reference()
+		if firstRoot.BundleHash == secondRoot.BundleHash {
 			t.Fatal("fixture replacement did not admit a distinct source")
 		}
-		creationRoot, creationHash, selection = target, fact.BundleHash(), []string{"--source", target}
+		firstSelection, secondSelection = []string{"--source", target}, []string{"--source", root}
+		wantMode = runfork.RunForkContractSelectionModeBundleHash
 	}
-	fork := func(parent, key string, source ...string) string {
+	creationRoot, creationHash := root, secondRoot.BundleHash
+	fork := func(parent, key, wantHash string, source ...string) string {
 		t.Helper()
 		out, stderr, code := runServedCLICommand(t, rt.Endpoint, append([]string{"run", "fork", parent, "--idempotency-key", key, "--json"}, source...))
 		var result apiv1.RunForkExecutionResult
-		if code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.SourceRunStatus != "paused" || result.ForkRunStatus != "live" || result.BundleHash != creationHash {
+		if code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.SourceRunStatus != "paused" || result.ForkRunStatus != "live" || result.BundleHash != wantHash {
 			t.Fatalf("fork: exit=%d, stdout=%s, stderr=%s", code, out, stderr)
 		}
 		return result.ForkRunID
 	}
-	first := fork(seed.RunID, "3221-first", selection...)
-	child := fork(first, "3221-second", selection...)
+	first := fork(seed.RunID, "3221-first", firstRoot.BundleHash, firstSelection...)
+	child := fork(first, "3221-second", secondRoot.BundleHash, secondSelection...)
+	requireStoredSelectedForkBinding(t, selected, first, wantMode, firstRoot)
+	requireStoredSelectedForkBinding(t, selected, child, wantMode, secondRoot)
 	publish := func(key string) {
 		t.Helper()
 		out, stderr, code := runServedCLICommand(t, rt.Endpoint, []string{"event", "publish", "work.requested", "--run-id", child, "--payload-json", `{"seed":true}`, "--idempotency-key", key})
@@ -177,7 +188,9 @@ func proveSelectedForkSourceRevision(t *testing.T, backend, mode string) {
 		}
 		last = rt.BundleHash
 		check(child, "live", last)
-		check(first, "paused", creationHash)
+		check(first, "paused", firstRoot.BundleHash)
+		requireStoredSelectedForkBinding(t, selected, first, wantMode, firstRoot)
+		requireStoredSelectedForkBinding(t, selected, child, wantMode, secondRoot)
 		publish(revision)
 		if code := serve.stop(); code != 0 {
 			t.Fatalf("stop after %s: exit=%d", revision, code)
