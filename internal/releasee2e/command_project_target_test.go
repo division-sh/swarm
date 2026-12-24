@@ -18,12 +18,16 @@ func TestCommandProjectWritesTargetTheirOwnServers(t *testing.T) {
 	binary := buildReleaseBinary(t, root)
 	env := goldenProcessEnv(t, root, "", 0)
 	source := filepath.Join(releaseE2ERepoRoot(t), "examples", "routing", "root-ingress")
-	start := func(name string, dev bool, port int) (string, *releaseServeProcess) {
+	start := func(name, child string, dev bool, port int) (string, *releaseServeProcess) {
 		t.Helper()
-		dir := filepath.Join(root, name)
+		working := filepath.Join(root, name)
+		dir := filepath.Join(working, child)
 		copyReleaseTree(t, source, dir)
+		if child != "" {
+			writeReleaseFile(t, filepath.Join(working, "manifest.yaml"), "not parsed: [")
+		}
 		process := startReleaseServe(t, releaseProcessSpec{
-			BinaryPath: binary, WorkingDir: dir, Store: "sqlite", Dev: dev, APIPort: port,
+			BinaryPath: binary, WorkingDir: working, Source: child, Store: "sqlite", Dev: dev, APIPort: port,
 			DefaultExecutionSelection: true, Token: apiv1.DefaultLoopbackAPIToken, Env: env,
 		})
 		ctx, cancel := context.WithTimeout(t.Context(), goldenStartupTimeout)
@@ -74,14 +78,14 @@ func TestCommandProjectWritesTargetTheirOwnServers(t *testing.T) {
 			t.Fatalf("run %q present=%v, want %v; got %v", id, !want, want, ids)
 		}
 	}
-	a, serverA := start("shop-a", true, 0)
-	b, serverB := start("shop-b", true, 0)
+	a, serverA := start("shop-a", "flow", true, 0)
+	b, serverB := start("shop-b", "", true, 0)
 	runB := publish(b, "keep-b")
-	runA := publish(a, "own-a")
+	runA := publish(filepath.Dir(a), "own-a")
 	requireRun(a, runA, true)
 	requireRun(a, runB, false)
 	requireRun(b, runA, false, "--api-server", serverB.apiBase)
-	command(a, "control", "nuke", "--yes")
+	command(filepath.Dir(a), "control", "nuke", "--yes")
 	requireRun(a, runA, false, "--api-server", serverA.apiBase)
 	requireRun(b, runB, true, "--api-server", serverB.apiBase)
 
@@ -94,7 +98,7 @@ func TestCommandProjectWritesTargetTheirOwnServers(t *testing.T) {
 	}
 	requireRun(b, runB, true, "--api-server", serverB.apiBase)
 
-	plain, plainServer := start("plain-configured", false, 0)
+	plain, plainServer := start("plain-configured", "", false, 0)
 	writeReleaseFile(t, filepath.Join(plain, ".swarm", "swarm.yaml"), fmt.Sprintf("connection:\n  api_server: %q\n", plainServer.apiBase))
 	plainRun := publish(plain, "own-plain")
 	requireRun(plain, plainRun, true, "--api-server", plainServer.apiBase)
@@ -102,8 +106,21 @@ func TestCommandProjectWritesTargetTheirOwnServers(t *testing.T) {
 	requireRun(plain, plainRun, false, "--api-server", plainServer.apiBase)
 	requireRun(b, runB, true, "--api-server", serverB.apiBase)
 
-	unconfigured, defaultServer := start("plain-default", false, 8081)
+	unconfigured, defaultServer := start("plain-default", "", false, 8081)
 	defaultRun := publish(unconfigured, "own-default")
 	requireRun(unconfigured, defaultRun, true, "--api-server", defaultServer.apiBase)
 	requireRun(b, runB, true, "--api-server", serverB.apiBase)
+	if err := defaultServer.killAndWait(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	foreign, _ := start("foreign-default", "", true, 8081)
+	foreignRun := publish(foreign, "keep-default")
+	writeReleaseFile(t, filepath.Join(plain, "payload.json"), `{"item_id":"must-not-start"}`)
+	blocked := runReleaseCommand(t, goldenStartupTimeout, plain, env, "", binary,
+		"run", "start", "--event", "item.received", "--payload", "payload.json", "--no-follow")
+	if blocked.err == nil || !strings.Contains(blocked.output, "The command wasn't sent.") ||
+		!strings.Contains(blocked.output, "--connect or --api-port") || strings.Contains(blocked.output, "--context") {
+		t.Fatalf("implicit run start did not refuse with its own flags: %v\n%s", blocked.err, blocked.output)
+	}
+	requireRun(foreign, foreignRun, true)
 }
