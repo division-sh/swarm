@@ -44,6 +44,14 @@ func TestPersistenceAuthorityDebtNativeFixtureExactClassificationDelta(t *testin
 				t.Fatal(err)
 			}
 			path := filepath.ToSlash(rel)
+			if path == "internal/runtime/pipeline/fork_published_barrier_failure_external_test.go" {
+				// This proof now uses narrow interfaces, not the historical selected owner.
+				for _, spec := range file.Imports {
+					if spec.Path.Value == `"github.com/division-sh/swarm/internal/store/selected"` {
+						t.Fatalf("%s: selected import returned", path)
+					}
+				}
+			}
 			reopen := debtReviewedNativeReopenDeclaration(path) != ""
 			selected := debtReviewedNativeSelectedImport(path, "storeselected", file)
 			if seen[path] || !reopen && !selected {
@@ -95,10 +103,10 @@ func TestPersistenceAuthorityDebtNativeFixtureExactClassificationDelta(t *testin
 			}
 		}
 	}
-	if len(seen) != 9 || imports != 4 || constructions != 10 {
+	if len(seen) != 8 || imports != 3 || constructions != 10 {
 		t.Fatalf("exact delta: files=%d imports=%d constructions=%d", len(seen), imports, constructions)
 	}
-	t.Log("same-source delta: exactly four imports and ten native factory-closure calls; the previous eight opens and all other findings retained")
+	t.Log("same-source delta: exactly three imports and ten native factory-closure calls; the previous eight opens and all other findings retained")
 }
 
 func TestPersistenceAuthorityDebtNativeFixtureImportsRejectUnreviewedUses(t *testing.T) {
@@ -107,7 +115,6 @@ func TestPersistenceAuthorityDebtNativeFixtureImportsRejectUnreviewedUses(t *tes
 		"internal/runtime/pipeline/fork_fan_out_crash_external_test.go",
 		"internal/runtime/pipeline/fork_fan_out_refork_external_test.go",
 		"internal/runtime/pipeline/fork_published_barrier_crash_external_test.go",
-		"internal/runtime/pipeline/fork_published_barrier_failure_external_test.go",
 	} {
 		data, err := os.ReadFile(filepath.Join(root, path))
 		if err != nil {

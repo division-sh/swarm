@@ -31,8 +31,9 @@ type sourcePause struct {
 // its existing owner handles preparation disposal and transaction revalidation.
 func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionRequest, prepared **PreparedSelectedFork) (out SelectedContractExecutionResult, finalErr error) {
 	current := *prepared
+	finished := false
 	defer func() {
-		if current != nil {
+		if !finished && current != nil {
 			finalErr = finishPreparedSelectedFork(req, current, &out, finalErr)
 		}
 	}()
@@ -95,14 +96,17 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 			return out, err
 		}
 		parked, parkCtx := use.Runtime(), use.WorkContext()
+		reconcile := func() error { return current.reconcilePredecessor(parked, parkCtx, live.RunID) }
 		if live.Source.Matches(current.loadedSource.SourceArtifactFact) {
 			releaseUse := sync.OnceValue(use.Done)
 			defer func() { finalErr = errors.Join(finalErr, releaseUse()) }()
 			req.LiveRuntime = parked
 			finalErr = parked.WithParkedLiveRun(parkCtx, live, execute)
 			if !out.Activation.Activated {
-				finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(parked.ReconcileLiveRun(context.WithoutCancel(parkCtx), live.RunID), runfork.ForkCheckEarlierWork))
+				out.reconcilePredecessor = reconcile
 			}
+			finished = true
+			finalErr = finishPreparedSelectedFork(req, current, &out, finalErr)
 			finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(releaseUse(), runfork.ForkReleaseRuntime))
 		} else {
 			pauseCtx, release, err := parked.ParkLiveRun(parkCtx, live)
@@ -120,10 +124,15 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 				return use, err
 			}
 			finalErr = execute(ctx)
-			finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(releaseUse(), runfork.ForkReleaseRuntime))
 			if !paused && !out.Activation.Activated {
-				finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(parked.ReconcileLiveRun(context.WithoutCancel(parkCtx), live.RunID), runfork.ForkCheckEarlierWork))
+				// Reconciliation needs the attachment lock held by this park.
+				// Release the park, but retain the ordinary lease through cleanup.
+				release()
+				out.reconcilePredecessor = reconcile
 			}
+			finished = true
+			finalErr = finishPreparedSelectedFork(req, current, &out, finalErr)
+			finalErr = errors.Join(finalErr, runfork.MarkForkFailureSeat(releaseUse(), runfork.ForkReleaseRuntime))
 		}
 	} else {
 		finalErr = execute(ctx)
@@ -136,6 +145,13 @@ func executePreparedLiveFork(ctx context.Context, req SelectedContractExecutionR
 		finalErr = errors.Join(finalErr, reconcileCommittedLiveFork(context.WithoutCancel(ctx), req.LiveContexts, out.Materialization.ForkRunID))
 	}
 	return out, finalErr
+}
+
+func (p *PreparedSelectedFork) reconcilePredecessor(parked *runtimepkg.Runtime, ctx context.Context, runID string) error {
+	if p.originalForkOwnerRetired() {
+		return nil
+	}
+	return runfork.MarkForkFailureSeat(parked.ReconcileLiveRun(context.WithoutCancel(ctx), runID), runfork.ForkCheckEarlierWork)
 }
 
 func liveForkPostWaitRequest(req SelectedContractExecutionRequest, preview *PreparedSelectedFork) SelectedContractExecutionRequest {
@@ -524,7 +540,11 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 	var releasePredecessorPark func()
 	if !req.liveSelectionHeld {
 		releaseSelection := req.LiveContexts.BeginLiveRunSelection()
-		defer releaseSelection()
+		defer func() {
+			if releaseSelection != nil {
+				releaseSelection()
+			}
+		}()
 		scope, err := req.LiveRuns.LoadRunLiveScope(ctx, p.plan.SourceRunID)
 		if err != nil {
 			return out, err
@@ -547,7 +567,15 @@ func (c selectedContractForkLocalRuntimeContainer) activateLiveHandoff(p *Prepar
 			defer func() {
 				releasePredecessorPark()
 				if !out.Activation.Activated {
-					finalErr = errors.Join(finalErr, parked.ReconcileLiveRun(context.WithoutCancel(parkCtx), live.RunID))
+					// Keep the exact selection and ordinary lease through cleanup.
+					done := releaseSelection
+					releaseSelection = nil
+					out.reconcilePredecessor = func() error { return p.reconcilePredecessor(parked, parkCtx, live.RunID) }
+					out.releaseLatePredecessor = func() error {
+						defer done()
+						return use.Done()
+					}
+					return
 				}
 				finalErr = errors.Join(finalErr, use.Done())
 			}()

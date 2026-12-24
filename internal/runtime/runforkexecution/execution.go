@@ -70,6 +70,8 @@ type SelectedContractExecutionResult struct {
 	liveReconciliationAttempted        bool
 	handoffUnacknowledged              bool
 	failureContainer                   *selectedContractForkLocalRuntimeContainer
+	reconcilePredecessor               func() error
+	releaseLatePredecessor             func() error
 }
 
 // ResumeRecoveredSelectedFork re-enters the selected execution sequence

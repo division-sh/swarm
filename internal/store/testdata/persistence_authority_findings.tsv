@@ -1213,7 +1213,10 @@ typed-process-local	context-value	typed	internal/runtime/runforkexecution/contex
 typed-process-local	callback-type	typed	internal/runtime/runforkexecution/decision_control.go	SelectedDecisionCardControl	field:cancel	func()
 typed-process-local	callback-type	typed	internal/runtime/runforkexecution/decision_control.go	bindSelectedDecisionCaller	result:#2	func()
 typed-process-local	callback-type	typed	internal/runtime/runforkexecution/execution.go	SelectedContractExecutionRequest	field:AcquireLiveRuntime	func(context.Context, github.com/division-sh/swarm/internal/sourceartifact.RootAdmissionReference) (*github.com/division-sh/swarm/internal/runtime.RuntimeContextUse, error)
+typed-process-local	callback-type	typed	internal/runtime/runforkexecution/execution.go	SelectedContractExecutionResult	field:reconcilePredecessor	func() error
+typed-process-local	callback-type	typed	internal/runtime/runforkexecution/execution.go	SelectedContractExecutionResult	field:releaseLatePredecessor	func() error
 typed-process-local	callback-type	typed	internal/runtime/runforkexecution/fixture_close_test_support.go	selectedFixtureCloseUseForTest	field:cancel	func()
+typed-process-local	callback-type	typed	internal/runtime/runforkexecution/fresh_fork_failure.go	freshForkFailure	field:reconcile	func() error
 typed-process-local	callback-type	typed	internal/runtime/runforkexecution/live_execution.go	joinSelectedSourceWork	result:#1	func() error
 typed-process-local	callback-type	typed	internal/runtime/runforkexecution/live_execution.go	pauseLiveSourceAndAcquire	param:acquire	func(context.Context, github.com/division-sh/swarm/internal/sourceartifact.RootAdmissionReference) (*github.com/division-sh/swarm/internal/runtime.RuntimeContextUse, error)
 typed-process-local	callback-type	typed	internal/runtime/runforkexecution/live_execution.go	pauseLiveSourceAndAcquire	param:release	func() error
@@ -18903,8 +18906,8 @@ typed-process-local	interface-method	typed	internal/store/storetest/channel_obse
 typed-process-local	interface-method	typed	internal/store/storetest/channel_observation.go	ChannelObservation	method:RegistrationIndex	func(context.Context) (string, error)
 typed-process-local	interface-method	typed	internal/store/storetest/channel_observation.go	ChannelObservation	method:RejectedEntryCount	func(context.Context, string) (int, error)
 typed-process-local	interface-method	typed	internal/store/storetest/durable_data.go	RootedDataCatalogStore	method:EnsureRootedSourceWithData	func(context.Context, github.com/division-sh/swarm/internal/sourceartifact.RootedSource, github.com/division-sh/swarm/internal/durabledata.Catalog) (github.com/division-sh/swarm/internal/sourceartifact.RootedEnsureResult, error)
-typed-process-local	callback-type	typed	internal/store/storetest/run_fork.go	WithPostgresForkEndingContention	param:winner,contender,observe	func()
 typed-process-local	callback-type	typed	internal/store/storetest/run_fork.go	WithForkPublicationFailure	param:invoke	func()
+typed-process-local	callback-type	typed	internal/store/storetest/run_fork.go	WithPostgresForkEndingContention	param:winner,contender,observe	func()
 construction-owner	callback-type	typed	internal/store/storetest/runtime_reopen.go	StartPostgresRuntimeStoreWithReopen	result:#2	func() *github.com/division-sh/swarm/internal/store.PostgresStore
 construction-owner	callback-type	typed	internal/store/storetest/runtime_reopen.go	StartSQLiteRuntimeStoreWithReopen	result:#2	func() *github.com/division-sh/swarm/internal/store.SQLiteRuntimeStore
 fixture-2151	raw-operation	raw-sql	internal/store/storetest/sqlite.go	AdmitPostgresRuntimeStore	call:github.com/division-sh/swarm/internal/store/storetest.NewPostgresStoreForTest#1	func=func(db *database/sql.DB) *github.com/division-sh/swarm/internal/store.PostgresStore|recv=<nil>|arg=*database/sql.DB|results=(*github.com/division-sh/swarm/internal/store.PostgresStore)
