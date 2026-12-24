@@ -38999,6 +38999,8 @@ api_specification:
         \ exact original route, preserving target, reply-context, and payload-projection facts without subscriber-level collapse.\
         \ Each result row reports source_delivery_id lineage back to its exact original delivery row.\n\nOnly original delivery\
         \ rows whose status is delivered, failed, or dead_letter are replayable in v1. Pending or in_progress originals fail closed with EVENT_REPLAY_NOT_ELIGIBLE.\
+        \ A selected delivery of an earlier instance life also fails with EVENT_REPLAY_NOT_ELIGIBLE. The transaction that stores the replay compares\
+        \ the recorded life with the current life of the exact instance. If it has restarted, the entire replay is refused without storing any replay evidence.\
         \ If the original event has no replayable original agent delivery history, the method fails with EVENT_REPLAY_NO_DELIVERY_HISTORY.\n\
         \nThe server also persists a synthetic event.replayed audit event with original event identity, replay event identity,\
         \ selected subscribers, actor token identity, and original delivery summary. event.list, event.get, run.trace, and\
