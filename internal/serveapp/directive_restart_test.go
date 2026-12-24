@@ -26,6 +26,7 @@ import (
 )
 
 const directiveRestartChild = "SWARM_TEST_DIRECTIVE_RESTART_CHILD"
+const directiveProofTTL = time.Millisecond
 
 type directiveRestartStore struct {
 	agentcontrol.DirectiveOperationStore
@@ -43,12 +44,12 @@ func (s directiveRestartStore) RecordDirectiveExecuted(ctx context.Context, id, 
 }
 
 func (s directiveRestartStore) FinalizeDirectiveSuccess(ctx context.Context, id string, now time.Time, ttl time.Duration) (agentcontrol.DirectiveOperation, error) {
-	if s.cut == "fork_executed" {
+	if s.cut == "fork_executed" || s.cut == "startup_only" {
 		return agentcontrol.DirectiveOperation{}, fmt.Errorf("test cut before directive finalization")
 	}
 	if s.cut == "expiry" && s.shortened.CompareAndSwap(false, true) {
 		// Exercise the real retention owner without waiting a day.
-		ttl = time.Millisecond
+		ttl = directiveProofTTL
 	}
 	return s.DirectiveOperationStore.FinalizeDirectiveSuccess(ctx, id, now, ttl)
 }
@@ -237,6 +238,9 @@ func proveDirectiveRestart(t *testing.T, backend, cell string) {
 			proveDirectiveSourceFork(t, endpoint, candidate, seed.RunID, hash)
 		}
 		if cell == "expiry" {
+			// The receipt follows completion. Wait a full fixture TTL from receipt,
+			// without restarting or deleting the old projection.
+			time.Sleep(directiveProofTTL)
 			params["directive"] = "different text"
 			replacement := send()
 			if replacement.OperationID == answer.OperationID || replacement.Response == answer.Response {
@@ -260,7 +264,13 @@ func proveDirectiveRestart(t *testing.T, backend, cell string) {
 		wantCalls++
 	}
 	for i := 0; i < 2; i++ {
-		p, endpoint = start(source, "")
+		cut := ""
+		if cell == "executed" || cell == "fork_executed" {
+			// Native batch reconciliation runs inside the store. A direct retry
+			// must not be able to finish an operation that startup missed.
+			cut = "startup_only"
+		}
+		p, endpoint = start(source, cut)
 		if keyed {
 			replay := send()
 			if (cell == "executed" || cell == "fork_executed") && i == 0 {
