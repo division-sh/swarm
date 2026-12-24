@@ -276,16 +276,20 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 	if cell == "ended" || cell == "new_life" || cell == "gone" {
 		selected = []fullLifecycleEvent{second, first}
 	}
-	var refusals []string
 	beforeEvents := events()
+	var refusal string
+	if cell == "gone" || cell == "new_life" {
+		refusal = "JSON-RPC -32603: internal error"
+	}
 	for _, original := range selected {
 		result := runReplayCLI(t, s, original, cell)
-		if cell == "gone" || cell == "new_life" {
-			if result.err == nil {
-				t.Fatalf("unexpected replay of %s: %s", original.EventID, result.output)
+		if refusal != "" {
+			if result.err == nil || result.err.Error() != "exit status 3" || !strings.Contains(result.output, refusal) {
+				t.Fatalf("old delivery %s: expected %s, got %v %s", original.EventID, refusal, result.err, result.output)
 			}
-			refusals = append(refusals, result.output)
-			t.Logf("%s: %v %s", original.EventID, result.err, result.output)
+			if got := events(); !reflect.DeepEqual(beforeEvents, got) {
+				t.Fatalf("refusal changed event history: before=%d after=%d", len(beforeEvents), len(got))
+			}
 			continue
 		}
 		if result.err != nil {
@@ -297,17 +301,18 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 		}
 		id := strings.Fields(tail)[0]
 		delivered := s.waitReceiver(id, "clerk", "agent", "delivered")
-		wantAnswers[fmt.Sprintf("%s/%s", original.Payload["account_id"], original.Payload["note"])]++
+		// At an authored final stage the existing second-message control
+		// delivers, but the stage admits no further answer.
+		if cell != "ended" {
+			wantAnswers[fmt.Sprintf("%s/%s", original.Payload["account_id"], original.Payload["note"])]++
+		}
 		if len(original.Deliveries) != 1 || delivered.DeliveryID == original.Deliveries[0].DeliveryID ||
+			!strings.Contains(result.output, "source_delivery_id="+original.Deliveries[0].DeliveryID) ||
+			!strings.Contains(result.output, "delivery_id="+delivered.DeliveryID) ||
+			delivered.Target.FlowID != original.Deliveries[0].Target.FlowID ||
 			delivered.Target.FlowInstance != original.Deliveries[0].Target.FlowInstance || delivered.Target.EntityID != original.Deliveries[0].Target.EntityID {
 			t.Fatalf("replay changed the receiver: %v vs %v", delivered, original.Deliveries)
 		}
-	}
-	if len(refusals) > 0 && !reflect.DeepEqual(refusals[0], refusals[1]) {
-		t.Fatalf("different refusals: %q", refusals)
-	}
-	if len(refusals) != 0 && len(events()) != len(beforeEvents) {
-		t.Fatal("refused replay wrote events")
 	}
 	if cell == "new_life" && readLife() != 2 {
 		t.Fatal("replay changed the new life")
