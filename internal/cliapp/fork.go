@@ -90,11 +90,7 @@ func newForkCommand(opts rootCommandOptions) *cobra.Command {
 
 func runForkCommand(ctx context.Context, out, errOut io.Writer, opts forkCommandOptions, rawSourceRunID string) (finalErr error) {
 	requestingFork := false
-	defer func() {
-		if finalErr != nil && !requestingFork && errOut != nil {
-			fmt.Fprintln(errOut, "No run was paused by this command.")
-		}
-	}()
+	defer func() { writeForkBeforeSendRefusal(errOut, finalErr, requestingFork) }()
 	params, err := opts.params(rawSourceRunID)
 	if err != nil {
 		return returnCLIValidationError(errOut, err)
@@ -157,6 +153,12 @@ func runForkCommand(ctx context.Context, out, errOut io.Writer, opts forkCommand
 	}, func() ([]string, error) {
 		return []string{result.ForkRunID}, nil
 	})
+}
+
+func writeForkBeforeSendRefusal(out io.Writer, err error, requestingFork bool) {
+	if err != nil && !requestingFork && out != nil {
+		fmt.Fprintln(out, "No run was paused by this command.")
+	}
 }
 
 func sendRunFork(ctx context.Context, client *cliAPIClient, params map[string]any, result *runForkResult, errOut io.Writer) error {
