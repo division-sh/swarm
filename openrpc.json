@@ -13676,7 +13676,7 @@
           }
         },
         {
-          "code": -32069,
+          "code": -32070,
           "message": "Application error: WORKFLOW_RUN_MODEL_PRICE_MISSING",
           "data": {
             "additionalProperties": false,
@@ -27642,7 +27642,7 @@
         }
       },
       "WORKFLOW_RUN_MODEL_PRICE_MISSING": {
-        "code": -32069,
+        "code": -32070,
         "message": "Application error: WORKFLOW_RUN_MODEL_PRICE_MISSING",
         "data": {
           "additionalProperties": false,
