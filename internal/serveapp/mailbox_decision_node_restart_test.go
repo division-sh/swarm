@@ -139,8 +139,8 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 						(SELECT COUNT(*) FROM event_receipts r JOIN events o ON o.event_id=r.event_id
 						 WHERE o.run_id=$1 AND o.event_name=$2 AND r.subscriber_type='platform' AND r.outcome='success'),
 						(SELECT COUNT(*) FROM event_deliveries d JOIN events e ON e.event_id=d.event_id
-						 JOIN event_receipts r ON r.event_id=d.event_id AND r.subscriber_type=d.subscriber_type
-						   AND r.subscriber_id=d.subscriber_id AND r.outcome='success'
+						 JOIN event_delivery_attempts a ON a.delivery_id=d.delivery_id
+						   AND a.closure_kind='settled' AND a.outcome='delivered'
 						 WHERE e.run_id=$1 AND e.event_name=$4 AND d.subscriber_type='node' AND d.status='delivered'),
 						 COALESCE(MAX(a.status),''), COALESCE(MAX(a.reason_code),'')
 						 FROM events e LEFT JOIN event_deliveries a ON a.event_id=e.event_id AND a.subscriber_type='agent'
