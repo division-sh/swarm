@@ -125,7 +125,7 @@ func TestImportEmbeddedPackOwnsProjectBytesAndBundleIdentity(t *testing.T) {
 	specPath := runtimecontracts.DefaultPlatformSpecFile(RepoRoot())
 	beforeHash := loadPackCommandBundleHash(t, project, specPath)
 
-	code, stdout, stderr := runPacksCommand(t, RepoRoot(), "import", "telegram", project, "--json")
+	code, stdout, stderr := runPacksCommand(t, RepoRoot(), "import", "telegram", "--flow", project, "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("first import code=%d stderr=%q stdout=%s", code, stderr, stdout)
 	}
@@ -134,7 +134,7 @@ func TestImportEmbeddedPackOwnsProjectBytesAndBundleIdentity(t *testing.T) {
 		t.Fatalf("first import = %#v", first)
 	}
 
-	code, stdout, stderr = runPacksCommand(t, RepoRoot(), "import", "telegram", project, "--json")
+	code, stdout, stderr = runPacksCommand(t, RepoRoot(), "import", "telegram", "--flow", project, "--json")
 	if code != 0 || stderr != "" || decodeOutputJSON[packImportReadback](t, stdout).Changed {
 		t.Fatalf("idempotent import code=%d stderr=%q stdout=%s", code, stderr, stdout)
 	}
@@ -160,13 +160,13 @@ func TestImportEmbeddedPackOwnsProjectBytesAndBundleIdentity(t *testing.T) {
 		t.Fatalf("edited project pack did not change bundle identity: %s", afterImportHash)
 	}
 
-	code, _, stderr = runPacksCommand(t, RepoRoot(), "import", "telegram", project)
+	code, _, stderr = runPacksCommand(t, RepoRoot(), "import", "telegram", "--flow", project)
 	if code == 0 || !strings.Contains(stderr, "will not overwrite") {
 		t.Fatalf("edited reimport code=%d stderr=%q", code, stderr)
 	}
-	code, _, stderr = runPacksCommand(t, RepoRoot(), "import", "unknown", project)
-	if code == 0 || !strings.Contains(stderr, "use its directory name from swarm packs list") {
-		t.Fatalf("unknown import code=%d stderr=%q", code, stderr)
+	code, _, stderr = runPacksCommand(t, RepoRoot(), "import", "telegram@1.2.3", "--flow", project)
+	if code == 0 || !strings.Contains(stderr, "version pins are not supported") {
+		t.Fatalf("versioned import code=%d stderr=%q", code, stderr)
 	}
 }
 

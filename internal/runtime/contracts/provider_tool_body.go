@@ -55,6 +55,33 @@ func QualifyProviderLocalName(key, local string) (string, error) {
 	return key + "." + local, nil
 }
 
+// MissingProviderToolReason renders an already-unresolved qualified reference.
+// It neither resolves the tool nor treats scope errors as evidence of absence.
+func (b *WorkflowContractBundle) MissingProviderToolReason(flow, reference string) string {
+	key, local, ok := strings.Cut(reference, ".")
+	if !ok {
+		return ""
+	}
+	if qualified, err := QualifyProviderLocalName(key, local); err != nil || qualified != reference {
+		return ""
+	}
+	rooted, err := b.RootedSource()
+	if err != nil {
+		return ""
+	}
+	providers, err := rooted.Artifact().ProviderDirectoriesInScope(flow)
+	if err != nil {
+		return ""
+	}
+	for _, provider := range providers {
+		name, err := rooted.ProviderKey(provider.Path())
+		if err != nil || name == key {
+			return ""
+		}
+	}
+	return fmt.Sprintf("tool %s: no provider %s in %s or an enclosing flow; `swarm import %s` into the flow that uses it", reference, key, flow, key)
+}
+
 func providerBodyLocalName(value yamlsource.Value, key, local, kind string) (string, error) {
 	qualified, err := QualifyProviderLocalName(key, local)
 	if err != nil {

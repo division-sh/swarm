@@ -54,7 +54,7 @@ func TestDescribePackPublicReadOnlyJourney(t *testing.T) {
 	}
 	source := filepath.Join(root, "consumer")
 	writeReleaseFile(t, filepath.Join(source, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
-	command("import", "telegram", source)
+	command("import", "telegram", "--flow", source)
 	for _, fragment := range description.Fragments {
 		if fragment.File == "provider setup" || strings.HasSuffix(fragment.File, "/nodes.yaml") && fragment.Purpose != "tool example: telegram.send_message" {
 			continue

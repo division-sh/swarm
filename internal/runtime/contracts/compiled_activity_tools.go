@@ -46,7 +46,11 @@ func CompileActivityToolBindings(bundle *WorkflowContractBundle, toolsByFlow map
 		clone.activityToolsByFlow[flow] = cloneToolSchemaEntryMap(tools)
 	}
 	for _, site := range bundle.ActivitySites() {
-		if _, ok := clone.activityToolsByFlow[site.Node.FlowPath()][strings.TrimSpace(site.Spec.Tool)]; !ok {
+		flow, tool := site.Node.FlowPath(), strings.TrimSpace(site.Spec.Tool)
+		if _, ok := clone.activityToolsByFlow[flow][tool]; !ok {
+			if reason := bundle.MissingProviderToolReason(flow, tool); reason != "" {
+				return nil, fmt.Errorf("activity %s at %s: %s", site.Spec.ID, site.Node.Key(), reason)
+			}
 			return nil, fmt.Errorf("activity %s at %s requires tool %q admitted in its declaring flow %q", site.Spec.ID, site.Node.Key(), site.Spec.Tool, site.Node.FlowPath())
 		}
 	}
