@@ -180,7 +180,10 @@ func TestOperatorChannelCLIUsesAuthenticatedAPIAndExactSelectors(t *testing.T) {
 			if request.Method != "channel.list" {
 				t.Fatalf("method = %q, want channel.list", request.Method)
 			}
-			return operatorChannelCLIListResult("current", nil)
+			result := operatorChannelCLIListResult("current", nil)
+			identity := result["channels"].([]any)[0].(map[string]any)["identity"].(map[string]any)
+			identity["external_account"], identity["conversation_reference"] = "7000123456", "-1009876543210"
+			return result
 		})
 		for _, test := range []struct {
 			name  string
@@ -188,7 +191,7 @@ func TestOperatorChannelCLIUsesAuthenticatedAPIAndExactSelectors(t *testing.T) {
 			check func(*testing.T, string)
 		}{
 			{name: "human", args: []string{"channel", "list"}, check: func(t *testing.T, output string) {
-				for _, want := range []string{"provider.telegram.hitl_channel", "current", "@m***o", operatorChannelCLISelector} {
+				for _, want := range []string{"provider.telegram.hitl_channel", "current", "@m***o", operatorChannelCLISelector, "Account reference: 7000123456", "Chat ID: -1009876543210"} {
 					if !strings.Contains(output, want) {
 						t.Fatalf("human output missing %q:\n%s", want, output)
 					}
@@ -201,6 +204,9 @@ func TestOperatorChannelCLIUsesAuthenticatedAPIAndExactSelectors(t *testing.T) {
 				}
 				if result.PrincipalID != "principal-1" || len(result.Channels) != 1 || result.Channels[0].Identity.Interface.Selector != operatorChannelCLISelector {
 					t.Fatalf("JSON output = %#v", result)
+				}
+				if got := result.Channels[0].Identity; got.ExternalAccountRef != "7000123456" || got.ConversationRef != "-1009876543210" {
+					t.Fatalf("JSON references = %#v", got)
 				}
 			}},
 			{name: "quiet", args: []string{"channel", "list", "--quiet"}, check: func(t *testing.T, output string) {

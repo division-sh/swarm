@@ -604,33 +604,14 @@ func Hash(parts ...string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func MaskPresentation(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return ""
+func ClaimantPresentation(presentation, externalAccountRef string) string {
+	if label := strings.TrimSpace(presentation); label != "" {
+		return label
 	}
-	if strings.HasPrefix(value, "@") {
-		if len(value) <= 4 {
-			return "@***"
-		}
-		return value[:2] + strings.Repeat("*", len(value)-3) + value[len(value)-1:]
-	}
-	if len(value) <= 4 {
-		return strings.Repeat("*", len(value))
-	}
-	return value[:2] + strings.Repeat("*", len(value)-4) + value[len(value)-2:]
-}
-
-func MaskClaimantPresentation(presentation, externalAccountRef string) string {
-	if masked := MaskPresentation(presentation); masked != "" {
-		return masked
-	}
-	return MaskPresentation(externalAccountRef)
+	return strings.TrimSpace(externalAccountRef)
 }
 
 func ProjectOperationReadback(operation Operation) Operation {
-	operation.AccountPresentation = MaskClaimantPresentation(operation.AccountPresentation, operation.ExternalAccountRef)
-	operation.ExternalAccountRef = MaskPresentation(operation.ExternalAccountRef)
-	operation.ConversationRef = MaskPresentation(operation.ConversationRef)
+	operation.AccountPresentation = ClaimantPresentation(operation.AccountPresentation, operation.ExternalAccountRef)
 	return operation
 }

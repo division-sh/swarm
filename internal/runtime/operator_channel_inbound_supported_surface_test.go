@@ -192,7 +192,7 @@ func runOperatorChannelInboundSupportedSurface(t *testing.T, selected operatorCh
 		if err != nil || len(readback) != 1 || readback[0].PendingOperation == nil {
 			t.Fatalf("%s Telegram claimant readback = %#v, %v", claim.chatKind, readback, err)
 		}
-		if got, want := readback[0].PendingOperation.AccountPresentation, operatorchannel.MaskPresentation(claimed.ExternalAccountRef); got != want || got == "" {
+		if got, want := readback[0].PendingOperation.AccountPresentation, claimed.ExternalAccountRef; got != want || got == "" {
 			t.Fatalf("%s Telegram claimant presentation = %q, want safe fallback %q", claim.chatKind, got, want)
 		}
 		confirmed, binding, err := selected.ConfirmChannelBinding(ctx, operatorchannel.ConfirmRequest{
