@@ -1,0 +1,79 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/division-sh/swarm/internal/events"
+	"github.com/division-sh/swarm/internal/runtime/core/handlerselection"
+	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
+	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	runtimepipelineobligation "github.com/division-sh/swarm/internal/runtime/pipelineobligation"
+)
+
+func isDurablePlatformNodeRoute(eventType events.EventType) bool {
+	switch eventType {
+	case workflowGateDecisionEventType, decisionCardDeferredEventType, decisionCardExpiredEventType, activityRequestEventType:
+		return true
+	default:
+		return false
+	}
+}
+
+type platformNodeSettlementKey struct{}
+
+type platformNodeSettlement struct {
+	eventID string
+	claim   *runtimedelivery.Claim
+}
+
+func platformNodeSettlementFor(ctx context.Context, eventID string) *platformNodeSettlement {
+	settlement, _ := ctx.Value(platformNodeSettlementKey{}).(*platformNodeSettlement)
+	if settlement == nil || settlement.eventID != eventID {
+		return nil
+	}
+	return settlement
+}
+
+func (pc *PipelineCoordinator) executeClaimedPlatformNode(ctx context.Context, evt events.Event, emissions *pipelineEmissionPlan) (contractHandlerExecutionResult, runtimepipelineobligation.ExecutionOutcome, error) {
+	settlement := platformNodeSettlement{eventID: evt.ID()}
+	_, deferred, outcome, err := pc.intercept(context.WithValue(ctx, platformNodeSettlementKey{}, &settlement), evt, true)
+	for _, event := range deferred {
+		emissions.appendEvent(event)
+	}
+	if evt.Type() == activityRequestEventType && settlement.claim == nil && err == nil && outcome.ContinueDispatch() {
+		err = runtimefailures.New(runtimefailures.ClassDependencyUnavailable, "activity_result_not_committed", "pipeline", "settle_activity_node", nil)
+	}
+	return contractHandlerExecutionResult{
+		Handled: true, Committed: settlement.claim != nil, SettledDeliveryClaim: settlement.claim,
+		RuleSelection: runtimedelivery.NotApplicableHandlerRuleObservation(),
+	}, outcome, err
+}
+
+func commitPlatformNodeRoute[T any](
+	ctx context.Context, eventID string,
+	write func(*WorkflowEngineDeliverySuccess) (T, error),
+	acknowledged func(T) bool,
+) (T, error) {
+	settlement := platformNodeSettlementFor(ctx, eventID)
+	if settlement == nil {
+		return write(nil)
+	}
+	plan, guard, err := beginWorkflowEngineDeliverySuccess(ctx, handlerselection.NotApplicable())
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	if guard == nil {
+		var zero T
+		return zero, fmt.Errorf("platform node route lacks its exact claimed delivery")
+	}
+	defer guard.Abort()
+	result, err := write(plan)
+	if acknowledged(result) {
+		settlement.claim = &plan.Claim
+		err = errors.Join(err, guard.MarkCommitted())
+	}
+	return result, err
+}

@@ -135,8 +135,12 @@ func (pc *PipelineCoordinator) handleProposedEffectDecisionCard(ctx context.Cont
 		releaseErr := planner.ReleaseEnginePublications(context.WithoutCancel(ctx), plans)
 		return nil, runtimepipelineobligation.Continue(), errors.Join(fmt.Errorf("proposed-effect route planner returned %d plans", len(plans)), releaseErr)
 	}
-	committed, err := pc.workflowStore.decisionRoutes.CommitProposedEffectRoute(ctx, ProposedEffectRouteCommand{
-		CardID: card.CardID, RouteEventID: evt.ID(), OccurredAt: card.DecidedAt, Publication: plans[0],
+	committed, err := commitPlatformNodeRoute(ctx, evt.ID(), func(success *WorkflowEngineDeliverySuccess) (CommittedProposedEffectRoute, error) {
+		return pc.workflowStore.decisionRoutes.CommitProposedEffectRoute(ctx, ProposedEffectRouteCommand{
+			CardID: card.CardID, RouteEventID: evt.ID(), OccurredAt: card.DecidedAt, Publication: plans[0], DeliverySuccess: success,
+		})
+	}, func(result CommittedProposedEffectRoute) bool {
+		return result.Publication != nil
 	})
 	if committed.Publication == nil {
 		return nil, runtimepipelineobligation.Continue(), errors.Join(err, committed.Validate(), planner.ReleaseEnginePublications(context.WithoutCancel(ctx), plans))
@@ -520,16 +524,16 @@ func (pc *PipelineCoordinator) commitHumanTaskRoute(
 		releaseErr := planner.ReleaseEnginePublications(context.WithoutCancel(ctx), plans)
 		return false, errors.Join(fmt.Errorf("human-task route planner returned %d plans", len(plans)), releaseErr)
 	}
-	var committed CommittedHumanTaskRoute
-	if completeOutcome {
-		committed, err = pc.workflowStore.decisionRoutes.CommitHumanTaskOutcomeRoute(ctx, HumanTaskOutcomeRouteCommand{
-			CardID: card.CardID, RouteEventID: routeEventID, OccurredAt: occurredAt, Publication: plans[0],
+	committed, err := commitPlatformNodeRoute(ctx, routeEventID, func(success *WorkflowEngineDeliverySuccess) (CommittedHumanTaskRoute, error) {
+		if completeOutcome {
+			return pc.workflowStore.decisionRoutes.CommitHumanTaskOutcomeRoute(ctx, HumanTaskOutcomeRouteCommand{
+				CardID: card.CardID, RouteEventID: routeEventID, OccurredAt: occurredAt, Publication: plans[0], DeliverySuccess: success,
+			})
+		}
+		return pc.workflowStore.decisionRoutes.CommitHumanTaskDeferredRoute(ctx, HumanTaskDeferredRouteCommand{
+			CardID: card.CardID, RouteEventID: routeEventID, OccurredAt: occurredAt, Publication: plans[0], DeliverySuccess: success,
 		})
-	} else {
-		committed, err = pc.workflowStore.decisionRoutes.CommitHumanTaskDeferredRoute(ctx, HumanTaskDeferredRouteCommand{
-			CardID: card.CardID, RouteEventID: routeEventID, OccurredAt: occurredAt, Publication: plans[0],
-		})
-	}
+	}, func(result CommittedHumanTaskRoute) bool { return result.Publication != nil })
 	if committed.Publication == nil {
 		return false, errors.Join(err, committed.Validate(), planner.ReleaseEnginePublications(context.WithoutCancel(ctx), plans))
 	}
@@ -613,7 +617,10 @@ func (pc *PipelineCoordinator) routeWorkflowGateDecisionAttempt(ctx context.Cont
 		}
 	}
 	command.Publications = publications
-	committed, err := pc.workflowStore.engineMutations.CommitWorkflowEngineMutation(ctx, command)
+	committed, err := commitPlatformNodeRoute(ctx, evt.ID(), func(success *WorkflowEngineDeliverySuccess) (CommittedWorkflowEngineMutation, error) {
+		command.DeliverySuccess = success
+		return pc.workflowStore.engineMutations.CommitWorkflowEngineMutation(ctx, command)
+	}, func(result CommittedWorkflowEngineMutation) bool { return result.DeliverySuccess != nil })
 	if !committed.Committed {
 		if err == nil {
 			err = fmt.Errorf("workflow gate mutation has no acknowledged result")

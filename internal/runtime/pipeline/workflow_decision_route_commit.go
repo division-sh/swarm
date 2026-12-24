@@ -14,14 +14,23 @@ type ProposedEffectRouteCommand struct {
 	RouteEventID string
 	OccurredAt   time.Time
 	Publication  runtimeengine.DurablePublicationPlan
+
+	DeliverySuccess    *WorkflowEngineDeliverySuccess
+	activityNodeResult bool
 }
 
+func (c ProposedEffectRouteCommand) ActivityNodeResult() bool { return c.activityNodeResult }
+
 func (c ProposedEffectRouteCommand) Validate() error {
-	if strings.TrimSpace(c.CardID) == "" || strings.TrimSpace(c.RouteEventID) == "" || c.OccurredAt.IsZero() {
+	if c.ActivityNodeResult() {
+		if c.CardID != "" || !c.OccurredAt.IsZero() || c.DeliverySuccess == nil {
+			return fmt.Errorf("activity node result requires only its exact claimed delivery and publication")
+		}
+	} else if strings.TrimSpace(c.CardID) == "" || c.OccurredAt.IsZero() {
 		return fmt.Errorf("proposed-effect route requires exact card, event, and occurrence identity")
 	}
-	if c.Publication == nil {
-		return fmt.Errorf("proposed-effect route requires one durable publication")
+	if strings.TrimSpace(c.RouteEventID) == "" || c.Publication == nil {
+		return fmt.Errorf("workflow outcome route requires the source event and one durable publication")
 	}
 	return c.Publication.ValidateDurablePublicationPlan()
 }
@@ -43,6 +52,8 @@ type HumanTaskDeferredRouteCommand struct {
 	RouteEventID string
 	OccurredAt   time.Time
 	Publication  runtimeengine.DurablePublicationPlan
+
+	DeliverySuccess *WorkflowEngineDeliverySuccess
 }
 
 func (c HumanTaskDeferredRouteCommand) Validate() error {
@@ -60,6 +71,8 @@ type HumanTaskOutcomeRouteCommand struct {
 	RouteEventID string
 	OccurredAt   time.Time
 	Publication  runtimeengine.DurablePublicationPlan
+
+	DeliverySuccess *WorkflowEngineDeliverySuccess
 }
 
 func (c HumanTaskOutcomeRouteCommand) Validate() error {

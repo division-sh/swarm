@@ -16,6 +16,7 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/packartifact"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
+	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil"
@@ -26,6 +27,26 @@ type mailboxCompletionChild struct {
 	Source, Config, Store string
 	Barrier               bool
 	SelectionCut          string
+}
+
+type mailboxPersistedCut struct {
+	event       string
+	ready, wait *os.File
+}
+
+func (c mailboxPersistedCut) NotifyLifecycle(_ context.Context, signal lifecycleprobe.Signal) {
+	persisted := signal.Kind == lifecycleprobe.EventPersisted && signal.EventType == c.event
+	begun := c.event == "agent_begun" && signal.Kind == lifecycleprobe.DeliveryStatusChanged &&
+		signal.EventType == "mailbox.card_decided" && signal.SubscriberType == "agent" && signal.Status == "in_progress"
+	if persisted || begun {
+		if _, err := c.ready.Write([]byte{1}); err != nil {
+			panic(err)
+		}
+		var release [1]byte
+		if _, err := io.ReadFull(c.wait, release[:]); err != nil {
+			panic(err)
+		}
+	}
 }
 
 func TestMailboxCompletionServeProcessHelper(t *testing.T) {
@@ -48,31 +69,35 @@ func TestMailboxCompletionServeProcessHelper(t *testing.T) {
 		ready, release := os.NewFile(3, "mailbox-committed"), os.NewFile(4, "mailbox-release")
 		defer ready.Close()
 		defer release.Close()
-		opts.TestWorkflowNodeHandlerStartHook = func(_ context.Context, _ string, event events.Event) error {
-			if request.SelectionCut != "" {
-				if string(event.Type()) != request.SelectionCut {
-					return nil
+		if request.SelectionCut == "mailbox.card_decided" || request.SelectionCut == "t/compute.rejected" || request.SelectionCut == "agent_begun" {
+			opts.TestLifecycleProbe = mailboxPersistedCut{request.SelectionCut, ready, release}
+		} else {
+			opts.TestWorkflowNodeHandlerStartHook = func(_ context.Context, _ string, event events.Event) error {
+				if request.SelectionCut != "" {
+					if string(event.Type()) != request.SelectionCut {
+						return nil
+					}
+				} else {
+					if event.Type() != "work.completed" {
+						return nil
+					}
+					payload, err := canonicaljson.Decode(event.Payload())
+					if err != nil {
+						return err
+					}
+					value, _ := payload.Lookup("result")
+					result, _ := value.String()
+					if result != "approved" {
+						return nil
+					}
 				}
-			} else {
-				if event.Type() != "work.completed" {
-					return nil
-				}
-				payload, err := canonicaljson.Decode(event.Payload())
-				if err != nil {
+				if _, err := ready.Write([]byte{1}); err != nil {
 					return err
 				}
-				value, _ := payload.Lookup("result")
-				result, _ := value.String()
-				if result != "approved" {
-					return nil
-				}
-			}
-			if _, err := ready.Write([]byte{1}); err != nil {
+				var signal [1]byte
+				_, err := io.ReadFull(release, signal[:])
 				return err
 			}
-			var signal [1]byte
-			_, err := io.ReadFull(release, signal[:])
-			return err
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -157,7 +182,7 @@ func mailboxCompletionProcessHarness(t *testing.T, backend, root string) (func(b
 	return mailboxCompletionProcessHarnessWithSelectionCut(t, backend, root, "")
 }
 
-func mailboxCompletionProcessHarnessWithSelectionCut(t *testing.T, backend, root, cut string) (func(bool) (*channelOnboardingCrashServeProcess, servedControlProofRuntime), *os.File, *os.File) {
+func mailboxCompletionProcessHarnessWithSelectionCut(t *testing.T, backend, root, cut string, configure ...func(string, string)) (func(bool) (*channelOnboardingCrashServeProcess, servedControlProofRuntime), *os.File, *os.File) {
 	t.Helper()
 	if _, err := packartifact.ImportEmbeddedPack(root, "telegram", packfixture.EmbeddedBase(t)); err != nil {
 		t.Fatal(err)
@@ -187,6 +212,9 @@ func mailboxCompletionProcessHarnessWithSelectionCut(t *testing.T, backend, root
 		t.Cleanup(func() { _ = db.Close() })
 	}
 	setServeRuntimeRecovery(t, config, false, true)
+	for _, configureProcess := range configure {
+		configureProcess(config, credentialPath)
+	}
 	readyR, readyW, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

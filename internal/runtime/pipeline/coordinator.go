@@ -690,11 +690,23 @@ func (pc *PipelineCoordinator) intercept(ctx context.Context, evt events.Event, 
 func (pc *PipelineCoordinator) InterceptDeliveryRoute(ctx context.Context, delivery events.DeliveryEvent, route events.DeliveryRoute) (bool, []events.Event, runtimepipelineobligation.ExecutionOutcome, error) {
 	evt := delivery.Event()
 	route = route.Normalized()
-	if !route.Recipient.IsNode() {
+	node, isNode := route.Recipient.Node()
+	if !isNode {
 		return true, nil, runtimepipelineobligation.Continue(), nil
 	}
 	ctx = runtimedelivery.WithoutClaim(ctx)
-	return pc.intercept(withWorkflowNodeDeliveryRoute(ctx, route), evt, true)
+	ctx = withWorkflowNodeDeliveryRoute(ctx, route)
+	if isDurablePlatformNodeRoute(evt.Type()) {
+		if pc.runtimeReceiver {
+			if err := pc.receiverExecution.ValidateBound(ctx, evt.ExecutionMode()); err != nil {
+				return false, nil, runtimepipelineobligation.Continue(), fmt.Errorf("pipeline receiver execution: %w", err)
+			}
+		}
+		emissions := &pipelineEmissionPlan{}
+		_, outcome, err := pc.executeNodeHandlerPlanResultWithEmissionPlan(ctx, node, evt, emissions)
+		return false, emissions.immutableEvents(), outcome, err
+	}
+	return pc.intercept(ctx, evt, true)
 }
 
 func (pc *PipelineCoordinator) interceptPolicy(ctx context.Context, eventType string, evt events.Event) (consume bool, handled bool, err error) {
@@ -849,6 +861,11 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 		// Preparation is part of the claimed attempt. Its failure must use the
 		// same settlement and continuation handoff as a handler execution failure.
 		result, err := func() (contractHandlerExecutionResult, error) {
+			if isDurablePlatformNodeRoute(evt.Type()) {
+				result, execution, err := pc.executeClaimedPlatformNode(executionCtx, evt, emissions)
+				outcome = execution
+				return result, err
+			}
 			if err := pc.notifyTestWorkflowNodeHandlerStarting(executionCtx, node.Key(), evt); err != nil {
 				return contractHandlerExecutionResult{RuleSelection: handlerselection.NotReached()}, err
 			}
@@ -863,6 +880,9 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 				State:           application.State(),
 			}, false, emissions != nil)
 		}()
+		if !outcome.ContinueDispatch() {
+			return false, outcome, err
+		}
 		if result.Committed {
 			err = errors.Join(err, pc.transferCommittedHandlerFollowUp(executionCtx, result.FollowUp, emissions))
 		}
@@ -878,7 +898,7 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 			retryBase: semanticview.HandlerRetryBase(source), recoveryClaim: recoveryClaim,
 		})
 		probeErr = errors.Join(probeErr, finishProbeErr)
-		outcome = runtimepipelineobligation.ExecutionOutcome{Committed: result.Committed}
+		outcome.Committed = outcome.Committed || result.Committed
 		if result.CommittedStage != nil {
 			var receiptErr error
 			outcome, receiptErr = outcome.WithCommittedStage(evt.ID(), *result.CommittedStage)

@@ -1512,6 +1512,9 @@ func (d pipelineActivityDispatcher) publishActivityResultWithID(ctx context.Cont
 	if err != nil {
 		return fmt.Errorf("construct activity result event: %w", err)
 	}
+	if requestID := activityRequestEventID(intent); platformNodeSettlementFor(ctx, requestID) != nil {
+		return d.commitActivityNodeResult(ctx, requestID, runtimeengine.EmitIntent{Event: evt, Context: intent.Context.Continuation()})
+	}
 	if d.emissions != nil {
 		d.emissions.appendIntents([]runtimeengine.EmitIntent{{Event: evt, Context: intent.Context.Continuation()}})
 		d.logActivityRuntime(ctx, intent, "result_published", map[string]any{
@@ -1532,6 +1535,36 @@ func (d pipelineActivityDispatcher) publishActivityResultWithID(ctx context.Cont
 		"result_event_type": string(evt.Type()),
 	})
 	return nil
+}
+
+func (d pipelineActivityDispatcher) commitActivityNodeResult(ctx context.Context, requestID string, intent runtimeengine.EmitIntent) error {
+	pc := d.coordinator
+	planner, ok := pc.bus.(EnginePublicationPlanner)
+	if !ok || pc.workflowStore == nil || pc.workflowStore.decisionRoutes == nil {
+		return fmt.Errorf("activity node result requires its publication owner")
+	}
+	intents := []runtimeengine.EmitIntent{intent}
+	plans, err := planner.PrepareEnginePublications(ctx, intents)
+	if err != nil {
+		return err
+	}
+	if len(plans) != 1 {
+		return errors.Join(fmt.Errorf("activity node result requires one planned publication"), planner.ReleaseEnginePublications(context.WithoutCancel(ctx), plans))
+	}
+	result, err := commitPlatformNodeRoute(ctx, requestID, func(success *WorkflowEngineDeliverySuccess) (CommittedProposedEffectRoute, error) {
+		return pc.workflowStore.decisionRoutes.CommitProposedEffectRoute(ctx, ProposedEffectRouteCommand{
+			RouteEventID: requestID, Publication: plans[0], DeliverySuccess: success, activityNodeResult: true,
+		})
+	}, func(result CommittedProposedEffectRoute) bool { return result.Publication != nil })
+	if result.Publication == nil {
+		return errors.Join(err, planner.ReleaseEnginePublications(context.WithoutCancel(ctx), plans))
+	}
+	err = errors.Join(err, planner.FinalizeEnginePublications(ctx, []runtimeengine.CommittedDurablePublication{result.Publication}))
+	dispatcher := pc.bus.EngineDispatcher()
+	if dispatcher == nil {
+		return errors.Join(err, fmt.Errorf("activity node result requires the post-commit dispatcher"))
+	}
+	return errors.Join(err, dispatcher.DispatchPostCommit(context.WithoutCancel(ctx), intents))
 }
 
 func (d pipelineActivityDispatcher) publishExistingActivityAttempt(ctx context.Context, intent runtimeengine.ActivityIntent, rec ActivityAttemptRecord) error {
