@@ -112,6 +112,9 @@ type Coordinator struct {
 	scanSeen      map[string]struct{}
 	scanSkipped   bool
 
+	reportingStop    bool
+	dispatchFailures map[*worklifetime.Lease]error // observations awaiting their worker's settlement
+
 	admissionClosed     chan struct{}
 	admissionFailure    error
 	selectedScanStamp   uint64
@@ -590,7 +593,10 @@ func (c *Coordinator) DispatchPublished(event events.Event, routes []events.Deli
 			disposition, err := c.dispatchAttempt(job.lease.Context(), job)
 			c.mu.Lock()
 			wake := c.dispatchResultWakeLocked(err, disposition == DispatchDeferred, job.wakeVersion)
+			delete(c.dispatchFailures, job.lease)
+			reporting := c.reportingStop
 			c.mu.Unlock()
+			c.signalFailure(job.lease.Context(), err, reporting)
 			if wake {
 				c.notify()
 			}
@@ -693,14 +699,19 @@ func (c *Coordinator) finish(ctx context.Context, cancel context.CancelFunc, lea
 		c.admissionFailure = err
 	}
 	c.closeAdmissionLocked()
+	c.reportingStop = report && c.earlyFailure != nil
 	known := errors.Join(c.admissionFailure, c.workerFailure)
-	c.mu.Unlock()
-	if report && known != nil && c.earlyFailure != nil {
-		c.earlyFailure(ctx, known)
+	for _, pending := range c.dispatchFailures {
+		known = errors.Join(known, pending)
 	}
+	c.mu.Unlock()
+	c.signalFailure(ctx, known, report)
 	var drainErr error
 	if refusal, ownShutdownFence := err.(*shutdownFenceRefusal); ownShutdownFence && refusal.cause == worklifetime.ErrAdmissionFenced {
-		drainErr = c.workOwner.WaitForQuiescence(ctx)
+		drainErr = c.observeFailure(c.workOwner.WaitForQuiescence(ctx), "drain", nil)
+		if !ordinaryCoordinatorStop(ctx, drainErr, retired) {
+			c.signalFailure(ctx, drainErr, report)
+		}
 	}
 	cancel()
 	c.workers.Wait()
@@ -709,7 +720,11 @@ func (c *Coordinator) finish(ctx context.Context, cancel context.CancelFunc, lea
 		case job := <-c.jobs:
 			if job.lease != nil {
 				if doneErr := job.lease.Done(); doneErr != nil {
-					err = errors.Join(err, c.observeFailure(doneErr, "queued lease cleanup", nil))
+					cause := c.observeFailure(doneErr, "queued lease cleanup", &job)
+					err = errors.Join(err, cause)
+					if !ordinaryCoordinatorStop(ctx, cause, retired) {
+						c.signalFailure(ctx, cause, report)
+					}
 				}
 			}
 		default:
@@ -725,12 +740,14 @@ drained:
 	if canceledAsOrdinary && workerFailure == nil {
 		failure = nil
 	}
-	failure = errors.Join(failure, c.observeFailure(drainErr, "drain", nil))
+	failure = errors.Join(failure, drainErr)
 	var cleanupErr error
 	if lease != nil {
 		cleanupErr = lease.Done()
 		if cleanupErr != nil {
-			failure = errors.Join(failure, c.observeFailure(cleanupErr, "standing lease cleanup", nil))
+			cause := c.observeFailure(cleanupErr, "standing lease cleanup", nil)
+			failure = errors.Join(failure, cause)
+			c.signalFailure(ctx, cause, report)
 		}
 	}
 	c.mu.Lock()
@@ -805,7 +822,7 @@ func (c *Coordinator) dispatch(ctx context.Context) {
 			return
 		case job := <-c.jobs:
 			disposition, err := c.dispatchAttempt(ctx, job)
-			c.completeDispatchWithWake(job.deliveryID, err, disposition, job.wakeVersion)
+			c.completeDispatchWithWake(job.deliveryID, err, disposition, job.wakeVersion, job.lease)
 			if err != nil || ctx.Err() != nil {
 				return
 			}
@@ -840,21 +857,43 @@ func (c *Coordinator) dispatchAttempt(ctx context.Context, job dispatchJob) (Dis
 	if ordinaryCoordinatorStop(job.lease.Context(), err, retired) {
 		err = nil
 	}
-	return disposition, errors.Join(c.observeFailure(err, "dispatch", &job), c.observeFailure(job.lease.Done(), "worker lease cleanup", &job))
+	err = c.observeFailure(err, "dispatch", &job)
+	if err != nil && c.earlyFailure != nil {
+		c.mu.Lock()
+		if c.dispatchFailures == nil {
+			c.dispatchFailures = make(map[*worklifetime.Lease]error)
+		}
+		c.dispatchFailures[job.lease] = err
+		reporting := c.reportingStop
+		c.mu.Unlock()
+		c.signalFailure(ctx, err, reporting)
+	}
+	return disposition, errors.Join(err, c.observeFailure(job.lease.Done(), "worker lease cleanup", &job))
 }
 
-func (c *Coordinator) completeDispatchWithWake(deliveryID string, err error, disposition DispatchDisposition, wakeVersion uint64) {
+func (c *Coordinator) completeDispatchWithWake(deliveryID string, err error, disposition DispatchDisposition, wakeVersion uint64, lease ...*worklifetime.Lease) {
 	c.mu.Lock()
 	_, reserved := c.reserved[deliveryID]
 	delete(c.reserved, deliveryID)
 	wake := c.dispatchResultWakeLocked(err, disposition == DispatchDeferred, wakeVersion)
+	if len(lease) != 0 {
+		delete(c.dispatchFailures, lease[0])
+	}
+	reporting, runCtx := c.reportingStop, c.runContext
 	// The return wake may have been handled before the losing job cleared its reservation.
 	if reserved && err == nil && c.workerFailure == nil && !c.retired && disposition == DispatchAlreadyOwned {
 		wake = wake || c.entries[deliveryID].state == ownershipCoordinator
 	}
 	c.mu.Unlock()
+	c.signalFailure(runCtx, err, reporting)
 	if wake {
 		c.notify()
+	}
+}
+
+func (c *Coordinator) signalFailure(ctx context.Context, err error, report bool) {
+	if report && err != nil && c.earlyFailure != nil {
+		c.earlyFailure(ctx, err)
 	}
 }
 
