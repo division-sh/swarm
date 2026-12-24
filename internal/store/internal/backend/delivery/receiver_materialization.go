@@ -8,6 +8,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	eventrecordpostgres "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/postgres"
 	eventrecordsqlite "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/sqlite"
 	"github.com/division-sh/swarm/internal/store/internal/backend/runstate"
@@ -34,6 +35,9 @@ func (a *Adapter) materializationEvent(ctx context.Context, q queryer, eventID s
 
 func (a *Adapter) materializationReady(ctx context.Context, q queryer, record deliveryRecord, claimTx *sql.Tx) (bool, error) {
 	ready, err := a.creatingPredecessorReady(ctx, q, record)
+	if earlierDeliveryLife(err, record.Route.Target) {
+		ready, err = true, nil
+	}
 	if err != nil || !ready {
 		return ready, err
 	}
@@ -72,6 +76,9 @@ func (a *Adapter) materializedReceiverExecutionReady(ctx context.Context, q quer
 		return false, fmt.Errorf("receiver execution admission requires its transactional owner")
 	}
 	materialized, err := a.receiverMaterialized(ctx, tx, record.Route)
+	if earlierDeliveryLife(err, record.Route.Initialization.ConstructionTarget()) {
+		materialized, err = true, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -79,6 +86,22 @@ func (a *Adapter) materializedReceiverExecutionReady(ctx context.Context, q quer
 		return false, fmt.Errorf("receiver construction receipt has no exact persisted target")
 	}
 	return a.receiverExecution.ReceiverExecutionReadyTx(ctx, tx, record.Route, record.Authority, claimTx != nil)
+}
+
+// An earlier life is a receiver refusal, not a damaged delivery. Continue
+// through the ordinary execution fences so the receiver can settle its claim.
+func earlierDeliveryLife(err error, target events.DeliveryTargetOwnership) bool {
+	return failures.OnlyBranches(err, func(branch error) bool {
+		f, ok := failures.EnvelopeFromError(branch)
+		if !ok || f.Class != failures.ClassStaleArrival || f.Detail.Code != "instance_restarted" ||
+			f.Component != "flow-instance" || f.Operation != "admit" {
+			return false
+		}
+		path, _ := f.Detail.Attributes["flow_instance"].(string)
+		life, _ := f.Detail.Attributes["life"].(int64)
+		current, _ := f.Detail.Attributes["current_life"].(int64)
+		return path != "" && path == target.Route().FlowInstance && life == target.Life() && life > 0 && current > life
+	})
 }
 
 func (a *Adapter) receiverMaterialized(ctx context.Context, tx *sql.Tx, route events.DeliveryRoute) (bool, error) {
