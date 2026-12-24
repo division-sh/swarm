@@ -17,20 +17,21 @@ func TestPausedLandingRemovedStageRefusesSourceUpgradeBothStores(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			base := goldenReleaseRoot(t)
 			source := filepath.Join(base, "contracts")
-			writeStage := func(stage, approval string) {
+			copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "internal/releasee2e/testdata/full_lifecycle/standing_telegram/telegram"), filepath.Join(source, "telegram"))
+			writeStage := func(stage, approval, rejection string) {
 				writeReleaseFile(t, filepath.Join(source, "schema.yaml"), "stages:\n  "+stage+`: {}
   review:
     gate:
       decision: review_note
       outcomes:
         approve: {advances_to: `+approval+`}
-        reject: {advances_to: done}
+        reject: {advances_to: `+rejection+`}
   done: {final: true}
   accepted: {final: true}
 inputs: [probe.seed, probe.review]
 `)
 			}
-			writeStage("pending", "done")
+			writeStage("pending", "done", "accepted")
 			for name, content := range map[string]string{
 				"manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
 				"events.yaml":   "probe.seed:\n  note: text\nprobe.review:\n",
@@ -91,7 +92,7 @@ inputs: [probe.seed, probe.review]
 			if err := first.stopAndWait(12 * time.Second); err != nil {
 				t.Fatal(err)
 			}
-			writeStage("other", "done")
+			writeStage("other", "done", "accepted")
 			refused := func(err error, output string) {
 				if err == nil || !strings.Contains(output, "run "+run+" instance ") ||
 					!strings.Contains(output, "stage_removed (pending) at schema.yaml:1:") {
@@ -120,7 +121,7 @@ inputs: [probe.seed, probe.review]
 			if !intact {
 				t.Fatal("refusal changed the paused landing run or its source")
 			}
-			writeStage("pending", "done")
+			writeStage("pending", "done", "accepted")
 			restored := ready()
 			if err := restored.rpc.call(ctx, "run.continue", map[string]any{"run_id": run, "idempotency_key": "continue-stage"}, new(map[string]any)); err != nil {
 				t.Fatal(err)
@@ -138,7 +139,7 @@ inputs: [probe.seed, probe.review]
 			if err := restored.stopAndWait(12 * time.Second); err != nil {
 				t.Fatal(err)
 			}
-			writeStage("pending", "accepted")
+			writeStage("pending", "accepted", "done")
 			verify = runReleaseCommand(t, goldenStartupTimeout, base, env, "", binary, "verify", source, "--config", config)
 			if verify.err != nil {
 				t.Fatalf("compatible gate update was refused: %v\n%s", verify.err, verify.output)
