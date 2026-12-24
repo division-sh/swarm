@@ -15,6 +15,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"github.com/division-sh/swarm/internal/runtime/startupownership"
 	"github.com/division-sh/swarm/internal/store/storetest"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/google/uuid"
@@ -29,8 +30,52 @@ func TestIssue642RowsBatchForkSettlesEveryPendingFeedBothStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			f := newDeploymentResourceFixtureWithSource(t, backend, semanticview.Wrap(bundle))
-			// Close ordinary issuance before publishing. The fork uses its own selected executor.
-			f.runtime.fanOutServing.Close()
+			ordinaryGrant, err := f.runtime.contextRuntime.CurrentStartupGrantEvidence()
+			if err != nil {
+				t.Fatal(err)
+			}
+			serving := f.runtime.fanOutServing
+			type scanObservation struct {
+				candidate startupownership.FanOutCandidate
+				err       error
+			}
+			parked := make(chan error, 1)
+			handover := make(chan struct{})
+			firstChildScan := make(chan scanObservation, 1)
+			defer func() {
+				select {
+				case <-handover:
+				default:
+					close(handover)
+				}
+				serving.SetTestScanObserver(nil)
+			}()
+			// Park after a completed empty read, outside the store transaction. The
+			// ordinary registration stays live, but no scan can issue the batch yet.
+			serving.SetTestScanObserver(func(candidate startupownership.FanOutCandidate, found bool, err error) {
+				select {
+				case <-handover:
+					if found || err != nil {
+						firstChildScan <- scanObservation{candidate, err}
+						serving.SetTestScanObserver(nil)
+					}
+				default:
+					if found && err == nil {
+						err = fmt.Errorf("expected an empty scan before publishing the rows batch: %+v", candidate)
+					}
+					parked <- err
+					<-handover
+				}
+			})
+			serving.Wake()
+			select {
+			case err := <-parked:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("fan-out selector did not reach the empty scan before publication")
+			}
 			source, batch := uuid.NewString(), uuid.NewString()
 			prepareDeploymentRowsFixtureRun(t, f, source, ".")
 			live, found, err := f.selected.(runlifecycle.LiveRunReader).LoadLiveRun(f.ctx, runlifecycle.LiveRunScope{FlowPath: "."})
@@ -79,7 +124,20 @@ func TestIssue642RowsBatchForkSettlesEveryPendingFeedBothStores(t *testing.T) {
 			if len(rpcErr) != 0 || result.ForkRunID == "" || result.ForkRunID == source || result.ForkRevision != plan.ForkPoint.Revision {
 				t.Fatalf("served rows batch fork: %+v error=%s", result, rpcErr)
 			}
+			owed, err := f.selected.ReadFanOutSettlement(f.ctx, result.ForkRunID, time.Now().UTC())
+			if result.ForkRunStatus != runfork.RunForkLiveStatus || err != nil || owed.Open != 2 || owed.Owed != 2 || owed.Blocked != 0 || owed.Unsettled != 0 {
+				t.Fatalf("before first issuing scan: fork=%+v settlement=%+v err=%v", result, owed, err)
+			}
+			close(handover)
 			waitNotifyAllChildrenRuntimeWithin(t, f.runtime, result.ForkRunID, 30*time.Second)
+			select {
+			case scan := <-firstChildScan:
+				if scan.err != nil || scan.candidate.GrantID != ordinaryGrant.GrantID || scan.candidate.Key.RunID != result.ForkRunID || scan.candidate.Key.DeploymentFeedID == "" {
+					t.Fatalf("first issuing scan must select a child feed under the ordinary grant: %+v err=%v", scan.candidate, scan.err)
+				}
+			default:
+				t.Fatal("missing first ordinary fan-out scan after handover")
+			}
 			outcomes, err := storetest.ReadFanOutPublishedOutcomeStorage(f.ctx, f.selected, result.ForkRunID)
 			if err != nil || len(outcomes) != 2 {
 				t.Fatalf("batch child committed outcomes: %+v err=%v", outcomes, err)
