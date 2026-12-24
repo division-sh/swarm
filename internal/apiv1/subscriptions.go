@@ -33,6 +33,7 @@ type SubscriptionRuntimeOptions struct {
 }
 
 type SubscriptionRuntime struct {
+	ingressStatus   func(context.Context) (string, bool, error)
 	now             func() time.Time
 	ready           func() bool
 	database        Pinger
@@ -140,6 +141,7 @@ func OperatorSubscriptions(opts SubscriptionOptions, overrides ...SubscriptionRu
 		ready = func() bool { return false }
 	}
 	out := &SubscriptionRuntime{
+		ingressStatus:   opts.IngressStatus,
 		now:             now,
 		ready:           ready,
 		database:        opts.Database,
@@ -403,7 +405,7 @@ func (r *SubscriptionRuntime) newOwnedSubscriptionWork(session *webSocketSession
 }
 
 func (r *SubscriptionRuntime) runHealthSubscription(ctx context.Context, session *webSocketSession, subscriptionID string) {
-	if !session.notify(subscriptionID, operatorHealthSnapshot(ctx, r.ready, r.database, r.publication, r.posture)) {
+	if !session.notify(subscriptionID, operatorHealthSnapshot(ctx, r.ready, r.database, r.publication, r.posture, r.ingressStatus)) {
 		return
 	}
 	ticker := time.NewTicker(r.healthInterval)
@@ -413,7 +415,7 @@ func (r *SubscriptionRuntime) runHealthSubscription(ctx context.Context, session
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !session.notify(subscriptionID, operatorHealthSnapshot(ctx, r.ready, r.database, r.publication, r.posture)) {
+			if !session.notify(subscriptionID, operatorHealthSnapshot(ctx, r.ready, r.database, r.publication, r.posture, r.ingressStatus)) {
 				return
 			}
 		}
@@ -677,7 +679,7 @@ func advanceRuntimeLogSubscriptionSince(state *runtimeLogSubscriptionState, late
 	state.since = &value
 }
 
-func operatorHealthSnapshot(ctx context.Context, ready func() bool, database Pinger, publication RuntimePublicationReader, posture executionposture.Posture) healthCheckResult {
+func operatorHealthSnapshot(ctx context.Context, ready func() bool, database Pinger, publication RuntimePublicationReader, posture executionposture.Posture, ingressStatus func(context.Context) (string, bool, error)) healthCheckResult {
 	runtimeOK := false
 	if ready != nil {
 		runtimeOK = ready()
@@ -694,13 +696,22 @@ func operatorHealthSnapshot(ctx context.Context, ready func() bool, database Pin
 	if database != nil {
 		dbOK = database.Ping(ctx) == nil
 	}
+	var reason string
+	var restart bool
+	if dbOK && ingressStatus != nil {
+		var err error
+		reason, restart, err = ingressStatus(ctx)
+		dbOK = err == nil
+	}
 	return healthCheckResult{
-		Alive:            true,
-		Ready:            runtimeOK && dbOK,
-		DBOK:             dbOK,
-		RuntimeOK:        runtimeOK,
-		ExecutionPosture: posture,
-		Bundle:           bundle,
+		IngressPauseReason: reason,
+		RestartRequired:    restart,
+		Alive:              true,
+		Ready:              runtimeOK && dbOK,
+		DBOK:               dbOK,
+		RuntimeOK:          runtimeOK,
+		ExecutionPosture:   posture,
+		Bundle:             bundle,
 	}
 }
 

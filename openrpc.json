@@ -13166,7 +13166,7 @@
     },
     {
       "name": "runtime.resume",
-      "description": "Resume runtime ingress. Queued event-producing ingress becomes eligible for normal EventBus dispatch exactly once through canonical delivery/idempotency owners.",
+      "description": "Resume runtime ingress. Queued event-producing ingress becomes eligible for normal EventBus dispatch exactly once through canonical delivery/idempotency owners. If the server started paused or a provider rejected a key or exhausted its credit on this server, the pause is lifted but work waits for the next start.",
       "params": [
         {
           "name": "idempotency_key",
@@ -13180,7 +13180,7 @@
         "name": "result",
         "required": true,
         "schema": {
-          "$ref": "#/components/schemas/OkResult"
+          "$ref": "#/components/schemas/RuntimeResumeResult"
         }
       },
       "errors": [
@@ -21434,7 +21434,16 @@
             ],
             "type": "string"
           },
+          "ingress_pause_reason": {
+            "description": "Present while runtime ingress is paused.",
+            "type": "string"
+          },
           "ready": {
+            "type": "boolean"
+          },
+          "restart_required": {
+            "const": true,
+            "description": "Present after resume when dispatch still awaits the next start.",
             "type": "boolean"
           },
           "runtime_ok": {
@@ -24068,6 +24077,23 @@
           "cleanup",
           "containers",
           "partial_failure"
+        ],
+        "type": "object"
+      },
+      "RuntimeResumeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "const": true,
+            "type": "boolean"
+          },
+          "restart_required": {
+            "const": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
         ],
         "type": "object"
       },

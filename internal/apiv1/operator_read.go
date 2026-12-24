@@ -44,12 +44,14 @@ type healthPingResult struct {
 }
 
 type healthCheckResult struct {
-	Alive            bool                            `json:"alive"`
-	Ready            bool                            `json:"ready"`
-	DBOK             bool                            `json:"db_ok"`
-	RuntimeOK        bool                            `json:"runtime_ok"`
-	ExecutionPosture executionposture.Posture        `json:"execution_posture"`
-	Bundle           runtimecontracts.BundleIdentity `json:"bundle"`
+	IngressPauseReason string                          `json:"ingress_pause_reason,omitempty"`
+	RestartRequired    bool                            `json:"restart_required,omitempty"`
+	Alive              bool                            `json:"alive"`
+	Ready              bool                            `json:"ready"`
+	DBOK               bool                            `json:"db_ok"`
+	RuntimeOK          bool                            `json:"runtime_ok"`
+	ExecutionPosture   executionposture.Posture        `json:"execution_posture"`
+	Bundle             runtimecontracts.BundleIdentity `json:"bundle"`
 }
 
 type RuntimeIdentityResult struct {
@@ -127,7 +129,7 @@ func OperatorHealthHandlers(opts HealthHandlerOptions) map[string]MethodHandler 
 			return healthPingResult{OK: true, TS: now().UTC().Format(time.RFC3339Nano)}, nil
 		},
 		"health.check": func(ctx context.Context, _ Request) (any, error) {
-			return operatorHealthSnapshot(ctx, ready, opts.Database, opts.Publication, opts.ExecutionPosture), nil
+			return operatorHealthSnapshot(ctx, ready, opts.Database, opts.Publication, opts.ExecutionPosture, opts.IngressStatus), nil
 		},
 	}
 }

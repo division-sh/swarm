@@ -2053,47 +2053,54 @@ func (rt *Runtime) prepareStartLocked(ctx context.Context, checked *StartupSourc
 				rt.emitBootProgress(16, "manager_event_loop_start", "FAILED", err.Error())
 				return fmt.Errorf("complete source-scoped dynamic topology: %w", err)
 			}
-			rt.releaseManagerStartupClaims(startCtx, checked, claims)
-			if replayAllowed {
-				startupRecoveryDecision.ManagerRecoveryAttempted = true
-				if _, err := rt.Manager.HydrateForStartup(startCtx); err != nil {
-					rt.recordStartupManagerRecoveryFailure(ctx, &startupRecoveryDecision, err)
-					rt.emitBootProgress(10, "manager_recovery_if_enabled", "FAILED", err.Error())
-					return fmt.Errorf("hydrate manager after dynamic topology completion: %w", err)
-				}
-				rt.emitBootProgress(10, "manager_recovery_if_enabled", "ok", "agent state hydrated after topology completion")
+			if rt.RuntimeIngress.RestartRequired() {
+				rt.emitBootProgress(10, "manager_recovery_if_enabled", "skipped", "runtime ingress paused")
+				rt.emitBootProgress(16, "manager_event_loop_start", "ok", "claims held while paused")
 			} else {
-				rt.emitBootProgress(10, "manager_recovery_if_enabled", "skipped", "startup recovery disabled")
+				rt.releaseManagerStartupClaims(startCtx, checked, claims)
+				if replayAllowed {
+					startupRecoveryDecision.ManagerRecoveryAttempted = true
+					if _, err := rt.Manager.HydrateForStartup(startCtx); err != nil {
+						rt.recordStartupManagerRecoveryFailure(ctx, &startupRecoveryDecision, err)
+						rt.emitBootProgress(10, "manager_recovery_if_enabled", "FAILED", err.Error())
+						return fmt.Errorf("hydrate manager after dynamic topology completion: %w", err)
+					}
+					rt.emitBootProgress(10, "manager_recovery_if_enabled", "ok", "agent state hydrated after topology completion")
+				} else {
+					rt.emitBootProgress(10, "manager_recovery_if_enabled", "skipped", "startup recovery disabled")
+				}
+				recovery := rt.recoverManagedExecution(startCtx, replayAllowed)
+				startupRecoveryDecision.ManagerReplayCount = recovery.ReplaySummary.ReplayedCount
+				startupRecoveryDecision.ManagerSkipCount = recovery.ReplaySummary.SkippedCount
+				startupRecoveryDecision.ManagerDropCount = recovery.ReplaySummary.DroppedCount
+				if recovery.ReplayErr != nil {
+					rt.recordStartupManagerRecoveryFailure(ctx, &startupRecoveryDecision, recovery.ReplayErr)
+					rt.logStartupRecoveryDecision(ctx, startupRecoveryDecision)
+					rt.emitBootProgress(16, "manager_event_loop_start", "FAILED", recovery.ReplayErr.Error())
+					return fmt.Errorf("recover pipeline obligations before delivery enumeration: %w", recovery.ReplayErr)
+				}
+				if err := rt.startAndSynchronizeDeliveryContinuations(startCtx); err != nil {
+					rt.emitBootProgress(16, "manager_event_loop_start", "FAILED", err.Error())
+					return fmt.Errorf("start and converge delivery continuations after recovery: %w", err)
+				}
+				rt.emitBootProgress(16, "manager_event_loop_start", "ok", "")
 			}
-			recovery := rt.recoverManagedExecution(startCtx, replayAllowed)
-			startupRecoveryDecision.ManagerReplayCount = recovery.ReplaySummary.ReplayedCount
-			startupRecoveryDecision.ManagerSkipCount = recovery.ReplaySummary.SkippedCount
-			startupRecoveryDecision.ManagerDropCount = recovery.ReplaySummary.DroppedCount
-			if recovery.ReplayErr != nil {
-				rt.recordStartupManagerRecoveryFailure(ctx, &startupRecoveryDecision, recovery.ReplayErr)
-				rt.logStartupRecoveryDecision(ctx, startupRecoveryDecision)
-				rt.emitBootProgress(16, "manager_event_loop_start", "FAILED", recovery.ReplayErr.Error())
-				return fmt.Errorf("recover pipeline obligations before delivery enumeration: %w", recovery.ReplayErr)
-			}
-			if err := rt.startAndSynchronizeDeliveryContinuations(startCtx); err != nil {
-				rt.emitBootProgress(16, "manager_event_loop_start", "FAILED", err.Error())
-				return fmt.Errorf("start and converge delivery continuations after recovery: %w", err)
-			}
-			rt.emitBootProgress(16, "manager_event_loop_start", "ok", "")
 		} else {
 			rt.emitBootProgress(16, "manager_event_loop_start", "skipped", "manager unavailable")
 		}
-		if err := rt.releaseAutonomousStartupProducers(ctx, startCtx, skipPersistentStartupRecovery, &startupRecoveryDecision); err != nil {
-			return err
+		if !rt.RuntimeIngress.RestartRequired() {
+			if err := rt.releaseAutonomousStartupProducers(ctx, startCtx, skipPersistentStartupRecovery, &startupRecoveryDecision); err != nil {
+				return err
+			}
 		}
-		if rt.Bus != nil {
+		if rt.Bus != nil && !rt.RuntimeIngress.RestartRequired() {
 			if err := rt.startOutboxSweeper(startCtx); err != nil {
 				rt.emitBootProgress(17, "outbox_sweeper", "FAILED", err.Error())
 				return err
 			}
 			rt.emitBootProgress(17, "outbox_sweeper", "started", "")
 		} else {
-			rt.emitBootProgress(17, "outbox_sweeper", "skipped", "event bus unavailable")
+			rt.emitBootProgress(17, "outbox_sweeper", "skipped", "event bus unavailable or runtime paused")
 		}
 		rt.logStartupRecoveryDecision(ctx, startupRecoveryDecision)
 		var bootCheck <-chan *worklifetime.EventDelivery
