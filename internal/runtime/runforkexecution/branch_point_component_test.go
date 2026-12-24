@@ -311,6 +311,7 @@ func proveSelectedEndingContention(t *testing.T, attachment *q1BranchPointAttach
 		if ack, err := attachment.container.failJoined(cleanup, cause); err != nil || !ack {
 			t.Fatalf("executor did not settle before ending: ack=%t err=%v", ack, err)
 		}
+		attachment.closed = true // The registered preparation cleanup still owns local resources.
 		wantExecutor = "closed"
 	}
 	initial, err := storetest.ReadSelectedExecutionStorage(ctx, store, child)
@@ -336,7 +337,7 @@ func proveSelectedEndingContention(t *testing.T, attachment *q1BranchPointAttach
 	if err := storetest.WithPostgresForkEndingContention(ctx, store, child, first, second, func() {
 		committed = q1ComponentSnapshot(t, store)
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("contention proof: %v; ending=%v activation=%v", err, endingErr, activationErr)
 	}
 	if !reflect.DeepEqual(committed, q1ComponentSnapshot(t, store)) {
 		t.Fatal("losing native transaction changed the winner's committed storage")
