@@ -29356,7 +29356,7 @@ cli_specification:
           - remote server build date
           - server-local bundle path
     hive:
-      command: swarm hive [--category <folder>] [--json|--quiet]
+      command: swarm hive [query...] [--category <folder>] [--json|--quiet]
       group: author_validate
       tier: must_have
       owner: internal/cliapp
@@ -29365,6 +29365,8 @@ cli_specification:
         requires no network; the published list reads only the fixed branch head and index at that commit. Incompatible
         entries remain listed with the platform ranges they need. An unreachable Hive yields an incomplete built-in
         list and nonzero exit; a broken index never yields partial published entries.
+        Search narrows by category first, then matches every word case-insensitively against the entry name, category,
+        description, events or tools. Results retain list order and require no additional reads.
     import_pack:
       command: swarm import <name> [--flow <path>] [--json|--quiet]
       group: author_validate

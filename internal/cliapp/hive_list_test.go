@@ -61,8 +61,8 @@ func TestHiveListPublishedAndBuiltIn(t *testing.T) {
 	code, out, errOut := runPacksCommand(t, t.TempDir(), "hive", "--category", "automation", "--json")
 	var got hiveList
 	want := hiveList{Complete: true, Entries: []hiveListRow{
-		{"a-ordinary", "provider", "1.0.0", "automation", "Processes invoices", nil},
-		{"z-new", "flow", "1.0.0", "automation", "Processes invoices", []string{">=999.0.0"}},
+		{Name: "a-ordinary", Type: "provider", Version: "1.0.0", Category: "automation", Description: "Processes invoices"},
+		{Name: "z-new", Type: "flow", Version: "1.0.0", Category: "automation", Description: "Processes invoices", Needs: []string{">=999.0.0"}},
 	}}
 	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 0 || errOut != "" || *reads != 2 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("exit=%d reads=%d stdout=%q stderr=%q decode=%v", code, *reads, out, errOut, err)

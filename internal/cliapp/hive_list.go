@@ -9,9 +9,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/division-sh/swarm/internal/cli/argcount"
+	"github.com/division-sh/swarm/internal/packadmission"
 	"github.com/division-sh/swarm/internal/packartifact"
 	"github.com/division-sh/swarm/internal/platform"
+	"github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/spf13/cobra"
 )
 
@@ -38,34 +39,37 @@ type hiveListRow struct {
 	Category    string   `json:"category"`
 	Description string   `json:"description"`
 	Needs       []string `json:"needs_platform,omitempty"`
+	facts       packartifact.PackageFacts
 }
 
 type hiveList struct {
 	Complete bool          `json:"complete"`
 	Entries  []hiveListRow `json:"entries"`
 	Warning  string        `json:"warning,omitempty"`
+	Message  string        `json:"message,omitempty"`
 }
 
 func newHiveCommand() *cobra.Command {
 	var output cliOutputOptions
 	var category string
 	cmd := &cobra.Command{
-		Use:   "hive",
-		Short: "Browse flows and providers.",
-		Args:  argcount.ExactArgs(0),
-		RunE:  func(cmd *cobra.Command, _ []string) error { return runHiveList(cmd, output, category) },
+		Use:   "hive [query...]",
+		Short: "Browse or search flows and providers.",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runHiveList(cmd, output, category, strings.TrimSpace(strings.Join(args, " ")))
+		},
 	}
 	cmd.Flags().StringVar(&category, "category", "", "Show only entries in this category")
 	bindCLIOutputFlags(cmd, &output)
 	return cmd
 }
 
-func runHiveList(cmd *cobra.Command, opts cliOutputOptions, category string) error {
+func runHiveList(cmd *cobra.Command, opts cliOutputOptions, category, query string) error {
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	if err := opts.validate(); err != nil {
 		return returnCLIValidationError(errOut, err)
 	}
-	list, err := readHiveList(cmd.Context(), category)
+	list, err := readHiveList(cmd.Context(), category, query)
 	if err != nil {
 		return returnCLIValidationError(errOut, err)
 	}
@@ -78,23 +82,25 @@ func runHiveList(cmd *cobra.Command, opts cliOutputOptions, category string) err
 	return commandExitError{code: CLIExitValidation}
 }
 
-func readHiveList(ctx context.Context, category string) (hiveList, error) {
+func readHiveList(ctx context.Context, category, query string) (hiveList, error) {
 	spec, err := packagePlatformSpec()
 	if err != nil {
 		return hiveList{}, err
 	}
 	version := spec.Platform.Version
-	entries, err := builtInHiveRows(version)
+	entries, err := builtInHiveRows(spec, query != "")
 	if err != nil {
 		return hiveList{}, err
 	}
 	list := hiveList{Complete: true, Entries: entries}
-	if category != hiveBuiltInCategory {
+	var cause string
+	if category != hiveBuiltInCategory && !(category == "" && list.exact(query) >= 0) {
 		catalog, err := packartifact.ReadHiveCatalog(ctx)
 		var unavailable *packartifact.HiveFetchError
 		if errors.As(err, &unavailable) {
 			list.Complete = false
-			list.Warning = fmt.Sprintf("The Hive could not be reached (%s). Only built-in entries are shown.", unavailable.Cause())
+			cause = unavailable.Cause()
+			list.Warning = fmt.Sprintf("The Hive could not be reached (%s). Only built-in entries are shown.", cause)
 		} else if err != nil {
 			return hiveList{}, err
 		} else if err := list.addPublished(catalog, version); err != nil {
@@ -105,8 +111,14 @@ func readHiveList(ctx context.Context, category string) (hiveList, error) {
 		return cmp.Or(cmp.Compare(a.Category, b.Category), cmp.Compare(a.Name, b.Name))
 	})
 	if list.Complete && category != "" {
-		return list.inCategory(category)
+		list, err = list.inCategory(category)
+		if err != nil {
+			return hiveList{}, err
+		}
+	} else if !list.Complete && category != "" && query != "" {
+		list.Entries = list.Entries[:0] // None of the fallback built-ins are in that remote category.
 	}
+	list.search(query, cause)
 	return list, nil
 }
 
@@ -119,7 +131,7 @@ func (list *hiveList) addPublished(catalog packartifact.HiveCatalog, version str
 		if _, provider := hiveBuiltInProviderDescriptions[entry.Name]; provider || admittedArchetypes[entry.Name].Files != nil {
 			return fmt.Errorf("Hive entry %q is already built in", entry.Name)
 		}
-		row := hiveListRow{Name: entry.Name, Type: entry.Type, Version: entry.Version, Category: entry.Category(), Description: entry.Description}
+		row := hiveListRow{Name: entry.Name, Type: entry.Type, Version: entry.Version, Category: entry.Category(), Description: entry.Description, facts: entry.PackageFacts}
 		for _, required := range entry.PlatformVersions {
 			if platform.ValidateProductPlatformVersion(required, version) != nil && !slices.Contains(row.Needs, required) {
 				row.Needs = append(row.Needs, required)
@@ -146,7 +158,8 @@ func (list hiveList) inCategory(category string) (hiveList, error) {
 	return list, nil
 }
 
-func builtInHiveRows(version string) ([]hiveListRow, error) {
+func builtInHiveRows(spec contracts.PlatformSpecDocument, withFacts bool) ([]hiveListRow, error) {
+	version := spec.Platform.Version
 	base, err := packartifact.LoadEmbeddedPlatformPackInventory(version)
 	if err != nil {
 		return nil, err
@@ -157,14 +170,30 @@ func builtInHiveRows(version string) ([]hiveListRow, error) {
 		if description == "" {
 			return nil, fmt.Errorf("missing Hive description for built-in provider %q", entry.ID())
 		}
-		rows = append(rows, hiveListRow{entry.ID(), "provider", entry.Version(), hiveBuiltInCategory, description, nil})
+		row := hiveListRow{Name: entry.ID(), Type: "provider", Version: entry.Version(), Category: hiveBuiltInCategory, Description: description}
+		if withFacts {
+			pkg, _, err := base.EmbeddedPackage(entry.ID())
+			if err != nil {
+				return nil, err
+			}
+			if row.facts, _, err = packadmission.PackageDeclarations(pkg, spec); err != nil {
+				return nil, err
+			}
+		}
+		rows = append(rows, row)
 	}
 	for name, source := range admittedArchetypes {
 		pkg, err := captureArchetype(name, source, base, version)
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows, hiveListRow{name, "flow", pkg.Manifest().Version, hiveBuiltInCategory, source.Description, nil})
+		row := hiveListRow{Name: name, Type: "flow", Version: pkg.Manifest().Version, Category: hiveBuiltInCategory, Description: source.Description}
+		if withFacts {
+			if row.facts, _, err = packadmission.PackageDeclarations(pkg, spec); err != nil {
+				return nil, err
+			}
+		}
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
@@ -184,6 +213,9 @@ func (list hiveList) writeText(out io.Writer) {
 	}
 	if !list.Complete {
 		fmt.Fprintln(out, list.Warning)
+	}
+	if list.Message != "" {
+		fmt.Fprintln(out, list.Message)
 	}
 }
 

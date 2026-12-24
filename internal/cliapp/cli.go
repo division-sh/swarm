@@ -94,7 +94,11 @@ func executeRootCommandAtInvocation(ctx context.Context, root InvocationRoot, ar
 			return exit.code
 		}
 		if errOut != nil {
-			fmt.Fprintln(errOut, err)
+			if len(args) > 0 && args[0] == "search" && strings.HasPrefix(err.Error(), `unknown command "search" for "swarm"`) {
+				fmt.Fprintln(errOut, strings.TrimSpace(`Unknown command "search". To look for flows and providers: swarm hive `+strings.Join(args[1:], " ")))
+			} else {
+				fmt.Fprintln(errOut, err)
+			}
 		}
 		return 2
 	}
