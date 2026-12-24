@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/division-sh/swarm/internal/packmodel"
 	"github.com/division-sh/swarm/internal/sourceartifact"
@@ -185,8 +186,9 @@ func existingPackageError(transaction *projectPackTransaction, pkg Package) erro
 			backup = fmt.Sprintf("%s-%d", prefix, index)
 		}
 		if _, err := writer.Lstat(backup); errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s. To compare copies: mkdir -p .swarm && mv %s %s && swarm import %s && diff -r %s %s",
-				detail, name, backup, name, backup, name)
+			root := "'" + strings.ReplaceAll(transaction.stateRoot, "'", "'\\''") + "'"
+			return fmt.Errorf("%s. To compare copies: (cd %s && mkdir -p .swarm && mv %s %s && swarm import %s && diff -r %s %s)",
+				detail, root, name, backup, name, backup, name)
 		} else if err != nil {
 			break
 		}
