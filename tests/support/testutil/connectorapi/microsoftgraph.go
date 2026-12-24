@@ -16,6 +16,8 @@ type MicrosoftGraph struct {
 	Calls         atomic.Int64
 	RefreshTokens []string
 	SideEffects   chan Call
+	// DropToken drops the connection of the next token request.
+	DropToken atomic.Bool
 }
 
 func NewMicrosoftGraph(t testing.TB) *MicrosoftGraph {
@@ -29,6 +31,9 @@ func NewMicrosoftGraph(t testing.TB) *MicrosoftGraph {
 }
 
 func (fake *MicrosoftGraph) serveToken(w http.ResponseWriter, r *http.Request) {
+	if fake.DropToken.CompareAndSwap(true, false) {
+		panic(http.ErrAbortHandler)
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "bad method", http.StatusMethodNotAllowed)
 		return
@@ -96,7 +101,7 @@ func (fake *MicrosoftGraph) serveMail(w http.ResponseWriter, r *http.Request) {
 	}
 	auth := r.Header.Get("Authorization")
 	subject := graphMessageSubject(body)
-	if auth == "Bearer graph-fresh-token" && subject == "needs 401 refresh" {
+	if auth == "Bearer graph-fresh-token" && strings.HasPrefix(subject, "needs 401 refresh") {
 		w.WriteHeader(http.StatusUnauthorized)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "InvalidAuthenticationToken", "message": "token expired"}})
 		return

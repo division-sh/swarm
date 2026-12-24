@@ -1138,7 +1138,10 @@ func executePreparedActivityHTTPTool(ctx context.Context, prepared preparedActiv
 		parsed = runtimemanagedcredentials.RedactValue(parsed, prepared.secrets...)
 		if prepared.managedAuth != nil && resp.StatusCode == http.StatusUnauthorized && !refreshedAfterUnauthorized {
 			refreshedAfterUnauthorized = true
-			token, record, refreshErr := prepared.managedAuth.TokenSource.Refresh(ctx, prepared.managedAuth.StoreKey)
+			token, record, refreshErr := prepared.managedAuth.TokenSource.Refresh(ctx, prepared.managedAuth.StoreKey, prepared.managedAuth.Token)
+			if failure := runtimemanagedcredentials.InterruptedRenewalFailure(refreshErr, "activity-runtime", "refresh_managed_credential", prepared.toolName, append(prepared.secrets, record.SecretValues()...)...); failure != nil {
+				return nil, failure
+			}
 			if refreshErr != nil {
 				return nil, runtimefailures.Wrap(runtimefailures.ClassAuthenticationNeeded, "managed_credential_refresh_failed", "activity-runtime", "refresh_managed_credential", map[string]any{"auth_kind": "managed_credential", "tool": prepared.toolName}, fmt.Errorf("%s", runtimemanagedcredentials.RedactString(refreshErr.Error(), append(prepared.secrets, record.SecretValues()...)...)))
 			}
@@ -1293,6 +1296,9 @@ func (d pipelineActivityDispatcher) resolveActivityManagedCredential(ctx context
 		TokenRequest:   ref.TokenRequest(),
 		InstallationID: activityManagedCredentialInputValue(intent.Input, ref.InstallationIDInput()),
 	})
+	if failure := runtimemanagedcredentials.InterruptedRenewalFailure(err, "activity-runtime", "access_managed_credential", intent.Tool, record.SecretValues()...); failure != nil {
+		return nil, failure
+	}
 	if err != nil {
 		redacted := fmt.Errorf("%s", runtimemanagedcredentials.RedactString(err.Error(), record.SecretValues()...))
 		return nil, activityAuthenticationFailure(redacted, intent.Tool, "access_managed_credential", "managed_credential")

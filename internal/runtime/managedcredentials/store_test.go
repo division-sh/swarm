@@ -706,7 +706,7 @@ func TestTokenSourceRefreshUsesBasicJSONTokenRequestProfileAndRotatesRefreshToke
 		Status:       StatusConnected,
 	})
 	source := TokenSource{Store: store}
-	token, record, err := source.Refresh(ctx, "notion_oauth")
+	token, record, err := source.Refresh(ctx, "notion_oauth", "expired-access")
 	if err != nil {
 		t.Fatalf("Refresh: %v", err)
 	}
@@ -925,7 +925,7 @@ func TestTokenSourceRefreshFailureFailsClosedAndRedactsSecrets(t *testing.T) {
 		Status:       StatusConnected,
 	})
 	source := TokenSource{Store: store}
-	_, record, err := source.Refresh(ctx, "github")
+	_, record, err := source.Refresh(ctx, "github", "access-secret")
 	if err == nil {
 		t.Fatal("Refresh error = nil, want fail-closed error")
 	}
@@ -973,7 +973,7 @@ func TestTokenSourceRefreshFailurePropagatesFailureStatePersistenceError(t *test
 		err:   errors.New("database locked while writing client-secret and refresh-secret"),
 	}
 	source := TokenSource{Store: store}
-	_, record, err := source.Refresh(ctx, "github")
+	_, record, err := source.Refresh(ctx, "github", "access-secret")
 	if err == nil {
 		t.Fatal("Refresh error = nil, want persistence failure surfaced")
 	}
