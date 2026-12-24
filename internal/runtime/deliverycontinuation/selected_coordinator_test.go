@@ -96,7 +96,9 @@ func TestSelectedQuietPassIncludesLateSibling(t *testing.T) {
 	store := &coordinatorTestStore{pages: []runtimedelivery.ContinuationPage{first, last}}
 	c, err := NewSelected(store, selected, owner, &coordinatorTestDispatcher{}, nil,
 		func(context.Context) error { return nil },
-		func(item runtimedelivery.ContinuationItem) (bool, error) { return item.DeliveryID == node.DeliveryID, nil })
+		func(item runtimedelivery.ContinuationItem) (bool, error) {
+			return item.DeliveryID == node.DeliveryID, nil
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
