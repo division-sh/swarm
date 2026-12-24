@@ -18,6 +18,8 @@ const (
 	forkWorkFailed           = "Swarm could not finish the required work before activation"
 	ForkIssueExecutor        = "Swarm could not prepare the fork's executor"
 	ForkClaimExecutor        = "Swarm could not claim the fork's executor"
+	ForkPrepareChild         = "Swarm could not prepare the copied run"
+	ForkAttachChild          = "Swarm could not attach the copied run to its runtime"
 	ForkPublishInput         = "Swarm could not store the fork's selected input"
 	ForkDispatchInput        = "Swarm could not dispatch the fork's selected input"
 	ForkSettleWork           = "Swarm could not settle the fork's running work"
@@ -104,7 +106,7 @@ func (f ForkOperationFailure) PreactivationReason() (reason string, report bool)
 		switch part {
 		case forkWriterChanged, forkRetirementPending, forkWorkFailed,
 			ForkIssueExecutor, ForkClaimExecutor, ForkPublishInput, ForkDispatchInput, ForkSettleWork, ForkActivateChild,
-			ForkCheckEarlierWork, ForkReleaseRuntime:
+			ForkPrepareChild, ForkAttachChild, ForkCheckEarlierWork, ForkReleaseRuntime:
 			report = true
 		case forkWorkExpired, forkWorkInterrupted:
 		default:
