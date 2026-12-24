@@ -90,14 +90,20 @@ func TestOperatorChannelCLIUsesAuthenticatedAPIAndExactSelectors(t *testing.T) {
 	})
 	t.Run("deployment idle hints", func(t *testing.T) {
 		for _, linked := range []bool{false, true} {
+			status := channelonboarding.AccountStatus{Provider: "whatsapp", Account: "+15550100123", State: "registered", Linked: linked}
 			var out bytes.Buffer
-			writeDeploymentAccountStatus(&out, channelonboarding.AccountStatus{Provider: "whatsapp", Account: "+15550100123", State: "registered", Linked: linked})
+			writeDeploymentAccountStatus(&out, status, deploymentAccountStatusHint)
 			want := "run swarm channel connect whatsapp"
 			if linked {
-				want = "set operator_account in a flow's policy.yaml; Telegram and WhatsApp receive live"
+				want = "no flow receives on it; set operator_account in a flow's policy.yaml; Telegram and WhatsApp receive live. A flow that only sends may use another name: see its README."
 			}
 			if !strings.Contains(out.String(), "idle") || !strings.Contains(out.String(), want) {
 				t.Fatal("idle account omitted the linking or flow step", linked, out.String())
+			}
+			out.Reset()
+			writeDeploymentAccountStatus(&out, status, deploymentAccountReceiveHint)
+			if strings.Contains(out.String(), "no flow receives on it") || strings.Contains(out.String(), "A flow that only sends") {
+				t.Fatal("status-only wording appeared in the list", out.String())
 			}
 		}
 	})

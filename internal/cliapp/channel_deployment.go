@@ -644,7 +644,7 @@ func runDeploymentChannelList(ctx context.Context, out, errOut io.Writer, opts r
 	return renderCLIOutput(out, errOut, output, map[string]any{"accounts": accounts}, func(w io.Writer) {
 		for _, row := range accounts {
 			if row.Status != nil {
-				writeDeploymentAccountStatus(w, *row.Status)
+				writeDeploymentAccountStatus(w, *row.Status, deploymentAccountReceiveHint)
 				continue
 			}
 			state := "pending"
@@ -697,17 +697,22 @@ func runDeploymentChannelStatus(ctx context.Context, out, errOut io.Writer, prov
 		return returnCLIAPIError(errOut, err, channelErrorClassifier())
 	}
 	return renderCLIOutput(out, errOut, output, status, func(w io.Writer) {
-		writeDeploymentAccountStatus(w, status)
+		writeDeploymentAccountStatus(w, status, deploymentAccountStatusHint)
 	}, func() ([]string, error) { return []string{status.Account}, nil })
 }
 
-func writeDeploymentAccountStatus(w io.Writer, status channelonboarding.AccountStatus) {
+const (
+	deploymentAccountReceiveHint = "set operator_account in a flow's policy.yaml; Telegram and WhatsApp receive live"
+	deploymentAccountStatusHint  = "no flow receives on it; " + deploymentAccountReceiveHint + ". " + sendOnlyChannelAccountHint
+)
+
+func writeDeploymentAccountStatus(w io.Writer, status channelonboarding.AccountStatus, idleLinkedHint string) {
 	role := "idle"
 	if len(status.Holders) == 1 {
 		role = "held by " + status.Holders[0].Flow
 	} else if len(status.Holders) == 0 {
 		if status.Linked {
-			role += " (set operator_account in a flow's policy.yaml; Telegram and WhatsApp receive live)"
+			role += " (" + idleLinkedHint + ")"
 		} else {
 			role += " (run swarm channel connect " + cliSanitizeOneLineValue(status.Provider) + ")"
 		}
