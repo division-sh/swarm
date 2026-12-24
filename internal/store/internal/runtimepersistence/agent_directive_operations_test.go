@@ -1,6 +1,7 @@
 package runtimepersistence
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -27,17 +28,18 @@ import (
 
 const directiveOperationTestRunID = "00000000-0000-0000-0000-000000001000"
 
-func seedDirectiveOperationRun(t *testing.T, ctx context.Context, native agentfixture.Store, db *sql.DB, postgres bool) {
+func seedDirectiveOperationRun(t *testing.T, ctx context.Context, native agentfixture.Store, db *sql.DB, postgres bool) context.Context {
 	t.Helper()
 	if postgres {
-		requireRunningPostgresRunForTest(t, ctx, db, directiveOperationTestRunID, time.Now().UTC())
+		ctx = requireRunningPostgresRunForTest(t, ctx, db, directiveOperationTestRunID, time.Now().UTC())
 	} else {
-		requireRunningSQLiteRunForTest(t, ctx, db, directiveOperationTestRunID, time.Now().UTC())
+		ctx = requireRunningSQLiteRunForTest(t, ctx, db, directiveOperationTestRunID, time.Now().UTC())
 	}
 	actor := mustTestAgentIdentityForRun(directiveOperationTestRunID, "agent-1", "directive/instance-1")
 	if err := agentfixture.UpsertStatic(t, ctx, native, agentFixtureStaticRecord(t, actor)); err != nil {
 		t.Fatal(err)
 	}
+	return ctx
 }
 
 func TestSQLiteDirectiveOperationOwnsReservationExecutionAndCompletion(t *testing.T) {
@@ -103,6 +105,7 @@ func TestSQLiteDirectiveOperationOwnsReservationExecutionAndCompletion(t *testin
 		t.Fatalf("finalized state = %s", finalized.State)
 	}
 	assertDirectiveOperationCompletionRows(t, store.backend.ConstructionHandle(), reserved.Operation.OperationID, reserved.Operation.DirectiveEventID)
+	assertExactDirectiveProjection(t, store.backend.ConstructionHandle(), finalized)
 	if _, ok, err := store.ReconcileDirectiveOperation(ctx, reserved.Operation.OperationID, now.Add(25*time.Hour), 24*time.Hour); err != nil || ok {
 		t.Fatalf("expired terminal reconciliation ok=%v err=%v, want deleted", ok, err)
 	}
@@ -110,13 +113,14 @@ func TestSQLiteDirectiveOperationOwnsReservationExecutionAndCompletion(t *testin
 	if err != nil || !replacement.Created || replacement.Operation.OperationID == reserved.Operation.OperationID {
 		t.Fatalf("replacement reservation = %#v err=%v", replacement, err)
 	}
+	assertDirectiveReplacement(t, ctx, store, store.backend.ConstructionHandle(), finalized, replacement.Operation, now.Add(25*time.Hour))
 }
 
 func TestSQLiteDirectiveOperationRecoveryNeverReadmitsUncertainExecution(t *testing.T) {
 	ctx := testAuthorActivityContext()
 	store := newBootstrappedSQLiteRuntimeStoreForTest(t)
 	ctx = originalStoreFixtureContext(t, ctx, store)
-	seedDirectiveOperationRun(t, ctx, store, store.backend.ConstructionHandle(), false)
+	ctx = seedDirectiveOperationRun(t, ctx, store, store.backend.ConstructionHandle(), false)
 	now := time.Date(2026, 7, 10, 13, 0, 0, 0, time.UTC)
 
 	executingReq := directiveOperationReservationForTest(t, "00000000-0000-0000-0000-000000001101", "00000000-0000-0000-0000-000000001102", "idem-recovery", "hash-recovery", now)
@@ -280,7 +284,7 @@ func TestSQLiteDirectiveOperationResultPersistenceFailureBecomesIndeterminate(t 
 	ctx := testAuthorActivityContext()
 	store := newBootstrappedSQLiteRuntimeStoreForTest(t)
 	ctx = originalStoreFixtureContext(t, ctx, store)
-	seedDirectiveOperationRun(t, ctx, store, store.backend.ConstructionHandle(), false)
+	ctx = seedDirectiveOperationRun(t, ctx, store, store.backend.ConstructionHandle(), false)
 	now := time.Date(2026, 7, 10, 14, 45, 0, 0, time.UTC)
 	req := directiveOperationReservationForTest(t, "00000000-0000-0000-0000-000000001251", "00000000-0000-0000-0000-000000001252", "result-failure", "result-hash", now)
 	reserved, err := store.ReserveDirectiveOperation(ctx, req)
@@ -370,12 +374,54 @@ func TestPostgresDirectiveOperationOwnsReservationExecutionAndCompletion(t *test
 		t.Fatalf("finalized state = %s", finalized.State)
 	}
 	assertDirectiveOperationCompletionRows(t, db, reserved.Operation.OperationID, reserved.Operation.DirectiveEventID)
+	assertExactDirectiveProjection(t, db, finalized)
 	if _, ok, err := store.ReconcileDirectiveOperation(ctx, reserved.Operation.OperationID, now.Add(25*time.Hour), 24*time.Hour); err != nil || ok {
 		t.Fatalf("expired terminal reconciliation ok=%v err=%v, want deleted", ok, err)
 	}
 	replacement, err := store.ReserveDirectiveOperation(ctx, directiveOperationReservationForTest(t, "00000000-0000-0000-0000-000000001304", "00000000-0000-0000-0000-000000001305", "pg-idem", "pg-hash-after-expiry", now.Add(25*time.Hour)))
 	if err != nil || !replacement.Created || replacement.Operation.OperationID == reserved.Operation.OperationID {
 		t.Fatalf("replacement reservation = %#v err=%v", replacement, err)
+	}
+	assertDirectiveReplacement(t, ctx, store, db, finalized, replacement.Operation, now.Add(25*time.Hour))
+}
+
+func assertDirectiveReplacement(t *testing.T, ctx context.Context, store runtimeagentcontrol.DirectiveOperationStore, db *sql.DB, old, next runtimeagentcontrol.DirectiveOperation, now time.Time) {
+	t.Helper()
+	// Expiring the entry and reserving the new key left the old projection in place.
+	assertExactDirectiveProjection(t, db, old)
+	owner := uuid.NewString()
+	if _, err := admitDirectiveExecutionForTest(t, ctx, store, next.OperationID, owner, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordDirectiveExecuted(ctx, next.OperationID, owner, directiveOperationResponseForTest(next), now); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := store.FinalizeDirectiveSuccess(ctx, next.OperationID, now, time.Hour)
+	if err != nil || !completed.ExpiresAt.Equal(now.Add(time.Hour)) || completed.RequestHash != next.RequestHash ||
+		completed.OperationID != next.OperationID || bytes.Equal(completed.Response, old.Response) {
+		t.Fatalf("replacement completion = %+v, err=%v", completed, err)
+	}
+	assertExactDirectiveProjection(t, db, completed)
+	if _, err := db.Exec(`DELETE FROM api_idempotency WHERE method = 'agent.send_directive'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.FinalizeDirectiveSuccess(ctx, next.OperationID, now.Add(time.Minute), 24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	assertExactDirectiveProjection(t, db, completed)
+}
+
+func assertExactDirectiveProjection(t *testing.T, db *sql.DB, want runtimeagentcontrol.DirectiveOperation) {
+	t.Helper()
+	var hash, id, key string
+	var response []byte
+	var expiryMatches bool
+	err := db.QueryRow(`SELECT request_hash, resource_id, idempotency_key, response, expires_at = $1
+		FROM api_idempotency WHERE method = 'agent.send_directive'`, want.ExpiresAt).Scan(&hash, &id, &key, &response, &expiryMatches)
+	if err != nil || hash != want.RequestHash || id != want.OperationID || key != want.IdempotencyKey ||
+		!bytes.Equal(response, want.Response) || !expiryMatches {
+		t.Fatalf("projection hash=%q id=%q key=%q bytesMatch=%t expiryMatches=%t, want hash=%q id=%q key=%q, err=%v",
+			hash, id, key, bytes.Equal(response, want.Response), expiryMatches, want.RequestHash, want.OperationID, want.IdempotencyKey, err)
 	}
 }
 
@@ -441,7 +487,7 @@ func TestPostgresDirectiveOperationRecoveryNeverReadmitsUncertainExecution(t *te
 	ctx := testAuthorActivityContext()
 	store := admitTestPostgresStore(t, db)
 	ctx = originalStoreFixtureContext(t, ctx, store)
-	seedDirectiveOperationRun(t, ctx, store, db, true)
+	ctx = seedDirectiveOperationRun(t, ctx, store, db, true)
 	now := time.Date(2026, 7, 10, 15, 30, 0, 0, time.UTC)
 
 	executing, err := store.ReserveDirectiveOperation(ctx, directiveOperationReservationForTest(t, "00000000-0000-0000-0000-000000001321", "00000000-0000-0000-0000-000000001322", "pg-recovery", "pg-recovery-hash", now))
@@ -538,7 +584,7 @@ func TestPostgresDirectiveOperationResultPersistenceFailureBecomesIndeterminate(
 	ctx := testAuthorActivityContext()
 	store := admitTestPostgresStore(t, db)
 	ctx = originalStoreFixtureContext(t, ctx, store)
-	seedDirectiveOperationRun(t, ctx, store, db, true)
+	ctx = seedDirectiveOperationRun(t, ctx, store, db, true)
 	now := time.Date(2026, 7, 10, 16, 0, 0, 0, time.UTC)
 	reserved, err := store.ReserveDirectiveOperation(ctx, directiveOperationReservationForTest(t, "00000000-0000-0000-0000-000000001341", "00000000-0000-0000-0000-000000001342", "pg-result-failure", "pg-result-hash", now))
 	if err != nil {
