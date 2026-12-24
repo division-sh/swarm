@@ -10,6 +10,7 @@ type SelectedExecutionStorage struct {
 	Occurrences                 int
 	ExecutionID, TerminalAt     string
 	Generation, FenceGeneration uint64
+	LeaseAbsent                 bool
 }
 
 func ReadSelectedExecutionStorageForTest(ctx context.Context, selected any, runID string) (SelectedExecutionStorage, error) {
@@ -22,9 +23,9 @@ func ReadSelectedExecutionStorageForTest(ctx context.Context, selected any, runI
 	}
 	err := readServedDeliveryObservation(ctx, selected, func(ctx context.Context, tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, `SELECT e.state,r.status,(SELECT COUNT(*) FROM run_fork_selected_contract_runtime_executions WHERE fork_run_id=$1),
-		e.execution_id,COALESCE(CAST(e.terminal_at AS TEXT),''),e.generation,e.fence_generation
+		e.execution_id,COALESCE(CAST(e.terminal_at AS TEXT),''),e.generation,e.fence_generation,e.lease_expires_at IS NULL
 		FROM run_fork_selected_contract_runtime_executions e JOIN runs r ON r.run_id=e.fork_run_id WHERE r.run_id=$1`, runID).
-			Scan(&out.State, &out.RunStatus, &out.Occurrences, &out.ExecutionID, &out.TerminalAt, &out.Generation, &out.FenceGeneration)
+			Scan(&out.State, &out.RunStatus, &out.Occurrences, &out.ExecutionID, &out.TerminalAt, &out.Generation, &out.FenceGeneration, &out.LeaseAbsent)
 	})
 	if err != nil {
 		return SelectedExecutionStorage{}, err

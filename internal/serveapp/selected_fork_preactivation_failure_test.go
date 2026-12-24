@@ -43,8 +43,9 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 	buildSelectedAPICapabilities = func(owner *selectedStoreOwner, req selectedAPICapabilityRequest) (selectedAPICapabilities, error) {
 		caps, err := prior(owner, req)
 		if err == nil {
-			ready.Store(&seat{owner.RuntimeDeps().EventStore, caps.RunForkOperations})
-			caps.RunFork = forkFailureProbe{caps.RunFork, attempts}
+			native := &seat{owner.RuntimeDeps().EventStore, caps.RunForkOperations}
+			ready.Store(native)
+			caps.RunFork = forkFailureProbe{caps.RunFork, attempts, native.store}
 		}
 		return caps, err
 	}
@@ -108,12 +109,15 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 	requireServedRunStatus(t, h.rpcEndpoint(), record.ForkRunID, "cancelled")
 	readExecutor := func() storetest.SelectedExecutionStorage {
 		execution, err := storetest.ReadSelectedExecutionStorage(t.Context(), native.store, record.ForkRunID)
-		if err != nil || execution.State != "closed" || execution.ExecutionID == "" || execution.TerminalAt == "" || execution.Occurrences != 1 {
+		if err != nil || execution.State != "closed" || !execution.LeaseAbsent || execution.ExecutionID == "" || execution.TerminalAt == "" || execution.Occurrences != 1 {
 			t.Fatalf("fork's issued executor was not closed exactly once: %+v, %v", execution, err)
 		}
 		return execution
 	}
 	priorExecutor := readExecutor()
+	if failed.beforeReplyErr != nil || failed.beforeReply != priorExecutor {
+		t.Fatalf("executor was not closed and lease-free before the reply: %+v, %v", failed.beforeReply, failed.beforeReplyErr)
+	}
 	if _, got, code := runServedCLICommand(t, h.endpoint, []string{"control", "continue", seed.RunID}); code != 0 {
 		t.Fatalf("original did not continue: exit=%d, %q", code, got)
 	}
@@ -199,18 +203,25 @@ func proveSelectedForkPreactivationFailure(t *testing.T, backend servedparity.Ba
 }
 
 type forkFailureAttempt struct {
-	id  string
-	err error
+	id             string
+	err            error
+	beforeReply    storetest.SelectedExecutionStorage
+	beforeReplyErr error
 }
 
 type forkFailureProbe struct {
 	apiv1.RunForkExecutor
 	attempts chan<- forkFailureAttempt
+	store    any
 }
 
 func (p forkFailureProbe) ExecuteRunFork(ctx context.Context, req apiv1.RunForkExecutionRequest) (apiv1.RunForkExecutionResult, error) {
 	result, err := p.RunForkExecutor.ExecuteRunFork(ctx, req)
-	p.attempts <- forkFailureAttempt{req.ForkOperation.OperationID, err}
+	attempt := forkFailureAttempt{id: req.ForkOperation.OperationID, err: err}
+	if err != nil && result.ForkRunID != "" {
+		attempt.beforeReply, attempt.beforeReplyErr = storetest.ReadSelectedExecutionStorage(ctx, p.store, result.ForkRunID)
+	}
+	p.attempts <- attempt
 	if err == nil && req.ForkOperation.IdempotencyKey == "fresh-fork" {
 		return apiv1.RunForkExecutionResult{}, errors.New("fixture withheld the activation acknowledgement")
 	}
