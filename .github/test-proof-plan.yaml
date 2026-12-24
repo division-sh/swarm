@@ -1131,7 +1131,6 @@ units:
     run: '^Test(SelectedFork(Receiver.*|Required.*|[KTW].*)|Issue642.*|ServedInterruptedUncalledAgentTurnDeadLettersBothStores)$'
     required_children:
       TestServedInterruptedUncalledAgentTurnDeadLettersBothStores: [sqlite, postgres, sqlite_changed, postgres_changed, sqlite_paused, postgres_paused, sqlite_waiting, postgres_waiting, sqlite_waiting_paused, postgres_waiting_paused, sqlite_retry, postgres_retry, sqlite_retry_paused, postgres_retry_paused, sqlite_retry_readme, postgres_retry_readme, sqlite_retry_readme_paused, postgres_retry_readme_paused, sqlite_retry_other, postgres_retry_other, sqlite_retry_unchanged, postgres_retry_unchanged]
-    required_children:
       TestIssue642OrdinaryTimerForkContinuationBothStores: [sqlite, postgres]
       TestIssue642ArmedTimerKeepsDueAcrossSelectedDelayChangeBothStores: [sqlite/1ms, sqlite/1h, postgres/1ms, postgres/1h]
       TestIssue642OrdinaryTimerStagedActivationBothStores: [sqlite, postgres]

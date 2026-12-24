@@ -249,10 +249,7 @@ func loadProviderCallResumeTx(ctx context.Context, tx *sql.Tx, postgres bool, re
 		return result, fmt.Errorf("provider resume current source, actor or session contradicts its predecessor")
 	}
 	if journal.SourceHash != bundleHash {
-		if req.Authority.Kind == runtimeeffects.AuthorityNormalAgent {
-			return result, runtimefailures.NewDetail("effect_recovery_outcome_unconfirmed", "llm-conversation", "compare_provider_resume", map[string]any{"changed_files": true})
-		}
-		return result, fmt.Errorf("provider resume current source, actor or session contradicts its predecessor")
+		return result, providerResumeSourceMismatch(req.Authority.Kind)
 	}
 	if completed, err := providerResumeDecisionRecordedTx(ctx, tx, !postgres, recovered, *journal, now); err != nil || completed {
 		return result, err
@@ -262,6 +259,13 @@ func loadProviderCallResumeTx(ctx context.Context, tx *sql.Tx, postgres bool, re
 		return result, err
 	}
 	return providerCallRecoveryResult{recovery: runtimeeffects.ProviderCallRecovery{Journal: *journal, Frame: frame, Parent: parent}, found: true}, nil
+}
+
+func providerResumeSourceMismatch(kind runtimeeffects.AuthorityKind) error {
+	if kind == runtimeeffects.AuthorityNormalAgent {
+		return runtimefailures.NewDetail("effect_recovery_outcome_unconfirmed", "llm-conversation", "compare_provider_resume", map[string]any{"changed_files": true})
+	}
+	return fmt.Errorf("provider resume current source, actor or session contradicts its predecessor")
 }
 
 func loadProviderResumePredecessorsTx(ctx context.Context, tx *sql.Tx, postgres bool, claim runtimedelivery.Claim) ([]completionRecoveryAttempt, error) {
