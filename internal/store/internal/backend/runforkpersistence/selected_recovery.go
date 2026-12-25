@@ -107,15 +107,25 @@ func (s *RunForkPostgresOwner) RecoverSelectedFork(ctx context.Context, req runc
 		changes = privaterunlifecycle.ChannelCardChanges{}
 		var recovered runfork.SelectedForkRecoveryResult
 		err := attempt.WithSQL(txctx, func(txctx context.Context, tx *sql.Tx) error {
-			var err error
-			txctx, err = s.PrepareSelectedTurnOwnershipTx(txctx, tx, req.Entry.Binding.ForkRunID)
+			// A fork handed over to live is only read, while its agents already work:
+			// their rows, or its run for update, could end a turn's write. The stored
+			// handover never changes, and it is read again under the run's lock.
+			live, err := sourceadmission.ObserveRetainedLiveHandoff(txctx, tx, req.Entry.Binding.ForkRunID, req.Entry.BundleHash)
+			if err != nil {
+				return err
+			}
+			if live {
+				_, err = sourceadmission.LoadPostgresTx(txctx, tx, req.Entry.Binding.ForkRunID, false, false)
+			} else {
+				txctx, err = s.PrepareSelectedTurnOwnershipTx(txctx, tx, req.Entry.Binding.ForkRunID)
+			}
 			if err != nil {
 				return err
 			}
 			if err := admitSelectedRecoveryTx(txctx, tx, req, false); err != nil {
 				return err
 			}
-			snapshot, err := s.LoadSnapshotTx(txctx, tx, req.Entry.Binding.ForkRunID, true)
+			snapshot, err := s.LoadSnapshotTx(txctx, tx, req.Entry.Binding.ForkRunID, !live)
 			if err != nil {
 				return err
 			}
