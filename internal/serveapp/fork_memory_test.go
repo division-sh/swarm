@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/division-sh/swarm/internal/apiv1"
+	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/runtime/executionposture"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/runforkexecution"
@@ -284,7 +285,16 @@ func TestForkMemoryNoticeBothStores(t *testing.T) {
 						if scenario == "inherited" {
 							publish(first.ForkRunID, "account.asked", "child-first")
 							cut = publish(first.ForkRunID, "account.asked", "child-later")
-							named = "Agents starting without their earlier conversation: clerk (account/a)."
+							var page operatorread.OperatorEventListResult
+							requireServedJSONRPCResult(t, rt.Endpoint, "event.list", map[string]any{"filter": map[string]any{"run_id": first.ForkRunID, "event_name": "account.ready"}}, &page)
+							for _, event := range page.Events {
+								if event.Payload["note"] == "child-first" && len(event.Deliveries) == 1 && event.Deliveries[0].SubscriberID == "clerk" {
+									named = "Agents starting without their earlier conversation: clerk (" + event.Deliveries[0].Target.FlowInstance + ")."
+								}
+							}
+							if named == "" {
+								t.Fatal("missing first customer delivery")
+							}
 							if calls := model.Requests(); len(calls) != 4 || !strings.Contains(string(calls[2].Body), "parent-memory") {
 								t.Fatal("first customer did not continue its conversation")
 							}
