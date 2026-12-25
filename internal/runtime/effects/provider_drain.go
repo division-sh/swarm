@@ -34,6 +34,9 @@ type ProviderAttemptDrainCapture struct {
 	LifecycleTransitionID string
 	CapturedAt            time.Time
 	ExpiresAt             time.Time
+	// Startup: a new process takes the agent over, so nobody renews the claims
+	// of its calls. A running server keeps the check for a valid claim.
+	Startup bool
 }
 
 func (c ProviderAttemptDrainCapture) Validate() error {

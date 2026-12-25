@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,7 +33,43 @@ import (
 const (
 	stoppedRunServeEnv      = "SWARM_TEST_STOPPED_RUN_SERVE"
 	stoppedRunSettlementEnv = "SWARM_TEST_STOPPED_RUN_SETTLEMENT_HOLD"
+	stoppedRunLaunchEnv     = "SWARM_TEST_STOPPED_RUN_LAUNCH_HOLD"
+	stoppedRunLaunchHeld    = "the recorded call is held before it is sent"
 )
+
+// launchHeld holds a recorded model call before it is sent, until the server is
+// killed, or stopped and at the end of its grace, where swarm ends the process.
+// "expired" and "sent" let the message's claim run out, as two minutes would;
+// with "sent" the call goes out.
+type launchHeld struct {
+	runtimeeffects.Store
+	runtimeeffects.TurnLifetimeStore
+	runtimeeffects.ProviderCallResumeStore
+	claim string
+}
+
+func (s launchHeld) MarkExternalAttemptLaunched(ctx context.Context, attempt runtimeeffects.Attempt, at time.Time) (launch runtimeeffects.ExternalAttemptLaunch, err error) {
+	if s.claim == "sent" {
+		if launch, err = s.Store.MarkExternalAttemptLaunched(ctx, attempt, at); err != nil {
+			return launch, err
+		}
+	}
+	if s.claim != "valid" {
+		if err := storetest.ExpireExactDeliveryClaimFault(ctx, s.Store, attempt.Origin.Delivery); err != nil {
+			return launch, err
+		}
+	}
+	if s.claim == "sent" {
+		return launch, nil
+	}
+	stopped := make(chan os.Signal, 1)
+	signal.Notify(stopped, os.Interrupt)
+	fmt.Println(stoppedRunLaunchHeld)
+	<-stopped
+	time.Sleep(time.Second)
+	os.Exit(1)
+	return launch, nil
+}
 
 // settlementHeldAtStop stops the server when an answer comes in, and holds the
 // settlement of that call until the stop lets no accepted work go on, as it
@@ -77,6 +114,15 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 			projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence {
 				p := previous(owner)
 				p.deps.CompletionStore = settlementHeldAtStop{p.deps.CompletionStore, p.deps.CompletionStore.(runtimeeffects.CompletionContinuationStore), t}
+				return p
+			}
+		}
+		if claim := os.Getenv(stoppedRunLaunchEnv); claim != "" {
+			previous := projectRuntimePersistenceForServe
+			projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence {
+				p := previous(owner)
+				effects := p.deps.EffectsStore
+				p.deps.EffectsStore = launchHeld{effects, effects.(runtimeeffects.TurnLifetimeStore), effects.(runtimeeffects.ProviderCallResumeStore), claim}
 				return p
 			}
 		}
@@ -170,11 +216,13 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 					stoppedRunServeEnv+"=1", "SWARM_TEST_INTERNAL_MOCK_LIFECYCLE_REQUEST="+string(request)))
 				endpoint = p.endpoint(t) + "/v1/rpc"
 			}
+			var seen string
 			await := func(what string, done func() bool) {
 				t.Helper()
+				seen = ""
 				for deadline := time.Now().Add(servedEventPublishLifecycleProbeWaitTimeout); !done(); time.Sleep(20 * time.Millisecond) {
 					if time.Now().After(deadline) {
-						t.Fatalf("timed out waiting for %s: model=%d tool=%d answered=%d\n%s", what, models.Load(), tools.Load(), answered.Load(), p.output.String())
+						t.Fatalf("timed out waiting for %s: model=%d tool=%d answered=%d %s\n%s", what, models.Load(), tools.Load(), answered.Load(), seen, p.output.String())
 					}
 				}
 			}
@@ -200,6 +248,7 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 					requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": eventID}, &event)
 					for _, d := range event.Deliveries {
 						if d.Status != "delivered" {
+							seen = fmt.Sprintf("%s: %s %s", d.SubscriberID, d.Status, d.ReasonCode)
 							return false
 						}
 					}
@@ -382,14 +431,82 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 				again(message, models.Load(), paused)
 				stop()
 			}
-			start()
-			message := open(live)
-			if err := p.kill(); err != nil {
-				t.Fatal(err)
+			// The start comes early, or after the message's claim has run out.
+			for _, environment := range [][]string{nil, {stoppedRunLaunchEnv + "=sent"}} {
+				start(environment...)
+				message := open(live)
+				if err := p.kill(); err != nil {
+					t.Fatal(err)
+				}
+				release()
+				again(message, models.Load(), false)
+				stop()
 			}
-			release()
-			again(message, models.Load(), false)
-			stop()
+
+			// The server is killed, or its stop's grace runs out, after the call was
+			// recorded and before it was sent. The start comes early, or after the
+			// message's claim has run out. That message is given up. The ones waiting
+			// behind it are answered.
+			for _, end := range []struct {
+				claim string
+				stop  bool
+			}{{"valid", false}, {"valid", true}, {"expired", false}, {"expired", true}} {
+				claim := fmt.Sprintf("stop=%t, %s", end.stop, end.claim)
+				t.Log("unsent call:", claim)
+				grace = time.Second
+				start(stoppedRunLaunchEnv + "=" + end.claim)
+				grace = 5 * time.Second
+				calls := models.Load()
+				unsent := send(live, "item.agent_hold", "never sent")
+				await("the recorded call", func() bool { return strings.Contains(p.output.String(), stoppedRunLaunchHeld) })
+				waiting := []servedEventPublishRPCResult{send(live, "item.agent_hold", "next customer"), send(live, "item.agent_hold", "one more customer")}
+				// Only the agent's part is open when the server ends.
+				for _, message := range waiting {
+					await("the flow's step", func() bool {
+						var event operatorread.OperatorEventFull
+						requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": message.EventID}, &event)
+						for _, d := range event.Deliveries {
+							if d.SubscriberType == "node" && d.Status == "delivered" {
+								return true
+							}
+						}
+						return false
+					})
+				}
+				if end.stop {
+					if err := p.cmd.Process.Signal(os.Interrupt); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case <-p.exited:
+					case <-time.After(servedEventPublishLifecycleProbeWaitTimeout):
+						t.Fatalf("server did not stop: %s", p.output.String())
+					}
+				} else if err := p.kill(); err != nil {
+					t.Fatal(err)
+				}
+				start()
+				for _, message := range waiting {
+					delivered(message.EventID)
+				}
+				var event operatorread.OperatorEventFull
+				requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": unsent.EventID}, &event)
+				givenUp := 0
+				for _, d := range event.Deliveries {
+					if d.Status == "dead_letter" && d.ReasonCode == "provider_attempt_superseded_before_launch" {
+						givenUp++
+					} else if d.Status != "delivered" {
+						t.Fatalf("%s claim: a delivery is %s %s", claim, d.Status, d.ReasonCode)
+					}
+				}
+				if givenUp != 1 {
+					t.Fatalf("%s claim: the message that was never sent was given up %d times, want 1", claim, givenUp)
+				}
+				if models.Load() != calls+2 || openAttempts(live) != 0 {
+					t.Fatalf("%s claim: model calls=%d want 2, still open=%d", claim, models.Load()-calls, openAttempts(live))
+				}
+				stop()
+			}
 		})
 	}
 }

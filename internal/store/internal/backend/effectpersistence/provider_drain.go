@@ -840,7 +840,7 @@ func captureProviderAttemptDrains(
 		}
 		switch candidate.State {
 		case runtimeeffects.StateAuthorized:
-			if err := abandonPrelaunchProviderAttempt(ctx, tx, mutation, candidate, origin, capture.CapturedAt, postgres, delivery, directives); err != nil {
+			if err := abandonPrelaunchProviderAttempt(ctx, tx, mutation, candidate, origin, capture, postgres, delivery, directives); err != nil {
 				return runtimeeffects.ProviderAttemptDrainCaptureResult{}, err
 			}
 		case runtimeeffects.StateLaunched, runtimeeffects.StateResponseObserved:
@@ -861,11 +861,12 @@ func abandonPrelaunchProviderAttempt(
 	mutation *mutationprotocol.Attempt,
 	candidate providerAttemptDrainCandidate,
 	origin runtimeeffects.CompletionOrigin,
-	now time.Time,
+	capture runtimeeffects.ProviderAttemptDrainCapture,
 	postgres bool,
 	delivery providerDrainDeliveryOwner,
 	directives providerDrainDirectiveOwner,
 ) error {
+	now := capture.CapturedAt
 	failureErr := runtimefailures.New(
 		runtimefailures.ClassLifecycleConflict,
 		"provider_attempt_superseded_before_launch",
@@ -874,14 +875,19 @@ func abandonPrelaunchProviderAttempt(
 		map[string]any{"attempt_id": candidate.AttemptID},
 	)
 	failure, _ := runtimefailures.EnvelopeFromError(failureErr)
+	settlement := runtimedelivery.Settlement{
+		Disposition: runtimedelivery.FailureDeadLetter, ReasonCode: "provider_attempt_superseded_before_launch", Failure: &failure,
+		RuleSelection: runtimedelivery.NotApplicableHandlerRuleObservation(),
+	}
 	if origin.Kind == runtimeeffects.CompletionOriginDirective {
 		if err := directives.SettleProviderDirectiveOriginTx(ctx, mutation, origin.Directive, runtimeagentcontrol.DirectiveOperationFailed, failure, now.UTC()); err != nil {
 			return fmt.Errorf("settle superseded prelaunch directive origin: %w", err)
 		}
-	} else if err := delivery.SettleProviderOriginFailureTx(ctx, mutation, origin.Delivery, runtimedelivery.Settlement{
-		Disposition: runtimedelivery.FailureDeadLetter, ReasonCode: "provider_attempt_superseded_before_launch", Failure: &failure,
-		RuleSelection: runtimedelivery.NotApplicableHandlerRuleObservation(),
-	}); err != nil {
+	} else if capture.Startup {
+		if err := delivery.SettleProviderOriginRecoveryFailureTx(ctx, mutation, origin.Delivery, settlement, ""); err != nil {
+			return fmt.Errorf("settle superseded prelaunch delivery origin: %w", err)
+		}
+	} else if err := delivery.SettleProviderOriginFailureTx(ctx, mutation, origin.Delivery, settlement); err != nil {
 		return fmt.Errorf("settle superseded prelaunch delivery origin: %w", err)
 	}
 	failureJSON, err := json.Marshal(failure)

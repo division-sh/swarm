@@ -44,6 +44,9 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
 - The server also starts again after a stop that came while customers were
   writing and that left an agent's model call open. The message is asked for once
   more, in a paused run after `swarm control continue`. (#3336)
+- The server also starts again when it ended just before an agent's model call
+  was sent and is started about two minutes later or more. That one message is
+  given up, as before with an earlier start. (#3357)
 
 ## [Unreleased]
 

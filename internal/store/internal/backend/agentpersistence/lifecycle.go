@@ -822,6 +822,8 @@ func lifecycleProviderDrainCapture(
 		LifecycleTransitionID: result.TransitionID,
 		CapturedAt:            req.Now.UTC(),
 		ExpiresAt:             req.Now.UTC().Add(providerAttemptDrainLifetime),
+		// The same transaction proves the exact takeover before it commits.
+		Startup: req.OperationKind == "process_takeover" && req.StartupRecovery.Validate() == nil,
 	}
 	return capture, true, capture.Validate()
 }
