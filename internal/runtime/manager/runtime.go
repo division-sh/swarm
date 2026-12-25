@@ -2253,6 +2253,9 @@ func agentDeliveryExecutionContext(
 	if err != nil {
 		return fail(fmt.Errorf("admit agent receiver bundle source: %w", err))
 	}
+	// The message keeps the admission it got before its claim, so a stop that
+	// begins in between cannot refuse the turn that belongs to it.
+	ctx = worklifetime.CarryAcceptedLease(ctx, deliveryCtx)
 	ctx = worklifetime.WithOccurrence(ctx, deliveryOwner)
 	ctx = runtimeeffects.WithLifecycleToken(ctx, token)
 	ctx, err = variant.Bind(ctx, evt.ExecutionMode())

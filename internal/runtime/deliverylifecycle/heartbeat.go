@@ -117,7 +117,15 @@ func startClaimHeartbeatWithRenewal(ctx context.Context, admission *worklifetime
 	}
 	workCtx, release := ctx, func() error { return nil }
 	if admission == nil {
-		workLease, err := owner.Begin(ctx)
+		// An agent's message was admitted before its claim. The heartbeat goes on
+		// under that admission, so a stop in between cannot refuse it as new work.
+		begin := owner.Begin
+		if accepted, ok := owner.(interface {
+			BeginAcceptedDescendant(context.Context) (*worklifetime.Lease, error)
+		}); ok {
+			begin = accepted.BeginAcceptedDescendant
+		}
+		workLease, err := begin(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("admit delivery claim heartbeat: %w", err)
 		}
