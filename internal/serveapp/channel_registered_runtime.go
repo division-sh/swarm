@@ -199,8 +199,8 @@ func observeDeploymentWebhookAccount(ctx context.Context, opts deploymentRuntime
 	if err != nil {
 		return err
 	}
-	current, found := opts.ingress.ChannelRegistrationCurrent(use.WorkContext(), time.Now(), activation.Plan.BindingID(), candidate.Target.Selector, op.Provider)
-	status.State, status.Reason = "refused", "registration_not_current"
+	current, found := opts.ingress.RegisteredAccountCurrent(use.WorkContext(), time.Now(), op, activation.Plan.BindingID(), candidate.Target.Selector)
+	status.State, status.Reason, status.Health = "refused", "registration_not_current", "disconnected"
 	if found && current.Current {
 		status.State, status.Reason, status.Health = "live", "", "connected"
 	}

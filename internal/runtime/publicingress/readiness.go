@@ -619,17 +619,38 @@ func (o *ReadinessOwner) DisplayCurrent(revision uint64) bool {
 // ChannelRegistrationCurrent resolves one exact connected-channel
 // registration from the same evaluated snapshot used by ingress readiness.
 func (o *ReadinessOwner) ChannelRegistrationCurrent(ctx context.Context, now time.Time, bindingID, target, provider string) (ChannelRegistrationCurrentness, bool) {
-	if o == nil {
-		return ChannelRegistrationCurrentness{}, false
-	}
 	bindingID = strings.TrimSpace(bindingID)
 	target = strings.TrimSpace(target)
 	provider = strings.TrimSpace(provider)
+	return o.channelRegistrationCurrent(ctx, now, func(pair RegistrationPair) bool {
+		return pair.BindingID == bindingID && pair.Target.Selector == target && pair.Target.Provider == provider
+	})
+}
+
+// RegisteredAccountCurrent reads the deployment registration if it replaced
+// the flow binding, without treating either registration as current by identity alone.
+func (o *ReadinessOwner) RegisteredAccountCurrent(ctx context.Context, now time.Time, op channelonboarding.Operation, bindingID, target string) (ChannelRegistrationCurrentness, bool) {
+	return o.channelRegistrationCurrent(ctx, now, func(pair RegistrationPair) bool {
+		if op.OperationID == "" || pair.OnboardingOperationID != op.OperationID ||
+			pair.OperatorAccount != op.AccountReference || pair.Target.Provider != op.Provider {
+			return false
+		}
+		if pair.Parent.Kind == channelnative.TransportDeploymentRegistration {
+			return pair.Parent.ID == op.OperationID && pair.Parent.Revision == op.Revision
+		}
+		return pair.BindingID == bindingID && pair.Target.Selector == target
+	})
+}
+
+func (o *ReadinessOwner) channelRegistrationCurrent(ctx context.Context, now time.Time, matches func(RegistrationPair) bool) (ChannelRegistrationCurrentness, bool) {
+	if o == nil {
+		return ChannelRegistrationCurrentness{}, false
+	}
 	evaluated := o.evaluate(ctx, now)
 	var result ChannelRegistrationCurrentness
 	found := false
 	for key, state := range evaluated.snapshot.registrations {
-		if state.Pair.BindingID != bindingID || state.Pair.Target.Selector != target || state.Pair.Target.Provider != provider {
+		if !matches(state.Pair) {
 			continue
 		}
 		deployment := state.Pair.Parent.Kind == channelnative.TransportDeploymentRegistration &&
