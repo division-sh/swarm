@@ -74,13 +74,13 @@ stages:
     - {event: node.elapsed, delay: 1s, start_on: 'event:order.node'}
   order.call:
     activity:
-      id: telegram_send_message
+      id: worker_send_message
       tool: telegram.send_message
       approval: {decision: send_telegram_message}
       input: {account: "420079", chat_id: "42", text: "review"}
     advances_to: sending
-  telegram_send_message.succeeded: {advances_to: approved}
-  telegram_send_message.revision_requested: {}
+  worker_send_message.succeeded: {advances_to: approved}
+  worker_send_message.revision_requested: {}
   order.join:
     data_accumulation:
       writes: [{source_field: members, target_field: members}]
