@@ -16,6 +16,7 @@ import (
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	"github.com/division-sh/swarm/internal/runtime/fanoutbarrier"
 	"github.com/division-sh/swarm/internal/runtime/gateruntime"
+	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/store/internal/backend/activityjournal"
@@ -101,19 +102,8 @@ func readBundleUpgradeStateTx(ctx context.Context, tx *sql.Tx, owner bundleUpgra
 		return runbundle.UpgradeState{}, err
 	}
 	committedGates := map[string]bool{}
-	for _, instance := range instances {
-		persisted, err := flowidentity.StoredPersisted(source, instance.WorkflowName, instance.StorageRef, instance.StorageRef, instance.InstanceID, instance.EntityID, instance.ParentEntityID)
-		if err != nil {
-			return runbundle.UpgradeState{}, err
-		}
-		state.Instances = append(state.Instances, runbundle.UpgradeInstance{
-			Route: persisted.Route(), EntityID: instance.EntityID, FlowID: persisted.TemplateID,
-			Status: instance.Status, Terminated: !instance.TerminatedAt.IsZero(),
-			Stage: instance.CurrentState, Fields: instance.Fields, StateBuckets: instance.StateBuckets,
-		})
-		if err := collectUpgradeCommittedGateCards(instance.StateBuckets, committedGates); err != nil {
-			return runbundle.UpgradeState{}, err
-		}
+	if err := projectUpgradeInstances(source, instances, &state, committedGates); err != nil {
+		return runbundle.UpgradeState{}, err
 	}
 	state.Deliveries, err = owner.ReadActiveRunDeliverySnapshotsTx(ctx, tx, runID)
 	if err != nil {
@@ -165,6 +155,24 @@ func readBundleUpgradeStateTx(ctx context.Context, tx *sql.Tx, owner bundleUpgra
 		return runbundle.UpgradeState{}, err
 	}
 	return state, ctx.Err()
+}
+
+func projectUpgradeInstances(source semanticview.Source, instances []runtimepipeline.WorkflowInstance, state *runbundle.UpgradeState, committedGates map[string]bool) error {
+	for _, instance := range instances {
+		persisted, err := flowidentity.StoredPersisted(source, instance.WorkflowName, instance.StorageRef, instance.StorageRef, instance.InstanceID, instance.EntityID, instance.ParentEntityID)
+		if err != nil {
+			return err
+		}
+		state.Instances = append(state.Instances, runbundle.UpgradeInstance{
+			Route: persisted.Route(), EntityID: instance.EntityID, FlowID: persisted.TemplateID,
+			Status: instance.Status, Terminated: !instance.TerminatedAt.IsZero(),
+			Stage: instance.CurrentState, Fields: instance.Fields, StateBuckets: instance.StateBuckets,
+		})
+		if err := collectUpgradeCommittedGateCards(instance.StateBuckets, committedGates); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func readUpgradeOpenFeeds(ctx context.Context, tx *sql.Tx, runID string) ([]runbundle.UpgradeFeed, error) {
