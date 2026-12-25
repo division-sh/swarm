@@ -157,6 +157,15 @@ func TestServedWhatsAppLogoutLaunchedProcessDeathBothStores(t *testing.T) {
 			process := startServedNativeSDKProcess(t, opts, peer)
 			endpoint := process.endpoint(t) + "/v1/rpc"
 			ready := requireServedNativeProcessPairing(t, endpoint, peer)
+			// A logout before the channel worker has first seen the new connection can find it closed
+			// by that worker, and is never sent. That fault is open in #3011; this test is about a
+			// logout that was sent, so it begins after that look.
+			for deadline := time.Now().Add(5 * time.Second); !strings.Contains(process.output.String(), "WhatsApp: reconnected ("); {
+				if time.Now().After(deadline) {
+					t.Fatal("the channel worker never saw the new connection", process.output.String())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
 			peer.mu.Lock()
 			peer.withholdLogout = true
 			connections := peer.connections
