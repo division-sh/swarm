@@ -1152,6 +1152,52 @@ func selectedManagedEffectSurface(t testing.TB, admission managedexecution.Admis
 	return surface
 }
 
+func TestSelectedOperationIdentityScopesCallsToExecutionAndAgent(t *testing.T) {
+	run, execution := uuid.NewString(), uuid.NewString()
+	actor := effectLifecycleToken(t, 1, "agent-a", 1, run).Identity
+	sibling := agentidentitytest.RuntimeForRun(t, run, "agent-a", "effects-test", "effects-test", "sibling", "effects-test/sibling")
+	ctx := WithLogicalOperationIdentity(context.Background(), "event-123")
+	ctx = WithLogicalOperationIdentitySegment(ctx, "provider_turn:1")
+	for _, call := range []struct {
+		adapter, segment string
+		lineage          map[string]string
+	}{
+		{"anthropic_api", "completion:1", nil},
+		{"authored_http_tool", "call-1", map[string]string{"tool": "lookup"}},
+	} {
+		t.Run(call.adapter, func(t *testing.T) {
+			operation := func(execution, agent string, otherRoute bool, segment string) string {
+				t.Helper()
+				identity := effectLifecycleToken(t, 1, agent, 1, run).Identity
+				if otherRoute {
+					identity = sibling
+				}
+				a := Authority{
+					Kind: AuthoritySelectedContractFork, ID: execution,
+					SelectedFork: SelectedContractForkAuthority{ExecutionID: execution, ForkRunID: run, Generation: 1},
+					Target: UsageTarget{Kind: UsageTargetAgentTurn, ID: uuid.NewString(), SessionID: uuid.NewString(),
+						AgentID: agent, AgentIdentity: identity, RunID: run, FlowInstance: identity.FlowInstance()},
+				}
+				id, err := canonicalOperationID(WithLogicalOperationIdentitySegment(ctx, segment), a, call.adapter, call.lineage)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			first := operation(execution, actor.AgentID(), false, call.segment)
+			if repeat := operation(execution, actor.AgentID(), false, call.segment); repeat != first {
+				t.Fatalf("new physical turn and session changed the same logical call: %s != %s", repeat, first)
+			}
+			if first == operation(execution, "agent-b", false, call.segment) ||
+				first == operation(execution, actor.AgentID(), true, call.segment) ||
+				first == operation(uuid.NewString(), actor.AgentID(), false, call.segment) ||
+				first == operation(execution, actor.AgentID(), false, call.segment+"-next") {
+				t.Fatalf("distinct calls shared %s", first)
+			}
+		})
+	}
+}
+
 func TestCanonicalOperationIdentitySurvivesLifecycleGenerationChange(t *testing.T) {
 	ctx := WithLogicalOperationIdentity(context.Background(), "event-123")
 	firstToken := effectLifecycleToken(t, 7, "agent-a", 3)
