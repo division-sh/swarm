@@ -138,7 +138,8 @@ func newSessionPublicationFixture(t *testing.T, backend string) *sessionPublicat
 	if err != nil {
 		t.Fatal(err)
 	}
-	descriptors := []runtimeauthoractivity.EventDescriptor{{EventType: "inbound.whatsapp.raw", Disposition: runtimeauthoractivity.StoryAuthored}}
+	// The provider owns the raw envelope; the fixture does not declare it as an authored event.
+	descriptors := []runtimeauthoractivity.EventDescriptor{{EventType: "inbound.whatsapp.raw", Disposition: runtimeauthoractivity.StoryDifferent}}
 	for _, kind := range []string{"message", "edit", "revoke"} {
 		descriptors = append(descriptors, runtimeauthoractivity.EventDescriptor{EventType: "inbound.whatsapp." + kind, Disposition: runtimeauthoractivity.StoryAuthored})
 	}

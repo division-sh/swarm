@@ -32,6 +32,32 @@ func TestWhatsAppAuthoredReplyFixtureUsesInstalledPrivateConnector(t *testing.T)
 	}
 }
 
+const servedAuthoredCustomerID = "SERVED_AUTHORED_CUSTOMER"
+
+func requireServedUnusedWhatsAppRaw(t *testing.T, endpoint string) {
+	t.Helper()
+	var runs struct {
+		Runs []operatorread.RunHeader `json:"runs"`
+	}
+	requireServedJSONRPCResult(t, endpoint, "run.list", map[string]any{"limit": 10}, &runs)
+	count := 0
+	for _, run := range runs.Runs {
+		for _, raw := range servedClockEvents(t, endpoint, run.RunID, "inbound.whatsapp.raw") {
+			payload, _ := raw.Payload["payload"].(map[string]any)
+			if payload["provider_message_reference"] != servedAuthoredCustomerID {
+				continue
+			}
+			count++
+			if len(raw.Deliveries) != 0 || len(raw.DeadLetters) != 0 || raw.NoDelivery == nil || raw.NoDelivery.Reason != "no_subscriber_by_design" {
+				t.Fatal("customer raw event must be stored without dispatch", raw)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("stored %d raw events for the customer message, want one", count)
+	}
+}
+
 func requireServedNativeAuthoredCustomerReply(t *testing.T, endpoint string, peer *serveNativeProtocolPeer, uncertain, earlierActivities bool, messageIDs ...string) servedNativeMessage {
 	t.Helper()
 	const text = "A genuine customer message for the authored activity"
@@ -44,9 +70,9 @@ func requireServedNativeAuthoredCustomerReply(t *testing.T, endpoint string, pee
 	var cut []servedNativeActivityCut
 	if len(messageIDs) == 0 {
 		if earlierActivities {
-			cut = append(cut, servedNativeActivityCut{servedNativeActivityLedger(t, endpoint), "SERVED_AUTHORED_CUSTOMER"})
+			cut = append(cut, servedNativeActivityCut{servedNativeActivityLedger(t, endpoint), servedAuthoredCustomerID})
 		}
-		customer, customerLID = peer.customer(text, "SERVED_AUTHORED_CUSTOMER")
+		customer, customerLID = peer.customer(text, servedAuthoredCustomerID)
 	} else {
 		if len(messageIDs) != 1 || messageIDs[0] == "" {
 			t.Fatal("one exact new proof input is required")
