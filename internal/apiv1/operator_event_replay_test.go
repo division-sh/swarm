@@ -202,7 +202,7 @@ func TestEventReplayTargetsPreserveAndValidateEveryExactSubscriberRoute(t *testi
 	} {
 		_, subscribers, err := eventReplayTargets(operatorread.OperatorEventFull{
 			EventID: "event-routes", Deliveries: deliveries,
-		}, []string{"agent-a"})
+		}, []string{"agent-a"}, "")
 		var applicationErr *ApplicationError
 		if !errors.As(err, &applicationErr) || applicationErr.Code != EventReplayNotEligibleCode {
 			t.Fatalf("eventReplayTargets error = %v, want %s", err, EventReplayNotEligibleCode)
@@ -222,7 +222,7 @@ func TestEventReplayTargetsPreserveAndValidateEveryExactSubscriberRoute(t *testi
 	failed.Terminal = false
 	targets, subscribers, err := eventReplayTargets(operatorread.OperatorEventFull{
 		EventID: "event-routes", Deliveries: []operatorread.OperatorEventDelivery{delivered, failed},
-	}, []string{"agent-a"})
+	}, []string{"agent-a"}, "")
 	if err != nil {
 		t.Fatalf("eventReplayTargets terminal siblings: %v", err)
 	}
@@ -638,194 +638,276 @@ func TestOperatorReplayPreservesFailedEligibilityAndEveryExactRouteSiblingParity
 			},
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := testAuthorActivityContextForSource(context.Background(), runStartTestSourceArtifactFact())
-			f := tc.open(t, ctx)
-			source := completeOperatorReplaySource(t)
-			ctx = admittedAPICompiledSourceContext(t, context.Background(), f.store, source)
-			ctx = originalAPIFixtureContext(t, ctx, f.store)
-			runID := uuid.NewString()
-			const agentID = "route-sibling-replay-agent"
-			identity := runtimebustest.IdentityForRun(t, runID, agentID, "target-flow/instance")
+		for _, mode := range []string{"event", "agent", "event_retry_wins", "agent_retry_wins"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				ctx := testAuthorActivityContextForSource(context.Background(), runStartTestSourceArtifactFact())
+				f := tc.open(t, ctx)
+				source := completeOperatorReplaySource(t)
+				ctx = admittedAPICompiledSourceContext(t, context.Background(), f.store, source)
+				ctx = originalAPIFixtureContext(t, ctx, f.store)
+				runID := uuid.NewString()
+				const agentID = "route-sibling-replay-agent"
+				identity := runtimebustest.IdentityForRun(t, runID, agentID, "target-flow/instance")
 
-			parentID := uuid.NewString()
-			originalID := uuid.NewString()
-			createdAt := time.Unix(1700001400, 0).UTC()
-			seedCompleteReplayRun(t, ctx, f.store.(storetest.RunFixtureStore), runID, createdAt.Add(-time.Minute))
-			if err := storetest.UpsertStaticAgentFixtureForSource(t, ctx, f.store, runtimemanager.PersistedAgent{
-				Config: withAPITestIntent(t, runtimeactors.AgentConfig{
-					Identity: identity, ID: agentID,
-					Role: "observer", Type: "stub", Model: "regular", ExecutionMode: "live", ResolvedLLMBackend: "anthropic",
-					FlowID: "target-flow", FlowPath: identity.FlowInstance(),
-					Config: []byte(`{}`), Subscriptions: []string{"scan.requested"},
-				}),
-				Status: "active", HiredBy: "test", StartedAt: createdAt,
-			}, mustAPITestSourceArtifactFact(runStartTestBundleHashForSource(source))); err != nil {
-				t.Fatalf("UpsertAgent(%s): %v", identity, err)
-			}
-			authority := admitOperatorReplayReceiverGeneration(t, ctx, f.store, runID)
-			bus, err := newScopedAPITestEventBus(t, f.store, runtimebus.EventBusOptions{
-				ContractBundle: source, DeliveryAuthority: authority, SourceArtifactFact: mustAPITestSourceArtifactFact(runStartTestBundleHashForSource(source)),
-			})
-			if err != nil {
-				t.Fatalf("NewEventBusWithOptions: %v", err)
-			}
-			ch := subscribeOperatorReplayIdentity(t, bus, identity)
-			defer runtimebustest.UnsubscribeIdentity(bus, identity)
-			firstProjection, err := events.NewDeliveryPayloadProjection(map[string]string{"route_marker": "first"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			secondProjection, err := events.NewDeliveryPayloadProjection(map[string]string{"route_marker": "second"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			routes := []events.DeliveryRoute{
-				{Recipient: events.MustAgentDeliveryRecipient(agentID), AgentIdentity: identity,
-					Target:  events.MustEntitylessReceiverTarget(events.RouteIdentity{FlowID: "target-flow", FlowInstance: identity.FlowInstance()}),
-					Context: events.DeliveryContext{Reply: &events.ReplyContextRef{ID: "reply-first"}}, PayloadProjection: firstProjection,
-				},
-				{Recipient: events.MustAgentDeliveryRecipient(agentID), AgentIdentity: identity,
-					Target:  events.MustEntitylessReceiverTarget(events.RouteIdentity{FlowID: "target-flow", FlowInstance: identity.FlowInstance()}),
-					Context: events.DeliveryContext{Reply: &events.ReplyContextRef{ID: "reply-second"}}, PayloadProjection: secondProjection,
-				},
-			}
-			parent := eventtest.InExecutionMode(eventtest.PersistedRuntimeControlForProducer(
-				parentID, events.EventType("replay.parent"), eventtest.Producer(events.EventProducerPlatform, "replay-proof"), "",
-				json.RawMessage(`{"parent":true}`), 0, runID, "", events.EventEnvelope{}, createdAt.Add(-time.Second),
-			), "mock")
-			original := eventtest.InExecutionMode(eventtest.PersistedChildForProducer(
-				originalID, events.EventType("scan.requested"), eventtest.Producer(events.EventProducerAgent, "origin-agent"), "",
-				json.RawMessage(`{"topic":"medicine"}`), 0, runID, parentID, events.EventEnvelope{Scope: events.EventScopeGlobal}, createdAt,
-			), "mock")
-			original, _, err = runtimebus.ResolvePreparedPublishEventTargetProjection(original, routes)
-			if err != nil {
-				t.Fatal(err)
-			}
-			storetest.CommitSemanticEvent(t, ctx, f.store, parent)
-			storetest.CommitNativeDeliveryPublication(t, ctx, f.store, f.store.(apiTestDurableWorkflowRoles).PipelineObligations(), storetest.AdmitNativeDeliveryEvent(t, original), routes, authority, nil)
-
-			firstClaim, err := storetest.ClaimDelivery(ctx, f.store, original, routes[0])
-			if err != nil {
-				t.Fatalf("claim delivered route: %v", err)
-			}
-			if _, err := f.store.SettleSuccess(ctx, firstClaim.Claim, nil, time.Millisecond, runtimedelivery.NotApplicableHandlerRuleSelection()); err != nil {
-				t.Fatalf("settle delivered route: %v", err)
-			}
-			secondClaim, err := storetest.ClaimDelivery(ctx, f.store, original, routes[1])
-			if err != nil {
-				t.Fatalf("claim failed route: %v", err)
-			}
-			if snapshot, err := f.store.SettleFailure(ctx, secondClaim.Claim, runtimedelivery.Settlement{
-				Disposition: runtimedelivery.FailureRetry, Failure: testFailure("handler_failed"), RetryBase: time.Hour, RuleSelection: runtimedelivery.NotApplicableHandlerRuleObservation(),
-			}); err != nil || snapshot.Status != runtimedelivery.StatusFailed || snapshot.Terminal() {
-				t.Fatalf("settle retryable failed route snapshot=%#v err=%v", snapshot, err)
-			}
-
-			handler := completeOperatorReplayTestHandler(t, f.store, bus, createdAt.Add(time.Minute))
-			response := rpcCall(t, handler, eventReplayBody(originalID, []string{agentID}, "exact-routes-"+tc.name))
-			if response.Error != nil {
-				t.Fatalf("event.replay error = %#v", response.Error)
-			}
-			result := asMap(t, response.Result)
-			replayID := stringValue(t, result["replay_event_id"], "replay_event_id")
-			originalRows := asSlice(t, result["original_deliveries"])
-			newRows := asSlice(t, result["new_deliveries"])
-			if len(originalRows) != 2 || len(newRows) != 2 {
-				t.Fatalf("replay route rows original=%#v new=%#v, want two exact siblings", originalRows, newRows)
-			}
-			sourceByNew := map[string]string{}
-			for _, raw := range newRows {
-				row := asMap(t, raw)
-				sourceByNew[fmt.Sprint(row["delivery_id"])] = fmt.Sprint(row["source_delivery_id"])
-			}
-			for _, route := range routes {
-				originalDeliveryID, err := runtimedelivery.DeliveryID(originalID, route)
+				parentID := uuid.NewString()
+				originalID := uuid.NewString()
+				createdAt := time.Unix(1700001400, 0).UTC()
+				seedCompleteReplayRun(t, ctx, f.store.(storetest.RunFixtureStore), runID, createdAt.Add(-time.Minute))
+				if err := storetest.UpsertStaticAgentFixtureForSource(t, ctx, f.store, runtimemanager.PersistedAgent{
+					Config: withAPITestIntent(t, runtimeactors.AgentConfig{
+						Identity: identity, ID: agentID,
+						Role: "observer", Type: "stub", Model: "regular", ExecutionMode: "live", ResolvedLLMBackend: "anthropic",
+						FlowID: "target-flow", FlowPath: identity.FlowInstance(),
+						Config: []byte(`{}`), Subscriptions: []string{"scan.requested"},
+					}),
+					Status: "active", HiredBy: "test", StartedAt: createdAt,
+				}, mustAPITestSourceArtifactFact(runStartTestBundleHashForSource(source))); err != nil {
+					t.Fatalf("UpsertAgent(%s): %v", identity, err)
+				}
+				authority := admitOperatorReplayReceiverGeneration(t, ctx, f.store, runID)
+				bus, err := newScopedAPITestEventBus(t, f.store, runtimebus.EventBusOptions{
+					ContractBundle: source, DeliveryAuthority: authority, SourceArtifactFact: mustAPITestSourceArtifactFact(runStartTestBundleHashForSource(source)),
+				})
+				if err != nil {
+					t.Fatalf("NewEventBusWithOptions: %v", err)
+				}
+				ch := subscribeOperatorReplayIdentity(t, bus, identity)
+				defer runtimebustest.UnsubscribeIdentity(bus, identity)
+				firstProjection, err := events.NewDeliveryPayloadProjection(map[string]string{"route_marker": "first"})
 				if err != nil {
 					t.Fatal(err)
 				}
-				newDeliveryID, err := runtimedelivery.DeliveryID(replayID, route)
+				secondProjection, err := events.NewDeliveryPayloadProjection(map[string]string{"route_marker": "second"})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := sourceByNew[newDeliveryID]; got != originalDeliveryID {
-					t.Fatalf("new delivery %s source = %q, want exact sibling %s", newDeliveryID, got, originalDeliveryID)
+				routes := []events.DeliveryRoute{
+					{Recipient: events.MustAgentDeliveryRecipient(agentID), AgentIdentity: identity,
+						Target:  events.MustEntitylessReceiverTarget(events.RouteIdentity{FlowID: "target-flow", FlowInstance: identity.FlowInstance()}),
+						Context: events.DeliveryContext{Reply: &events.ReplyContextRef{ID: "reply-first"}}, PayloadProjection: firstProjection,
+					},
+					{Recipient: events.MustAgentDeliveryRecipient(agentID), AgentIdentity: identity,
+						Target:  events.MustEntitylessReceiverTarget(events.RouteIdentity{FlowID: "target-flow", FlowInstance: identity.FlowInstance()}),
+						Context: events.DeliveryContext{Reply: &events.ReplyContextRef{ID: "reply-second"}}, PayloadProjection: secondProjection,
+					},
 				}
-			}
+				parent := eventtest.InExecutionMode(eventtest.PersistedRuntimeControlForProducer(
+					parentID, events.EventType("replay.parent"), eventtest.Producer(events.EventProducerPlatform, "replay-proof"), "",
+					json.RawMessage(`{"parent":true}`), 0, runID, "", events.EventEnvelope{}, createdAt.Add(-time.Second),
+				), "mock")
+				original := eventtest.InExecutionMode(eventtest.PersistedChildForProducer(
+					originalID, events.EventType("scan.requested"), eventtest.Producer(events.EventProducerAgent, "origin-agent"), "",
+					json.RawMessage(`{"topic":"medicine"}`), 0, runID, parentID, events.EventEnvelope{Scope: events.EventScopeGlobal}, createdAt,
+				), "mock")
+				original, _, err = runtimebus.ResolvePreparedPublishEventTargetProjection(original, routes)
+				if err != nil {
+					t.Fatal(err)
+				}
+				storetest.CommitSemanticEvent(t, ctx, f.store, parent)
+				storetest.CommitNativeDeliveryPublication(t, ctx, f.store, f.store.(apiTestDurableWorkflowRoles).PipelineObligations(), storetest.AdmitNativeDeliveryEvent(t, original), routes, authority, nil)
 
-			persistedReplay, err := f.store.LoadOperatorEvent(ctx, replayID)
-			if err != nil {
-				t.Fatalf("LoadOperatorEvent replay: %v", err)
-			}
-			if len(persistedReplay.Deliveries) != 2 {
-				t.Fatalf("persisted replay deliveries = %#v, want two", persistedReplay.Deliveries)
-			}
-			for _, route := range routes {
-				matched := false
-				for _, delivery := range persistedReplay.Deliveries {
-					if events.SameDeliveryRouteIdentity(route, delivery.Route) {
-						matched = true
-						break
+				firstClaim, err := storetest.ClaimDelivery(ctx, f.store, original, routes[0])
+				if err != nil {
+					t.Fatalf("claim delivered route: %v", err)
+				}
+				if _, err := f.store.SettleSuccess(ctx, firstClaim.Claim, nil, time.Millisecond, runtimedelivery.NotApplicableHandlerRuleSelection()); err != nil {
+					t.Fatalf("settle delivered route: %v", err)
+				}
+				secondClaim, err := storetest.ClaimDelivery(ctx, f.store, original, routes[1])
+				if err != nil {
+					t.Fatalf("claim failed route: %v", err)
+				}
+				retryBase := time.Hour
+				if strings.HasSuffix(mode, "retry_wins") {
+					retryBase = time.Nanosecond
+				}
+				if snapshot, err := f.store.SettleFailure(ctx, secondClaim.Claim, runtimedelivery.Settlement{
+					Disposition: runtimedelivery.FailureRetry, Failure: testFailure("handler_failed"), RetryBase: retryBase, RuleSelection: runtimedelivery.NotApplicableHandlerRuleObservation(),
+				}); err != nil || snapshot.Status != runtimedelivery.StatusFailed || snapshot.Terminal() {
+					t.Fatalf("settle retryable failed route snapshot=%#v err=%v", snapshot, err)
+				}
+
+				doc, _ := loadComplianceOpenRPC(t, complianceOpenRPCPath(repoRoot(t)))
+				validator := newOpenRPCResultSchemaValidator(t, doc)
+				method := "event.replay"
+				body := eventReplayBody(originalID, []string{agentID}, "exact-routes-"+tc.name)
+				if strings.HasPrefix(mode, "agent") {
+					method = "agent.replay"
+					body = agentReplayBodyWithRun(originalID, runID, agentID, "exact-agent-routes-"+tc.name)
+				}
+				if strings.HasSuffix(mode, "retry_wins") {
+					before := countOperatorReplayEvents(t, ctx, f.store)
+					publisher := replayRetryWinner{eventReplayPublisher: bus, before: func() {
+						retry, err := storetest.ClaimDelivery(ctx, f.store, original, routes[1])
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err := f.store.SettleSuccess(ctx, retry.Claim, nil, time.Millisecond, runtimedelivery.NotApplicableHandlerRuleSelection()); err != nil {
+							t.Fatal(err)
+						}
+					}}
+					handler := completeOperatorReplayTestHandler(t, f.store, publisher, createdAt.Add(time.Minute))
+					refused := rpcCall(t, handler, body)
+					if refused.Error == nil {
+						t.Fatal("retry won but replay succeeded")
+					}
+					data := asMap(t, refused.Error.Data)
+					validator.validateMethodErrorData(t, method, refused.Error.Code, data)
+					details := asMap(t, data["details"])
+					if data["code"] != EventReplayNotEligibleCode || details["event_id"] != originalID ||
+						details["delivery_id"] != secondClaim.Claim.DeliveryID() || details["subscriber_id"] != agentID ||
+						details["status"] != "delivered" || details["reason"] == "" || details["replay_event_id"] != nil {
+						t.Fatalf("wrong retry-winner refusal: %+v", data)
+					}
+					if countOperatorReplayEvents(t, ctx, f.store) != before {
+						t.Fatal("losing replay or audit survived")
+					}
+					return
+				}
+				handler := completeOperatorReplayTestHandler(t, f.store, bus, createdAt.Add(time.Minute))
+				observed, err := f.store.LoadOperatorEvent(ctx, originalID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stale, err := operatorread.SelectReplayDeliveries(observed, []string{firstClaim.Claim.DeliveryID(), secondClaim.Claim.DeliveryID()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := rpcCall(t, handler, body)
+				if response.Error != nil {
+					t.Fatalf("event.replay error = %#v", response.Error)
+				}
+				result := asMap(t, response.Result)
+				replayID := stringValue(t, result["replay_event_id"], "replay_event_id")
+				originalRows := asSlice(t, result["original_deliveries"])
+				newRows := asSlice(t, result["new_deliveries"])
+				if len(originalRows) != 2 || len(newRows) != 2 {
+					t.Fatalf("replay route rows original=%#v new=%#v, want two exact siblings", originalRows, newRows)
+				}
+				sourceByNew := map[string]string{}
+				for _, raw := range newRows {
+					row := asMap(t, raw)
+					sourceByNew[fmt.Sprint(row["delivery_id"])] = fmt.Sprint(row["source_delivery_id"])
+				}
+				for _, route := range routes {
+					originalDeliveryID, err := runtimedelivery.DeliveryID(originalID, route)
+					if err != nil {
+						t.Fatal(err)
+					}
+					newDeliveryID, err := runtimedelivery.DeliveryID(replayID, route)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := sourceByNew[newDeliveryID]; got != originalDeliveryID {
+						t.Fatalf("new delivery %s source = %q, want exact sibling %s", newDeliveryID, got, originalDeliveryID)
 					}
 				}
-				if !matched {
-					t.Fatalf("persisted replay omitted exact route %#v", route)
-				}
-			}
 
-			received := map[string]events.Event{}
-			for index := range routes {
-				delivery := requireAPIV1RuntimeBusEvent(t, ch, "exact route sibling replay")
-				var payload map[string]any
-				if err := json.Unmarshal(delivery.Payload(), &payload); err != nil {
-					t.Fatalf("decode projected payload %d: %v", index, err)
+				persistedReplay, err := f.store.LoadOperatorEvent(ctx, replayID)
+				if err != nil {
+					t.Fatalf("LoadOperatorEvent replay: %v", err)
 				}
-				received[fmt.Sprint(payload["route_marker"])] = delivery
-			}
-			for index, marker := range []string{"first", "second"} {
-				delivery, ok := received[marker]
-				if !ok {
-					t.Fatalf("received route markers = %#v, missing %s", received, marker)
+				if len(persistedReplay.Deliveries) != 2 {
+					t.Fatalf("persisted replay deliveries = %#v, want two", persistedReplay.Deliveries)
 				}
-				if delivery.TargetRoute() != routes[index].Target.Route().Normalized() || delivery.DeliveryContext().ReplyContextID() != routes[index].Context.ReplyContextID() {
-					t.Fatalf("received %s route target/context = %#v/%q, want %#v/%q", marker, delivery.TargetRoute(), delivery.DeliveryContext().ReplyContextID(), routes[index].Target, routes[index].Context.ReplyContextID())
+				for _, route := range routes {
+					matched := false
+					for _, delivery := range persistedReplay.Deliveries {
+						if events.SameDeliveryRouteIdentity(route, delivery.Route) {
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						t.Fatalf("persisted replay omitted exact route %#v", route)
+					}
 				}
-			}
 
-			agentResponse := rpcCall(t, handler, agentReplayBodyWithRun(originalID, runID, agentID, "exact-agent-routes-"+tc.name))
-			if agentResponse.Error != nil {
-				t.Fatalf("agent.replay error = %#v", agentResponse.Error)
-			}
-			agentResult := asMap(t, agentResponse.Result)
-			agentReplayID := stringValue(t, agentResult["replay_event_id"], "replay_event_id")
-			agentOriginals := asSlice(t, agentResult["original_deliveries"])
-			agentNew := asSlice(t, agentResult["new_deliveries"])
-			if len(agentOriginals) != 2 || len(agentNew) != 2 {
-				t.Fatalf("agent.replay route rows original=%#v new=%#v, want two exact siblings", agentOriginals, agentNew)
-			}
-			agentSourceByNew := map[string]string{}
-			for _, raw := range agentNew {
-				row := asMap(t, raw)
-				agentSourceByNew[fmt.Sprint(row["delivery_id"])] = fmt.Sprint(row["source_delivery_id"])
-			}
-			for _, route := range routes {
-				originalDeliveryID, err := runtimedelivery.DeliveryID(originalID, route)
+				received := map[string]events.Event{}
+				for index := range routes {
+					delivery := requireAPIV1RuntimeBusEvent(t, ch, "exact route sibling replay")
+					var payload map[string]any
+					if err := json.Unmarshal(delivery.Payload(), &payload); err != nil {
+						t.Fatalf("decode projected payload %d: %v", index, err)
+					}
+					received[fmt.Sprint(payload["route_marker"])] = delivery
+				}
+				for index, marker := range []string{"first", "second"} {
+					delivery, ok := received[marker]
+					if !ok {
+						t.Fatalf("received route markers = %#v, missing %s", received, marker)
+					}
+					if delivery.TargetRoute() != routes[index].Target.Route().Normalized() || delivery.DeliveryContext().ReplyContextID() != routes[index].Context.ReplyContextID() {
+						t.Fatalf("received %s route target/context = %#v/%q, want %#v/%q", marker, delivery.TargetRoute(), delivery.DeliveryContext().ReplyContextID(), routes[index].Target, routes[index].Context.ReplyContextID())
+					}
+				}
+
+				first, err := f.store.Snapshot(ctx, firstClaim.Claim.DeliveryID())
+				if err != nil || first.Status != runtimedelivery.StatusDelivered {
+					t.Fatalf("delivered sibling changed: %+v %v", first, err)
+				}
+				old, err := f.store.Snapshot(ctx, secondClaim.Claim.DeliveryID())
+				if err != nil || old.Status != runtimedelivery.StatusCanceled || old.ReasonCode != runtimedelivery.ReplayReplaced ||
+					!old.Terminal() || old.RetryScheduled || !old.NextEligibleAt.IsZero() || old.Failure != nil || old.ClaimVersion != secondClaim.Claim.Version() {
+					t.Fatalf("replaced retry: %+v %v", old, err)
+				}
+				attempts, err := f.store.Outcomes(ctx, old.DeliveryID)
+				if err != nil || len(attempts) != 1 || attempts[0].Outcome != "retry_scheduled" || attempts[0].Failure == nil || attempts[0].Failure.Detail.Code != "handler_failed" {
+					t.Fatalf("original attempt: %+v %v", attempts, err)
+				}
+				before := countOperatorReplayEvents(t, ctx, f.store)
+				// A second request can pass the read-side check before the first
+				// commits. Its stale selection must roll back the new publication.
+				competing, err := replayEventFromOriginal(observed, uuid.NewString(), createdAt.Add(time.Minute))
 				if err != nil {
 					t.Fatal(err)
 				}
-				newDeliveryID, err := runtimedelivery.DeliveryID(agentReplayID, route)
+				targets := []events.RouteIdentity{routes[0].Target.Route(), routes[1].Target.Route()}
+				competing, err = events.ResolveEnvelope(competing, events.EnvelopeForTargetSet(competing.Envelope(), targets))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := agentSourceByNew[newDeliveryID]; got != originalDeliveryID {
-					t.Fatalf("agent replay delivery %s source = %q, want %s", newDeliveryID, got, originalDeliveryID)
+				if err := bus.PublishRecordedReplay(ctx, competing, stale); !errors.Is(err, runtimedelivery.ErrReplaySourceChanged) {
+					t.Fatalf("stale publication: %v", err)
 				}
-			}
-			for range routes {
-				requireAPIV1RuntimeBusEvent(t, ch, "agent exact route sibling replay")
-			}
-		})
+				if _, err := f.store.LoadOperatorEvent(ctx, competing.ID()); !errors.Is(err, operatorread.ErrEventNotFound) {
+					t.Fatalf("stale publication left an event: %v", err)
+				}
+				again := rpcCall(t, handler, body)
+				if again.Error != nil || asMap(t, again.Result)["replay_event_id"] != replayID {
+					t.Fatalf("same key: %+v", again)
+				}
+				for method, body := range map[string]string{
+					"event.replay": eventReplayBody(originalID, []string{agentID}, "different-key"),
+					"agent.replay": agentReplayBodyWithRun(originalID, runID, agentID, "different-agent-key"),
+				} {
+					refused := rpcCall(t, handler, body)
+					if refused.Error == nil {
+						t.Fatal("fresh replay of a replaced retry succeeded")
+					}
+					data := asMap(t, refused.Error.Data)
+					validator.validateMethodErrorData(t, method, refused.Error.Code, data)
+					details := asMap(t, data["details"])
+					if data["code"] != EventReplayNotEligibleCode || details["replay_event_id"] != replayID || details["delivery_id"] != old.DeliveryID {
+						t.Fatalf("wrong replacement evidence: %v", data)
+					}
+				}
+				if got := countOperatorReplayEvents(t, ctx, f.store); got != before {
+					t.Fatalf("repeated original replay added events: before=%d after=%d", before, got)
+				}
+			})
+		}
 	}
+}
+
+type replayRetryWinner struct {
+	eventReplayPublisher
+	before func()
+}
+
+func (p replayRetryWinner) PublishRecordedReplay(ctx context.Context, event events.Event, selection operatorread.ReplaySelection) error {
+	p.before()
+	return p.eventReplayPublisher.PublishRecordedReplay(ctx, event, selection)
 }
 
 func TestOpaqueMissingEventIDReturnsNotFoundAcrossOperatorConsumersParity(t *testing.T) {

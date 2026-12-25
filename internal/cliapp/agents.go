@@ -479,7 +479,7 @@ func (opts agentDeliveriesCommandOptions) params(agentID string) (map[string]any
 	if flowInstance := strings.Trim(strings.TrimSpace(opts.flowInstance), "/"); flowInstance != "" {
 		params["flow_instance"] = flowInstance
 	}
-	statuses, err := traceEnumList("--delivery-status", opts.deliveryStatuses, eventObservationValidDeliveryStatuses, "pending, in_progress, delivered, failed, dead_letter")
+	statuses, err := traceEnumList("--delivery-status", opts.deliveryStatuses, eventObservationValidDeliveryStatuses, "pending, in_progress, delivered, failed, dead_letter, canceled")
 	if err != nil {
 		return nil, err
 	}

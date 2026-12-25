@@ -730,7 +730,10 @@ func (r connectRoutePlanResolver) selectedTargetScope(ctx context.Context, evt e
 	}
 	routes := []events.RouteIdentity{evt.RoutingSource().Route(), evt.SourceRoute(), evt.TargetRoute()}
 	routes = append(routes, evt.TargetRoutes()...)
-	if evt.RoutingSource().Kind() == events.RoutingSourceRoot || evt.RoutingSource().Kind() == events.RoutingSourceDeploymentFeed {
+	// A platform replay audit has no authored source. Its root subscribers
+	// still need the exact construction lookup, not a new source claim.
+	if evt.RoutingSource().Kind() == events.RoutingSourceRoot || evt.RoutingSource().Kind() == events.RoutingSourceDeploymentFeed ||
+		(evt.RoutingSource().Empty() && isReplayAuditEvent(evt)) {
 		routes = append(routes, events.RouteIdentity{FlowID: semanticview.RootExecutionFlowID(r.lifecycle.source), FlowInstance: evt.RunID()})
 	}
 	coordinates, err := r.exactLookupCoordinates(evt.RunID(), routes)

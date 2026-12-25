@@ -274,6 +274,7 @@ type eventSubscription struct {
 }
 
 var eventObservationValidDeliveryStatuses = map[string]struct{}{
+	"canceled":    {},
 	"pending":     {},
 	"in_progress": {},
 	"delivered":   {},
@@ -604,7 +605,7 @@ func (opts eventFilterOptions) params() (map[string]any, error) {
 	}
 	if status := strings.ToLower(strings.TrimSpace(opts.deliveryStatus)); status != "" {
 		if _, ok := eventObservationValidDeliveryStatuses[status]; !ok {
-			return nil, fmt.Errorf("--delivery-status must be one of pending, in_progress, delivered, failed, dead_letter")
+			return nil, fmt.Errorf("--delivery-status must be one of pending, in_progress, delivered, failed, dead_letter, canceled")
 		}
 		filter["delivery_status"] = status
 	}

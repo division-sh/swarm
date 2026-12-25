@@ -316,7 +316,7 @@ func (s *ObservabilitySQLite) sqliteOperatorEventDeliveries(ctx context.Context,
 	for _, snapshot := range snapshots {
 		out = append(out, operatorEventDeliveryFromSnapshot(snapshot))
 	}
-	return out, nil
+	return withReplayReplacements(ctx, tx, out)
 }
 
 func (s *ObservabilitySQLite) sqliteOperatorEventDeadLetters(ctx context.Context, tx *sql.Tx, eventID string) ([]operatorread.OperatorDeadLetterRecord, error) {

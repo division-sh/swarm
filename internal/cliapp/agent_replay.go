@@ -47,6 +47,7 @@ type agentReplayDelivery struct {
 }
 
 var agentReplayValidDeliveryStatuses = map[string]struct{}{
+	"canceled":    {},
 	"pending":     {},
 	"in_progress": {},
 	"delivered":   {},
