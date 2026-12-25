@@ -382,6 +382,9 @@ func testRunServeWhatsAppSignedPairing(t *testing.T, proof servedNativeJourneyPr
 				endpoint = "http://" + serveRuntimeAPIListenerFromOutput(t, process.outputString()) + "/v1/rpc"
 				peer.awaitPostLogin()
 				requireServedNativeActivityResult(t, endpoint, message.ID, "15551234571@s.whatsapp.net", message.Body.GetConversation(), uncertainReply)
+				if !uncertainReply {
+					requireServedUnusedWhatsAppRaw(t, endpoint)
+				}
 				select {
 				case resent := <-peer.sent:
 					t.Fatal("restart resent a terminal or uncertain authored activity", resent.ID)
