@@ -806,6 +806,30 @@ func releaseOpenNodeDelivery(node identity.ExecutableNode, evt events.Event, out
 	return runtimepipelineobligation.ReleaseForRetry(open.reason, &failure).RetainStageReceipts(outcome)
 }
 
+// finalNodeDelivery reports a delivery that got its outcome although this
+// attempt could not settle it: a newer claim did, or the acknowledgement was
+// lost. Nothing would take it up again, so the event ends as the delivery did.
+func (pc *PipelineCoordinator) finalNodeDelivery(ctx context.Context, claim runtimedelivery.Claim) (bool, error) {
+	if claim.Validate() != nil || pc.deliveryRuntime == nil {
+		return false, nil
+	}
+	snapshot, err := pc.deliveryStore.Snapshot(ctx, claim.DeliveryID())
+	if err != nil {
+		return false, nil // Not known to be final: the event is released.
+	}
+	switch snapshot.Status {
+	case runtimedelivery.StatusDelivered, runtimedelivery.StatusCanceled:
+	case runtimedelivery.StatusDeadLetter:
+		err = fmt.Errorf("workflow node delivery ended as dead_letter: %s", snapshot.ReasonCode)
+		if snapshot.Failure != nil {
+			err = runtimefailures.FromEnvelope(*snapshot.Failure)
+		}
+	default:
+		return false, nil
+	}
+	return true, errors.Join(err, pc.deliveryRuntime.ReleaseDeliveryContinuation(claim.DeliveryID()))
+}
+
 type unclaimedNodeDeliveryError struct{ cause error }
 
 func (e *unclaimedNodeDeliveryError) Error() string { return e.cause.Error() }
@@ -813,11 +837,18 @@ func (e *unclaimedNodeDeliveryError) Unwrap() error { return e.cause }
 
 func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx context.Context, node identity.ExecutableNode, evt events.Event, emissions *pipelineEmissionPlan) (handled bool, outcome runtimepipelineobligation.ExecutionOutcome, resultErr error) {
 	var probeErr error
-	claimOwned := false
+	var claim runtimedelivery.Claim
+	claimOwned, dispatchCtx := false, ctx
 	defer func() {
 		resultErr = errors.Join(resultErr, probeErr)
 		var open *openNodeDeliveryError
 		if !outcome.Committed && errors.As(resultErr, &open) {
+			if open.reason == nodeDeliveryUnsettled {
+				if final, failure := pc.finalNodeDelivery(dispatchCtx, claim); final {
+					handled, claimOwned, resultErr = true, true, failure
+					return
+				}
+			}
 			outcome = releaseOpenNodeDelivery(node, evt, outcome, open, resultErr)
 			resultErr = nil
 			return
