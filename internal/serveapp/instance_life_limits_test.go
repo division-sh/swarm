@@ -195,8 +195,10 @@ stages:
 		n := int64(life + 1)
 		if method == "human" || method == "defer" || method == "human_text" {
 			payload := map[string]any{"key": "same"}
+			var deadline time.Time
 			if method == "defer" {
-				payload["deadline_at"] = time.Now().UTC().Add(8 * time.Second).Format(time.RFC3339Nano)
+				deadline = time.Now().UTC().Add(8 * time.Second)
+				payload["deadline_at"] = deadline.Format(time.RFC3339Nano)
 			}
 			requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
 				"run_id": run, "bundle_hash": hash, "event_name": "order.observer.requested",
@@ -206,6 +208,11 @@ stages:
 			if method == "defer" {
 				registeredChannelMailboxCLI(t, h, true, "defer", card, "--until", time.Now().UTC().Add(3*time.Second).Format(time.RFC3339Nano))
 				waitLifeHumanOutcome(t, h, run, card, "deferred")
+				h.stop(t)
+				if remaining := time.Until(deadline); remaining > 0 {
+					time.Sleep(remaining)
+				}
+				h.start(t)
 				waitLifeHumanOutcome(t, h, run, card, "expired")
 			} else {
 				reply(card, 3311000+life, method == "human_text")
@@ -218,6 +225,11 @@ stages:
 		if method == "complete" {
 			publish(n, "order.join")
 			stage(n, "joining")
+			if n == 2 {
+				h.stop(t)
+				h.start(t)
+				stage(n, "joining")
+			}
 			requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
 				"run_id": run, "bundle_hash": hash, "event_name": "order.arrived",
 				"payload":         map[string]any{"key": "same", "member": "one", "value": "ok"},
@@ -257,9 +269,6 @@ stages:
 			continue
 		}
 		if method == "button" {
-			h.stop(t)
-			h.start(t)
-			stage(n, "review")
 			if output := registeredChannelMailboxCLI(t, h, false, "decide", stale, "approve"); !strings.Contains(output, "MAILBOX_CARD_SUPERSEDED") {
 				t.Fatalf("old card: %s", output)
 			}
