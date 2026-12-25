@@ -25,7 +25,7 @@ type ClaimHeartbeat struct {
 	errMu      sync.Mutex
 	renewErr   error
 	cleanupErr error
-	workLease  *worklifetime.Lease
+	release    func() error
 	store      Store
 	claim      Claim
 	startedAt  time.Time
@@ -85,19 +85,24 @@ func StartClaimHeartbeat(ctx context.Context, owner worklifetime.Occurrence, sto
 }
 
 // StartClaimHeartbeatFromClaim consumes renewal evidence committed atomically
-// with the exact claim. Recovery claims still use StartClaimHeartbeat.
-func StartClaimHeartbeatFromClaim(ctx context.Context, owner worklifetime.Occurrence, store Store, claim Claim, renewal ClaimCommit) (*ClaimHeartbeat, error) {
+// with the exact claim. Recovery claims still use StartClaimHeartbeat. The
+// admission that preceded the claim covers the heartbeat too, so a stop that
+// begins in between cannot refuse it. Its holder releases it after Stop.
+func StartClaimHeartbeatFromClaim(ctx context.Context, admission *worklifetime.Lease, owner worklifetime.Occurrence, store Store, claim Claim, renewal ClaimCommit) (*ClaimHeartbeat, error) {
+	if admission == nil {
+		return nil, errors.New("delivery claim heartbeat requires the admission of its claim")
+	}
 	if !renewal.Acknowledged || renewal.Snapshot.DeliveryID == "" {
 		return nil, errors.New("delivery claim transaction did not acknowledge its pre-execution renewal")
 	}
-	return startClaimHeartbeatWithRenewal(ctx, owner, store, claim, renewal, 0)
+	return startClaimHeartbeatWithRenewal(ctx, admission, owner, store, claim, renewal, 0)
 }
 
 func startClaimHeartbeat(ctx context.Context, owner worklifetime.Occurrence, store Store, claim Claim, interval time.Duration) (*ClaimHeartbeat, error) {
-	return startClaimHeartbeatWithRenewal(ctx, owner, store, claim, ClaimCommit{}, interval)
+	return startClaimHeartbeatWithRenewal(ctx, nil, owner, store, claim, ClaimCommit{}, interval)
 }
 
-func startClaimHeartbeatWithRenewal(ctx context.Context, owner worklifetime.Occurrence, store Store, claim Claim, renewal ClaimCommit, interval time.Duration) (*ClaimHeartbeat, error) {
+func startClaimHeartbeatWithRenewal(ctx context.Context, admission *worklifetime.Lease, owner worklifetime.Occurrence, store Store, claim Claim, renewal ClaimCommit, interval time.Duration) (*ClaimHeartbeat, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -110,38 +115,42 @@ func startClaimHeartbeatWithRenewal(ctx context.Context, owner worklifetime.Occu
 	if store == nil || !claim.valid() {
 		return nil, fmt.Errorf("delivery claim heartbeat requires a current claim owner")
 	}
-	workLease, err := owner.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("admit delivery claim heartbeat: %w", err)
+	workCtx, release := ctx, func() error { return nil }
+	if admission == nil {
+		workLease, err := owner.Begin(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("admit delivery claim heartbeat: %w", err)
+		}
+		workCtx, release = workLease.Context(), workLease.Done
 	}
 	commit, err := renewal, error(nil)
 	if renewal.Snapshot.DeliveryID == "" {
-		commit, err = store.RenewClaim(workLease.Context(), claim)
+		commit, err = store.RenewClaim(workCtx, claim)
 	}
 	if !commit.Acknowledged {
-		_ = workLease.Done()
+		_ = release()
 		return nil, fmt.Errorf("renew delivery claim before execution: %w", unacknowledgedRenewalError(err))
 	}
 	snapshot := commit.Snapshot
 	if !renewalSnapshotMatchesClaim(snapshot, claim) {
-		_ = workLease.Done()
+		_ = release()
 		return nil, errors.Join(err, fmt.Errorf("renew delivery claim before execution: acknowledged snapshot does not match exact claim"))
 	}
 	leaseTTL := snapshot.ClaimExpiresAt.Sub(snapshot.UpdatedAt)
 	if leaseTTL <= 0 {
-		_ = workLease.Done()
+		_ = release()
 		return nil, fmt.Errorf("renewed delivery claim did not report a positive lease")
 	}
 	if interval == 0 {
 		interval = leaseTTL / 3
 	}
 	if interval <= 0 || interval >= leaseTTL {
-		_ = workLease.Done()
+		_ = release()
 		return nil, fmt.Errorf("delivery claim heartbeat interval must be positive and shorter than the claim lease")
 	}
-	heartbeatCtx, cancel := context.WithCancelCause(worklifetime.WithOccurrence(workLease.Context(), owner))
+	heartbeatCtx, cancel := context.WithCancelCause(worklifetime.WithOccurrence(workCtx, owner))
 	h := &ClaimHeartbeat{
-		ctx: heartbeatCtx, cancel: cancel, stop: make(chan struct{}), done: make(chan struct{}), workLease: workLease,
+		ctx: heartbeatCtx, cancel: cancel, stop: make(chan struct{}), done: make(chan struct{}), release: release,
 		store: store, claim: claim, startedAt: time.Now(),
 	}
 	h.ctx = WithClaim(context.WithValue(h.ctx, claimHeartbeatContextKey{}, h), claim)
@@ -289,7 +298,7 @@ func (h *ClaimHeartbeat) Stop() error {
 	h.stopOnce.Do(func() { close(h.stop) })
 	<-h.done
 	h.leaseOnce.Do(func() {
-		if err := h.workLease.Done(); err != nil {
+		if err := h.release(); err != nil {
 			h.recordRenewalFailure("settle delivery heartbeat work", err)
 		}
 	})

@@ -155,7 +155,12 @@ func TestWorkflowNodeNoopSettlementConsumesOnlyExactAcknowledgedEvidence(t *test
 			snapshot := delivery.Snapshot{DeliveryID: id, EventID: event.ID(), Route: route, RunID: claim.RunID(), RouteIdentity: identity, ClaimVersion: claim.Version(), SubscriberClass: claim.SubscriberClass(), SubscriberID: claim.SubscriberID(), Status: delivery.StatusInProgress, UpdatedAt: time.Now().UTC(), ClaimExpiresAt: time.Now().UTC().Add(delivery.DefaultLeaseTTL)}
 			store := &noopSettlementEvidenceStore{claim: claim, renewal: snapshot, snapshot: snapshot, ack: true}
 			owner := pipelineTestWorkOwner(t)
-			heartbeat, err := delivery.StartClaimHeartbeatFromClaim(context.Background(), owner, store, claim, delivery.ClaimCommit{Snapshot: snapshot, Acknowledged: true})
+			lease, err := owner.Begin(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lease.Done() }()
+			heartbeat, err := delivery.StartClaimHeartbeatFromClaim(lease.Context(), lease, owner, store, claim, delivery.ClaimCommit{Snapshot: snapshot, Acknowledged: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -202,7 +207,7 @@ func TestWorkflowNodeNoopSettlementConsumesOnlyExactAcknowledgedEvidence(t *test
 					t.Fatalf("lost cleanup/commit evidence: %v", finishErr)
 				}
 			}
-			if err := owner.WaitForQuiescence(context.Background()); err != nil {
+			if err := errors.Join(lease.Done(), owner.WaitForQuiescence(context.Background())); err != nil {
 				t.Fatal(err)
 			}
 		})

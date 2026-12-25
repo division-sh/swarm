@@ -755,6 +755,57 @@ func (pc *PipelineCoordinator) handleEventResultWithEmissionPlan(ctx context.Con
 	return handled, runtimepipelineobligation.DeadLetterExecution("handler_terminal_failure", &failure).RetainStageReceipts(outcome), nil
 }
 
+const (
+	nodeAdmissionClosed    = "node_admission_closed"
+	nodeDeliveryClaimError = "node_delivery_claim_failed"
+	nodeDeliveryUnsettled  = "node_delivery_unsettled"
+)
+
+// openNodeDeliveryError reports a node delivery that is still open. The event
+// keeps its obligation, so the delivery is taken up again as after a kill.
+type openNodeDeliveryError struct {
+	reason string
+	cause  error
+}
+
+func (e *openNodeDeliveryError) Error() string { return e.cause.Error() }
+func (e *openNodeDeliveryError) Unwrap() error { return e.cause }
+
+func unsettledNodeDelivery(err error) error {
+	return &openNodeDeliveryError{reason: nodeDeliveryUnsettled, cause: err}
+}
+
+// refusedNodeAdmission separates a closed admission, which leaves the delivery
+// for later, from every other error before the claim.
+func refusedNodeAdmission(err error) error {
+	if errors.Is(err, worklifetime.ErrAdmissionFenced) || errors.Is(err, worklifetime.ErrRetired) {
+		return &openNodeDeliveryError{reason: nodeAdmissionClosed, cause: err}
+	}
+	return err
+}
+
+func (pc *PipelineCoordinator) beginNodeAttempt(ctx context.Context) (*worklifetime.Lease, error) {
+	owner := pc.workOwner
+	if contextual, ok := worklifetime.OccurrenceFromContext(ctx); ok {
+		owner = contextual
+	}
+	if owner == nil {
+		return nil, errors.New("workflow node delivery requires a runtime work occurrence")
+	}
+	return owner.Begin(ctx)
+}
+
+func releaseOpenNodeDelivery(node identity.ExecutableNode, evt events.Event, outcome runtimepipelineobligation.ExecutionOutcome, open *openNodeDeliveryError, err error) runtimepipelineobligation.ExecutionOutcome {
+	level, message := diaglog.LevelError, "workflow node delivery was not settled; it stays open and is taken up again"
+	if open.reason == nodeAdmissionClosed {
+		level, message = diaglog.LevelInfo, "workflow node delivery was not started; it stays open and is taken up again"
+	}
+	diaglog.ProcessLog(level, "pipeline", message,
+		"node_id", node.Key(), "event_id", evt.ID(), "event_type", string(evt.Type()), "error", err.Error())
+	failure := runtimefailures.Normalize(err, runtimeWorkflowID, "execute_handler")
+	return runtimepipelineobligation.ReleaseForRetry(open.reason, &failure).RetainStageReceipts(outcome)
+}
+
 type unclaimedNodeDeliveryError struct{ cause error }
 
 func (e *unclaimedNodeDeliveryError) Error() string { return e.cause.Error() }
@@ -765,6 +816,12 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 	claimOwned := false
 	defer func() {
 		resultErr = errors.Join(resultErr, probeErr)
+		var open *openNodeDeliveryError
+		if !outcome.Committed && errors.As(resultErr, &open) {
+			outcome = releaseOpenNodeDelivery(node, evt, outcome, open, resultErr)
+			resultErr = nil
+			return
+		}
 		if resultErr != nil && !claimOwned {
 			resultErr = &unclaimedNodeDeliveryError{cause: resultErr}
 		}
@@ -824,9 +881,20 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 		}
 		lease, err := begin(ctx)
 		if err != nil {
-			return false, runtimepipelineobligation.Continue(), err
+			return false, runtimepipelineobligation.Continue(), refusedNodeAdmission(err)
 		}
 		defer func() { resultErr = errors.Join(resultErr, lease.Done()) }()
+	}
+	var attempt *worklifetime.Lease
+	if !claimed {
+		// One admission covers the claim and the whole step. A step that a stop
+		// refuses here stays unclaimed, and the next start takes it up.
+		var err error
+		if attempt, err = pc.beginNodeAttempt(ctx); err != nil {
+			return false, runtimepipelineobligation.Continue(), refusedNodeAdmission(err)
+		}
+		defer func() { resultErr = errors.Join(resultErr, attempt.Done()) }()
+		ctx = attempt.Context()
 	}
 	var admissionRenewal runtimedelivery.ClaimCommit
 	for {
@@ -863,10 +931,10 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 		if recoveryClaim {
 			heartbeat, heartbeatErr = runtimedelivery.StartClaimHeartbeat(attemptCtx, pc.workOwner, deliveryStore, claim)
 		} else {
-			heartbeat, heartbeatErr = runtimedelivery.StartClaimHeartbeatFromClaim(attemptCtx, pc.workOwner, deliveryStore, claim, admissionRenewal)
+			heartbeat, heartbeatErr = runtimedelivery.StartClaimHeartbeatFromClaim(attemptCtx, attempt, pc.workOwner, deliveryStore, claim, admissionRenewal)
 		}
 		if heartbeatErr != nil {
-			return false, runtimepipelineobligation.Continue(), fmt.Errorf("renew workflow node delivery claim: %w", heartbeatErr)
+			return false, runtimepipelineobligation.Continue(), unsettledNodeDelivery(fmt.Errorf("renew workflow node delivery claim: %w", heartbeatErr))
 		}
 		defer func() { resultErr = errors.Join(resultErr, heartbeat.Stop()) }()
 		executionCtx := heartbeat.Context()
@@ -899,6 +967,9 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 			// obligation. Settle that attempt before returning its carrier.
 			failure := platformNodeFailure(outcome)
 			if failure == nil || result.Committed || outcome.Committed || err != nil {
+				if err != nil {
+					err = unsettledNodeDelivery(err)
+				}
 				return false, outcome, err
 			}
 			err = runtimefailures.FromEnvelope(*failure)
@@ -995,7 +1066,7 @@ func (pc *PipelineCoordinator) transferCommittedHandlerFollowUp(ctx context.Cont
 func (pc *PipelineCoordinator) finishClaimedNodeAttempt(a claimedNodeAttempt) (handled bool, resultErr, probeErr error) {
 	defer func() { resultErr = errors.Join(resultErr, a.heartbeat.Stop()) }()
 	if err := consumeHandlerSettlementEvidence(a.result, a.claim); err != nil {
-		return false, errors.Join(a.executionErr, err), nil
+		return false, unsettledNodeDelivery(errors.Join(a.executionErr, err)), nil
 	}
 	committed := a.executionErr == nil || a.result.Committed || a.result.SettledDeliveryClaim != nil
 	if committed {
@@ -1023,7 +1094,7 @@ func (pc *PipelineCoordinator) finishClaimedNodeAttempt(a claimedNodeAttempt) (h
 		var err error
 		selection, err = a.result.RuleSelection.ResolvedFact()
 		if err != nil {
-			return a.result.Handled, errors.Join(a.executionErr, err), probeErr
+			return a.result.Handled, unsettledNodeDelivery(errors.Join(a.executionErr, err)), probeErr
 		}
 	}
 	var guard *runtimedelivery.ClaimSettlementGuard
@@ -1035,9 +1106,9 @@ func (pc *PipelineCoordinator) finishClaimedNodeAttempt(a claimedNodeAttempt) (h
 	}
 	if err != nil {
 		if committed {
-			return a.result.Handled, errors.Join(a.executionErr, fmt.Errorf("prepare workflow node delivery settlement: %w", err)), probeErr
+			return a.result.Handled, unsettledNodeDelivery(errors.Join(a.executionErr, fmt.Errorf("prepare workflow node delivery settlement: %w", err))), probeErr
 		}
-		return false, errors.Join(a.executionErr, fmt.Errorf("prepare failed workflow node delivery settlement: %w", err)), probeErr
+		return false, unsettledNodeDelivery(errors.Join(a.executionErr, fmt.Errorf("prepare failed workflow node delivery settlement: %w", err))), probeErr
 	}
 
 	var snapshot runtimedelivery.Snapshot
@@ -1107,12 +1178,12 @@ func (pc *PipelineCoordinator) finishClaimedNodeAttempt(a claimedNodeAttempt) (h
 	settlementErr := errors.Join(settleErr, finishErr, continuationErr)
 	if !settled {
 		if committed {
-			return a.result.Handled, errors.Join(a.executionErr, fmt.Errorf("settle workflow node delivery: %w", settlementErr)), probeErr
+			return a.result.Handled, unsettledNodeDelivery(errors.Join(a.executionErr, fmt.Errorf("settle workflow node delivery: %w", settlementErr))), probeErr
 		}
-		return false, errors.Join(a.executionErr, fmt.Errorf("settle failed workflow node delivery: %w", settlementErr)), probeErr
+		return false, unsettledNodeDelivery(errors.Join(a.executionErr, fmt.Errorf("settle failed workflow node delivery: %w", settlementErr))), probeErr
 	}
 	if continuationErr != nil && snapshot.Status == runtimedelivery.StatusFailed {
-		return false, errors.Join(settleErr, finishErr, fmt.Errorf("transfer workflow node retry continuation: %w", continuationErr)), probeErr
+		return false, unsettledNodeDelivery(errors.Join(settleErr, finishErr, fmt.Errorf("transfer workflow node retry continuation: %w", continuationErr))), probeErr
 	}
 	if committed && settlementErr != nil {
 		return a.result.Handled, errors.Join(a.executionErr, fmt.Errorf("settle workflow node delivery: %w", settlementErr)), probeErr
@@ -1208,7 +1279,7 @@ func admitWorkflowNodeDelivery(
 		if claimErr == nil {
 			claimErr = errors.New("delivery claim was not acknowledged")
 		}
-		return workflowNodeDeliveryAdmission{}, returnCarrier(fmt.Errorf("claim workflow node delivery: %w", claimErr))
+		return workflowNodeDeliveryAdmission{}, &openNodeDeliveryError{reason: nodeDeliveryClaimError, cause: returnCarrier(fmt.Errorf("claim workflow node delivery: %w", claimErr))}
 	}
 	postCommitErr := claimErr
 	switch claimResult.Disposition {
@@ -1237,7 +1308,7 @@ func admitWorkflowNodeDelivery(
 	}
 	resolution, consumeErr := carrier.Consume(reportCarrierFailure)
 	if consumeErr != nil {
-		return workflowNodeDeliveryAdmission{}, returnCarrier(errors.Join(postCommitErr, fmt.Errorf("consume workflow node delivery continuation: %w", consumeErr)))
+		return workflowNodeDeliveryAdmission{}, unsettledNodeDelivery(returnCarrier(errors.Join(postCommitErr, fmt.Errorf("consume workflow node delivery continuation: %w", consumeErr))))
 	}
 	if resolution == worklifetime.DeliveryContinuationTerminal {
 		if err := authorityProvider.ReleaseDeliveryContinuation(owned.Claim.DeliveryID()); err != nil {

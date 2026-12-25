@@ -54,7 +54,19 @@ type nodeDeliveryRecoveryStore interface {
 
 type renewalTrackingDeliveryStore struct {
 	runtimedelivery.Store
-	renewals atomic.Int64
+	renewals   atomic.Int64
+	claims     atomic.Int64
+	firstClaim func(claim func() (runtimedelivery.ClaimResult, error)) (runtimedelivery.ClaimResult, error)
+}
+
+func (s *renewalTrackingDeliveryStore) ClaimDelivery(ctx context.Context, authority runtimedelivery.ExecutionAuthority, event events.Event, route events.DeliveryRoute) (runtimedelivery.ClaimResult, error) {
+	claim := func() (runtimedelivery.ClaimResult, error) {
+		return s.Store.ClaimDelivery(ctx, authority, event, route)
+	}
+	if s.claims.Add(1) == 1 && s.firstClaim != nil {
+		return s.firstClaim(claim)
+	}
+	return claim()
 }
 
 type startupRecoveryActivationProbe struct {
@@ -1135,6 +1147,140 @@ func TestDeliveryContinuationCoordinatorRecoversNodeDeliveriesThroughCanonicalSe
 			continuations.Signal()
 			assertRecoveredNodeDelivery(t, ctx, selected, eventID, route, 1)
 		})
+	}
+}
+
+// A step that stays open does not end the server. An unclaimed one is taken
+// again shortly, a claimed one when its claim expires.
+func TestOpenNodeStepIsTakenAgainWhileServing(t *testing.T) {
+	for _, backend := range []struct {
+		name  string
+		setup func(*testing.T, semanticview.Source) (context.Context, nodeDeliveryRecoveryStore)
+	}{
+		{
+			name: "postgres",
+			setup: func(t *testing.T, source semanticview.Source) (context.Context, nodeDeliveryRecoveryStore) {
+				selected := storetest.StartPostgresRuntimeStore(t)
+				ctx := seedRuntimeTestRunForSource(t, selected, source)
+				return ctx, selected
+			},
+		},
+		{
+			name: "sqlite",
+			setup: func(t *testing.T, source semanticview.Source) (context.Context, nodeDeliveryRecoveryStore) {
+				selected := storetest.StartSQLiteRuntimeStore(t)
+				fact := runtimeTestSourceArtifactFact(t, source)
+				ctx := runtimecorrelation.WithRunID(runtimecorrelation.WithSourceArtifactFact(context.Background(), fact), templateInstanceDeliveryRunID)
+				ctx = runtimeauthoractivity.WithScope(ctx, runtimeauthoractivity.BundleScope(authorActivityTestRuntimeInstanceID, fact.BundleHash()))
+				bundle, _ := semanticview.Bundle(source)
+				ctx = originalRuntimeFixtureContext(t, ctx, selected)
+				storetest.RequireRun(t, ctx, selected, storetest.RunFixture{Origin: storetest.ScenarioSetupOrigin(), RunID: templateInstanceDeliveryRunID, Artifact: bundle.SourceArtifact})
+				return ctx, selected
+			},
+		},
+	} {
+		for _, fault := range []string{"claim-failed", "not-settled"} {
+			t.Run(backend.name+"/"+fault, func(t *testing.T) {
+				bundle := loadRuntimeBundleRoot(t, canonicalrouting.CopyArtifactActionResultDelivery(t, "template", false))
+				source := semanticview.Wrap(bundle)
+				ctx, selected := backend.setup(t, source)
+				var pc *runtimepipeline.PipelineCoordinator
+				bus, err := newScopedTestEventBus(t, selected, runtimebus.EventBusOptions{
+					ContractBundle: source, SourceArtifactFact: runtimeTestSourceArtifactFact(t, source),
+					InterceptorProvider: func() []runtimebus.EventInterceptor {
+						if pc == nil {
+							return nil
+						}
+						return []runtimebus.EventInterceptor{pc}
+					},
+				})
+				if err != nil {
+					t.Fatalf("NewEventBusWithOptions: %v", err)
+				}
+				workflowPersistence := runtimepipeline.NewWorkflowPersistence(selected)
+				if backend.name == "sqlite" {
+					workflowPersistence = runtimepipeline.NewWorkflowPersistence(selected)
+				}
+				deliveryOwner := &renewalTrackingDeliveryStore{Store: selected}
+				deliveryOwner.firstClaim = func(claim func() (runtimedelivery.ClaimResult, error)) (runtimedelivery.ClaimResult, error) {
+					if fault == "claim-failed" {
+						return runtimedelivery.ClaimResult{}, errors.New("claim transaction aborted")
+					}
+					result, err := claim()
+					if err != nil {
+						return result, err
+					}
+					// The claim is committed, but its heartbeat cannot start.
+					result.Renewal = runtimedelivery.ClaimCommit{}
+					return result, storetest.ExpireExactDeliveryClaimFault(ctx, selected, result.Claimed.Claim)
+				}
+				workOwner := runtimeTestEventBusWorkOwner(t, bus)
+				pc = newExternalRuntimeTestPipelineCoordinator(t, bus, selected, runtimepipeline.PipelineCoordinatorOptions{
+					WorkOwner:           workOwner,
+					Module:              newRuntimeTestWorkflowModule(t, source),
+					Persistence:         workflowPersistence,
+					RunLifecycle:        selected,
+					PipelineObligations: selected.PipelineObligations(),
+					DeliveryStore:       deliveryOwner,
+					DeliveryRuntime:     bus,
+				})
+
+				instance := artifactActionResultWorkflowInstance(source)
+				instance.Mode, instance.InstanceKey, instance.WorkflowVersion = runtimecontracts.FlowModeTemplate, "inst-1", source.WorkflowVersion()
+				seedRuntimeTestKeylessSource(t, ctx, selected, pc, semanticview.RootExecutionFlowID(source))
+				seedRuntimeTestPreparedInstance(t, ctx, selected, pc, instance)
+
+				eventID := "99999999-9999-4999-8999-999999999981"
+				target := events.RouteIdentity{FlowID: "repo-scaffold", FlowInstance: "repo-scaffold/inst-1", EntityID: artifactActionResultEntityID}
+				event := eventtest.ExistingRunRootIngressWithRoutingSource(
+					eventID,
+					"repo-scaffold/inst-1/repo_scaffold.repo_commit_succeeded",
+					"test",
+					"",
+					[]byte(`{}`),
+					0,
+					templateInstanceDeliveryRunID,
+					events.EnvelopeForTargetRoute(events.EnvelopeForEntityID(events.EventEnvelope{}, artifactActionResultEntityID), target),
+					eventtest.ConcreteTemplateRoutingSource(target.FlowID, target.FlowInstance, target.EntityID),
+					time.Now().UTC(),
+				)
+				route := events.DeliveryRoute{Recipient: events.MustNodeDeliveryRecipient(identitytest.FlowNode(t, "repo-scaffold", "repo-scaffold-node")), Target: events.MustExistingEntityTarget(target)}
+				storetest.CommitSemanticEventWithInitialFacts(
+					t, ctx, selected, event, []events.DeliveryRoute{route},
+					runtimepipelineobligation.ScopeSubscribed, storetest.AcknowledgedPipelineDisposition(),
+				)
+
+				startNodeDeliveryContinuation(t, ctx, bus, deliveryOwner, workOwner, eventID, route)
+				proof, err := selected.ProveHandoff(ctx, eventID, route)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+					snapshot, err := selected.Snapshot(ctx, proof.DeliveryID())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if snapshot.Status == runtimedelivery.StatusDelivered && snapshot.RetryCount == 0 {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("open step was not taken again: %#v", snapshot)
+					}
+				}
+				attempts, err := storetest.ReadDeliveryAttemptDiagnosticRows(ctx, selected, proof.DeliveryID())
+				if err != nil {
+					t.Fatal(err)
+				}
+				var outcomes []string
+				for _, attempt := range attempts {
+					outcomes = append(outcomes, attempt.Outcome)
+				}
+				want := map[string][]string{"claim-failed": {"delivered"}, "not-settled": {"lease_expired", "delivered"}}[fault]
+				if !slices.Equal(outcomes, want) {
+					t.Fatalf("attempts = %v, want %v", outcomes, want)
+				}
+			})
+		}
 	}
 }
 

@@ -860,8 +860,8 @@ func (eb *EventBus) DispatchDeliveryContinuation(ctx context.Context, evt events
 		if err != nil {
 			return runtimedeliverycontinuation.Fatal(err)
 		}
-		if _, retry := interception.Outcome.RetryRelease(); retry {
-			return runtimedeliverycontinuation.Fatal(errors.New("delivery continuation route requested event-level retry release"))
+		if _, open := interception.Outcome.RetryRelease(); open {
+			return eb.openNodeStep(ctx, entry.guard)
 		}
 		_, eventSettled := interception.Outcome.Disposition()
 		if eventSettled || !interception.EventPassthrough || !interception.NodePassthrough {
@@ -916,6 +916,30 @@ func (eb *EventBus) DispatchDeliveryContinuation(ctx context.Context, evt events
 		return runtimedeliverycontinuation.Deferred(runtimedeliverycontinuation.DispatchWakeAgentRouteLifecycle)
 	}
 	return runtimedeliverycontinuation.Deferred(runtimedeliverycontinuation.DispatchWakeInternalSubscriptionLifecycle)
+}
+
+// openNodeStepRetryDelay spaces the takes of a node step whose claim failed.
+const openNodeStepRetryDelay = time.Second
+
+// openNodeStep keeps a node step that was not settled with its coordinator. A
+// claimed step wakes when its claim expires, which the signalled scan arms. An
+// unclaimed one is taken again after a short delay.
+func (eb *EventBus) openNodeStep(ctx context.Context, guard *worklifetime.DeliveryCarrierGuard) runtimedeliverycontinuation.DispatchResult {
+	owner := eb.DeliveryContinuationOwner()
+	resolution, resolved := guard.Resolution()
+	switch {
+	case owner == nil || !resolved:
+		return runtimedeliverycontinuation.Fatal(errors.New("open node step did not resolve its continuation"))
+	case resolution == worklifetime.DeliveryContinuationConsumed:
+		owner.Signal()
+		return runtimedeliverycontinuation.Transferred()
+	case ctx.Err() != nil:
+		return runtimedeliverycontinuation.Fatal(ctx.Err())
+	case resolution == worklifetime.DeliveryContinuationReturned:
+		time.AfterFunc(openNodeStepRetryDelay, owner.Signal)
+		return runtimedeliverycontinuation.Deferred(runtimedeliverycontinuation.DispatchWakeDeliveryLifecycle)
+	}
+	return runtimedeliverycontinuation.Fatal(errors.New("open node step returned an invalid continuation resolution"))
 }
 
 func onlyCommittedRouteTransition(ctx context.Context, err error) bool {

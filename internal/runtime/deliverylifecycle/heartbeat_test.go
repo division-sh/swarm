@@ -109,21 +109,29 @@ func TestClaimHeartbeatUnacknowledgedRenewalFailsClosedWithoutStoreError(t *test
 
 func TestClaimHeartbeatConsumesAtomicClaimAndSettlementRenewals(t *testing.T) {
 	owner := newHeartbeatTestOwner(t)
+	admission, err := owner.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	store := &heartbeatTestStore{}
 	claim := heartbeatTestClaim()
-	if heartbeat, err := StartClaimHeartbeatFromClaim(context.Background(), owner, store, claim, ClaimCommit{}); heartbeat != nil || err == nil {
+	if heartbeat, err := StartClaimHeartbeatFromClaim(admission.Context(), admission, owner, store, claim, ClaimCommit{}); heartbeat != nil || err == nil {
 		t.Fatalf("missing atomic claim renewal admitted: %v %v", heartbeat, err)
+	}
+	// A stop closes the owner between the claim and its heartbeat.
+	if err := owner.Fence(); err != nil {
+		t.Fatal(err)
 	}
 	committed, err := store.RenewClaim(context.Background(), claim)
 	if err != nil {
 		t.Fatal(err)
 	}
 	committed.Snapshot.RunID = uuid.NewString()
-	if heartbeat, err := StartClaimHeartbeatFromClaim(context.Background(), owner, store, claim, committed); heartbeat != nil || err == nil {
+	if heartbeat, err := StartClaimHeartbeatFromClaim(admission.Context(), admission, owner, store, claim, committed); heartbeat != nil || err == nil {
 		t.Fatalf("wrong exact claim renewal admitted: %v %v", heartbeat, err)
 	}
 	committed.Snapshot.RunID = claim.RunID()
-	heartbeat, err := StartClaimHeartbeatFromClaim(context.Background(), owner, store, claim, committed)
+	heartbeat, err := StartClaimHeartbeatFromClaim(admission.Context(), admission, owner, store, claim, committed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +153,9 @@ func TestClaimHeartbeatConsumesAtomicClaimAndSettlementRenewals(t *testing.T) {
 	}
 	if got := store.renewalCount(); got != 1 {
 		t.Fatalf("terminal claim added standalone renewal: %d", got)
+	}
+	if err := admission.Done(); err != nil {
+		t.Fatal(err)
 	}
 	if err := owner.WaitForQuiescence(context.Background()); err != nil {
 		t.Fatal(err)

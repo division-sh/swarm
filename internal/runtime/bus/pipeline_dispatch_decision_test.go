@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	runtimepipelineobligation "github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 )
@@ -33,6 +34,8 @@ func TestPipelineDispatchDecisionMatrix(t *testing.T) {
 		{"explicit_dead_letter", runtimepipelineobligation.DeadLetterExecution("handler_rejected", nil), testErr, false, runtimepipelineobligation.PurposePublication, pipelineDispatchOutboxFinal, pipelineDispatchSettle, runtimepipelineobligation.DispositionDeadLetter, "handler_rejected", false},
 		{"paused", runtimepipelineobligation.Continue(), ErrRuntimeIngressPaused, false, runtimepipelineobligation.PurposeRecovery, pipelineDispatchRecoveryFinal, pipelineDispatchPending, "", "", false},
 		{"blocked", runtimepipelineobligation.Continue(), ErrRunDispatchBlocked, false, runtimepipelineobligation.PurposeRecovery, pipelineDispatchRecoveryFinal, pipelineDispatchPending, "", "", false},
+		{"stopping", runtimepipelineobligation.Continue(), fmt.Errorf("begin receiver: %w", worklifetime.ErrAdmissionFenced), false, runtimepipelineobligation.PurposePublication, pipelineDispatchOutboxFinal, pipelineDispatchPending, "", "", false},
+		{"foreground_retired", runtimepipelineobligation.Continue(), worklifetime.ErrRetired, false, runtimepipelineobligation.PurposePublication, pipelineDispatchPublishInterceptors, pipelineDispatchPending, "", "", false},
 		{"queued", runtimepipelineobligation.Continue(), nil, true, runtimepipelineobligation.PurposePublication, pipelineDispatchOutboxFinal, pipelineDispatchPending, "", "", false},
 		{"publication_failure", runtimepipelineobligation.Continue(), testErr, false, runtimepipelineobligation.PurposePublication, pipelineDispatchOutboxFinal, pipelineDispatchSettle, runtimepipelineobligation.DispositionTerminal, "pipeline_outbox_dispatch_failed", false},
 		{"recovery_failure", runtimepipelineobligation.Continue(), testErr, false, runtimepipelineobligation.PurposeRecovery, pipelineDispatchRecoveryFinal, pipelineDispatchSettle, runtimepipelineobligation.DispositionTerminal, "pipeline_recovery_failed", true},

@@ -285,11 +285,15 @@ func claimNativeWorkflowHandlerPublicationForTest(t *testing.T, pc *PipelineCoor
 		t.Fatal("native handler claim differs from published event/route")
 	}
 	ctx = deliverylifecycle.WithClaim(ctx, claimed.Claim)
-	heartbeat, err := deliverylifecycle.StartClaimHeartbeatFromClaim(ctx, pc.workOwner, pc.deliveryStore, claimed.Claim, result.Renewal)
+	lease, err := pc.workOwner.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return withWorkflowNodeDeliveryRoute(heartbeat.Context(), route), heartbeat.Stop
+	heartbeat, err := deliverylifecycle.StartClaimHeartbeatFromClaim(lease.Context(), lease, pc.workOwner, pc.deliveryStore, claimed.Claim, result.Renewal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return withWorkflowNodeDeliveryRoute(heartbeat.Context(), route), func() error { return errors.Join(heartbeat.Stop(), lease.Done()) }
 }
 
 func executeNativeWorkflowScenarioHandlerForTest(t *testing.T, fixture WorkflowHandlerNativeFixtureForTest, pc *PipelineCoordinator, ctx context.Context, node identity.ExecutableNode, handler runtimecontracts.SystemNodeEventHandler, event events.Event) (contractHandlerExecutionResult, error) {

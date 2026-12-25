@@ -9,6 +9,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/runtime/core/activityidentity"
+	worklifetime "github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
@@ -48,7 +51,11 @@ func TestNodeFailureServeProcessHelper(t *testing.T) {
 	opts.SelfCheck, opts.Verbose = true, true
 	opts.Output, opts.ErrorOutput = os.Stdout, os.Stderr
 	cut := os.Getenv("SWARM_TEST_NODE_FAILURE_CUT")
+	var stopping sync.Once
 	opts.TestLifecycleProbe = issue2564H2CompletionObserver(func(ctx context.Context, s lifecycleprobe.Signal) {
+		if cut == "stop" && s.Kind == lifecycleprobe.EventPersisted && strings.HasSuffix(s.EventType, "ship_it.succeeded") {
+			stopping.Do(func() { interruptAndAwaitClosedAdmission(t, ctx) })
+		}
 		if s.Kind == lifecycleprobe.HandlerStarted {
 			fmt.Fprintln(os.Stdout, "attempt:", s.EventID, s.SubscriberID)
 		}
@@ -78,10 +85,36 @@ func TestNodeFailureServeProcessHelper(t *testing.T) {
 			return nil
 		}
 	}
-	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if code := runFrom(ctx, repoRootForTest(), opts); code != 0 {
 		t.Fatalf("serve exit=%d", code)
+	}
+}
+
+// interruptAndAwaitClosedAdmission holds the observed moment open until the stop
+// it asked for refuses new work.
+func interruptAndAwaitClosedAdmission(t *testing.T, ctx context.Context) {
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		t.Error(err)
+		return
+	}
+	awaitClosedAdmission(t, ctx)
+}
+
+func awaitClosedAdmission(t *testing.T, ctx context.Context) {
+	owner, ok := worklifetime.OccurrenceFromContext(ctx)
+	if !ok {
+		t.Error("observed work has no owner")
+		return
+	}
+	for {
+		lease, err := owner.Begin(ctx)
+		if err != nil {
+			return
+		}
+		_ = lease.Done()
+		time.Sleep(time.Millisecond)
 	}
 }
 

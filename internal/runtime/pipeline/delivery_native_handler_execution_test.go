@@ -28,7 +28,16 @@ func executeNativeClaimedPipelineHandlerForTest(t *testing.T, pc *PipelineCoordi
 		return contractHandlerExecutionResult{Handled: true, Outcome: &handlerExecutionOutcome{Status: HandlerOutcomeDiscarded}}, admission.postCommitErr
 	}
 	ctx = deliverylifecycle.WithClaim(ctx, admission.claim)
-	heartbeat, err := deliverylifecycle.StartClaimHeartbeatFromClaim(ctx, pc.workOwner, pc.deliveryStore, admission.claim, admission.renewal)
+	lease, err := pc.workOwner.Begin(ctx)
+	if err != nil {
+		return contractHandlerExecutionResult{}, err
+	}
+	defer func() {
+		if err := lease.Done(); err != nil {
+			t.Error(err)
+		}
+	}()
+	heartbeat, err := deliverylifecycle.StartClaimHeartbeatFromClaim(lease.Context(), lease, pc.workOwner, pc.deliveryStore, admission.claim, admission.renewal)
 	if err != nil {
 		return contractHandlerExecutionResult{}, err
 	}

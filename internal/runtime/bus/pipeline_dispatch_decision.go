@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/division-sh/swarm/internal/events"
+	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
 	runtimepipelineobligation "github.com/division-sh/swarm/internal/runtime/pipelineobligation"
 )
@@ -68,6 +69,10 @@ func classifyPipelineDispatch(outcome runtimepipelineobligation.ExecutionOutcome
 	}
 	if dispatchErr != nil {
 		if runtimefailures.IsContextInterruption(dispatchErr) {
+			return pipelineDispatchDecision{action: pipelineDispatchPending}
+		}
+		if errors.Is(dispatchErr, worklifetime.ErrAdmissionFenced) || errors.Is(dispatchErr, worklifetime.ErrRetired) {
+			// A stop refused the dispatch. The next start takes the event up.
 			return pipelineDispatchDecision{action: pipelineDispatchPending}
 		}
 		if errors.Is(dispatchErr, ErrRuntimeIngressPaused) || errors.Is(dispatchErr, ErrRunDispatchBlocked) || errors.Is(dispatchErr, errRunDispatchParked) || errors.Is(dispatchErr, errAuthoritativeDeliveryIncomplete) {

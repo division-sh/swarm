@@ -7453,6 +7453,10 @@ engine:
           eligibility or a retry clock, and rescans after capacity frees only when work was deferred for capacity.
           Dispatch failure is retained and reported as the generation's terminal failure, with the early signal above when applicable. Startup and synchronization
           report such a failure if it has already occurred; successful enumeration does not assert handler completion.
+          A workflow-node step is admitted once, before its claim, and that admission covers the whole step. A step that
+          stays open is not a dispatch failure and gets no terminal pipeline receipt: one refused by a stop waits
+          unclaimed for the next start, one whose claim failed is offered to a later scan, and a claimed one that could
+          not be settled is reclaimed when its lease expires, without a change to its retry count.
           Retirement fences new dispatch, cancels and joins every worker before settling the standing lease.
           For a newly acquired claim, the selected-store claim transaction may also renew the exact claim and return
           its acknowledged snapshot for pre-execution heartbeat admission. A recovery claim without that receipt
