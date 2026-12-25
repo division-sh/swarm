@@ -195,3 +195,57 @@ func TestCommittedAgentAttachmentRequiresExactAcceptedOwner(t *testing.T) {
 		})
 	}
 }
+
+// A stored webhook whose flow couldn't be attached is accepted only while this
+// server will attach exactly the committed plan. Otherwise the refusal stays.
+func TestInboundAttachmentRetriesOnlyItsStoredPlanInAnOwnedRun(t *testing.T) {
+	otherFiles := "bundle-v2:sha256:" + strings.Repeat("b", 64)
+	for _, change := range []string{"none", "replaced plan", "run not owned", "plan of other files", "stored plan of other files", "run of other files", "ended flow", "ended run"} {
+		t.Run(change, func(t *testing.T) {
+			instances, log := &flowActivationTestInstanceStore{}, &flowActivationTestBus{}
+			bundle := testFlowBundle(t, "")
+			am, ctx := newFlowActivationManagerForSource(t, log, instances, semanticview.Wrap(bundle))
+			am.lifecycle.phase, am.lifecycle.runCtx = runtimeLifecycleRunning, context.Background()
+			defer func() { am.lifecycle.phase, am.lifecycle.runCtx = runtimeLifecycleStopped, nil }()
+			req := testActivationRequest(bundle, "review", "one", "unused", "review/one")
+			plan, err := am.PrepareFlowInstanceActivation(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			committed, err := am.roles.FlowActivation.CommitFlowInstanceActivation(ctx, plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, found, err := instances.LoadDynamicFlowRuntimeReadiness(ctx, req.TriggerEvent.RunID(), req.Instance.Route())
+			if err != nil || !found {
+				t.Fatalf("stored plan: found=%t err=%v", found, err)
+			}
+			key := flowActivationReadinessKey(row.Plan.RunID, row.InstancePath)
+			switch change {
+			case "replaced plan":
+				next := row.Plan
+				next.Agents = nil
+				if changed, err := instances.ReconcileDynamicFlowRuntimeReadinessPlan(ctx, row, next, time.Now()); err != nil || !changed {
+					t.Fatalf("replace the plan: changed=%t err=%v", changed, err)
+				}
+				row = instances.readiness[key]
+			case "run not owned":
+				am.lifecycle.replacePersistence(&runExecutionOwnerProbe{AgentLifecyclePersistence: am.lifecycle.persistence(), disposition: RunExecutionForeign})
+			case "plan of other files":
+				committed.Plan.Readiness.BundleHash = otherFiles
+			case "stored plan of other files":
+				row.Plan.BundleHash = otherFiles
+			case "run of other files":
+				row.OwningRunSource = correlation.SourceArtifactFact{}
+			case "ended flow":
+				row.InstanceStatus = "terminated"
+			case "ended run":
+				row.RunStatus = "completed"
+			}
+			instances.readiness[key] = row
+			if retries := am.inboundAttachmentRetries(ctx, committed, errors.New("this attachment fails")); retries != (change == "none") || len(log.runtimeLogs) != map[bool]int{true: 1}[retries] {
+				t.Fatalf("accepted as stored = %t with %d log entries", retries, len(log.runtimeLogs))
+			}
+		})
+	}
+}
