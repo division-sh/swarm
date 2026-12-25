@@ -62,6 +62,9 @@ func (fake *Notion) serveToken(w http.ResponseWriter, r *http.Request) {
 		access = "after-401-token"
 		refresh = "after-401-refresh"
 	}
+	if call > 2 {
+		wantRefresh = "after-401-refresh"
+	}
 	if fake.RefuseSends.Load() {
 		wantRefresh = "after-401-refresh"
 		access = "terminal-refresh-token"
