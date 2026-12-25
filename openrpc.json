@@ -21494,7 +21494,7 @@
           },
           "restart_required": {
             "const": true,
-            "description": "Present after resume when dispatch still awaits the next start.",
+            "description": "Present when work awaits the next start, during the pause and after resume.",
             "type": "boolean"
           },
           "runtime_ok": {

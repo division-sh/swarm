@@ -151,13 +151,13 @@ func (c *Controller) PauseStatus(ctx context.Context) (string, bool, error) {
 	}
 	switch state.Reason {
 	case "authentication_intervention_required", "provider_credit_intervention_required", "operator_request":
-		return state.Reason, false, nil
+		return state.Reason, c.RestartRequired(), nil
 	default:
-		return "paused", false, nil
+		return "paused", c.RestartRequired(), nil
 	}
 }
 
-func PauseNotice(reason string) string {
+func PauseNotice(reason string, restartRequired bool) string {
 	switch reason {
 	case "authentication_intervention_required":
 		reason = "a provider rejected a key"
@@ -168,7 +168,11 @@ func PauseNotice(reason string) string {
 	default:
 		reason = "reason unavailable"
 	}
-	return "Swarm is paused: " + reason + ". New messages are stored, and no work is started. To go on: swarm control continue --all, then restart Swarm."
+	notice := "Swarm is paused: " + reason + ". New messages are stored, and no work is started. To go on: swarm control continue --all"
+	if restartRequired {
+		notice += ", then restart Swarm"
+	}
+	return notice + "."
 }
 
 func (c *Controller) Pause(ctx context.Context, req TransitionRequest) (TransitionResult, error) {
