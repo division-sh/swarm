@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -581,8 +582,12 @@ func runRegisteredSourceLifecycle(t *testing.T, journey *forkJourney, h *channel
 				cliFailure := registeredChannelMailboxCLI(t, h, false, "decide", card, "approve", "--idempotency-key", "unloaded-cli-"+card)
 				t.Logf("changed-source CLI refusal backend=%s: %s", backend, strings.TrimSpace(cliFailure))
 				callback, signing, _ := h.provider.Registration()
+				_, beforeTap := h.provider.Counts()
 				postChannelSourceControl(t, callback, signing, card, token, messageID)
 				waitObservedChannelRejectedCallback(t, observation, token)
+				original := channelFixtureProviderEventID(t, fmt.Sprint(976000+messageID))
+				requireOriginalStaleTap(t, observation, original, token)
+				requireChangedOfferExplanation(t, h, beforeTap)
 				refused := readRegisteredChannelCard(t, h, card)
 				if refused.Status != decisioncard.StatusSuperseded || refused.SupersededReason != decisioncard.SupersededByUpdate || refused.Verdict != "" || refused.DecisionEventID != "" || refused.BundleHash != hash || !bytes.Equal(refused.Snapshot, before.Snapshot) {
 					t.Fatalf("retired card lost immutable issuance or accepted a late control: %+v", refused)
@@ -628,11 +633,8 @@ func runRegisteredSourceLifecycle(t *testing.T, journey *forkJourney, h *channel
 				if decisions, err = observation.EventCardinality(t.Context(), seed.RunID, "mailbox.card_decided"); err != nil || decisions != 1 {
 					t.Fatalf("restored source did not admit exactly one later answer: count=%d err=%v", decisions, err)
 				}
-				refusals, err := observation.ControlCounts(t.Context(), token)
-				if err != nil || refusals.OriginalRefused != 1 {
-					t.Fatalf("later answer changed the original refused action: count=%d err=%v", refusals.OriginalRefused, err)
-				}
-				t.Logf("explicit original-source restoration backend=%s later_decisions=%d original_refused_intents=%d", backend, decisions, refusals.OriginalRefused)
+				requireOriginalStaleTap(t, observation, original, token)
+				t.Logf("explicit original-source restoration backend=%s later_decisions=%d original_stale_intents=1", backend, decisions)
 			}
 		}
 		if retained, err := (*sourceReader).GetSourceArtifact(t.Context(), hash); err != nil || !bytes.Equal(retained.SourceBlob, source.SourceBlob) {
@@ -1276,6 +1278,34 @@ func readChannelSourceHistory(t *testing.T, observer storetest.ChannelObservatio
 		t.Fatal(err)
 	}
 	return history
+}
+
+func requireOriginalStaleTap(t *testing.T, observation storetest.ChannelObservation, event, token string) {
+	t.Helper()
+	count, state, disposition, err := observation.ProviderActionDisposition(t.Context(), event)
+	if err != nil || count != 1 || state != "settled" || disposition != "stale" {
+		t.Fatalf("original action: count=%d state=%s disposition=%s err=%v, want one settled stale action", count, state, disposition, err)
+	}
+	if counts, err := observation.ControlCounts(t.Context(), token); err != nil || counts.OriginalRefused != 0 {
+		t.Fatalf("unexpected rejected original action: counts=%+v err=%v", counts, err)
+	}
+}
+
+func requireChangedOfferExplanation(t *testing.T, h *channelOnboardingE2EHarness, start int) {
+	t.Helper()
+	const want = "Replaced by a new card after an update. No action was taken."
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		_, end := h.provider.Counts()
+		for i := start; i < end; i++ {
+			text, _ := h.provider.Delivery(i)["text"].(string)
+			body, reference, found := strings.Cut(text, "\nReference: ")
+			if body == want && found && uuid.Validate(reference) == nil {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("original tap did not receive %q", want)
 }
 
 func postChannelSourceControl(t *testing.T, callback, signing, card, token string, messageID int) int {
