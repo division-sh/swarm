@@ -109,7 +109,7 @@ func TestIssue642ArmedTemplateArrivalTimeoutContinuesExactDeliveryBothStores(t *
 					t.Fatalf("orders history lost its canonical scoped payload/artifact owner: event=%s admission=%+v", input.ID(), admission)
 				}
 			}
-			if !creating.CreatedAt().Equal(originalJoin.ArmedAt) || !cut.CreatedAt().After(creating.CreatedAt()) || !reflect.DeepEqual(creating.Payload(), cut.Payload()) {
+			if !originalJoin.ArmedAt.After(creating.CreatedAt()) || !cut.CreatedAt().After(creating.CreatedAt()) || !reflect.DeepEqual(creating.Payload(), cut.Payload()) {
 				t.Fatal("fixed cut replaced or duplicated the genuine orders creating input")
 			}
 			plan, err := owner.ports.fork.PlanRunFork(ctx, runfork.RunForkPlanRequest{SourceRunID: sourceRun, At: marker})

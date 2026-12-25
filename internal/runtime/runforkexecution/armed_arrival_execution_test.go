@@ -45,6 +45,15 @@ func armedArrivalFixture(t *testing.T) string {
 	t.Helper()
 	flowID := os.Getenv(publishedJoinFlowEnv)
 	root := supportedArrivalJoinFixture(t, flowID)
+	if flowID == "orders" {
+		// A backdated creating event cannot make the new entry overdue.
+		nodes := filepath.Join(root, flowID, "nodes.yaml")
+		body, err := os.ReadFile(nodes)
+		if err != nil || strings.Count(string(body), "after: 1h, from: stage_entry") != 1 {
+			t.Fatalf("missing original deadline: %v", err)
+		}
+		writeSelectedContractFixtureFile(t, nodes, strings.Replace(string(body), "after: 1h, from: stage_entry", "after: 1us, from: stage_entry", 1))
+	}
 	path := filepath.Join(root, flowID, "state.yaml")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -191,10 +200,16 @@ func seedArmedArrivalSource(t *testing.T, ctx context.Context, selected any, own
 		t.Fatalf("constructed arrival arm: %+v err=%v", joins, err)
 	}
 	join := joins[0]
+	interval := time.Hour
+	armedAtEntry := join.ArmedAt.Equal(marker.CreatedAt())
+	if flowID == "orders" {
+		interval = time.Microsecond
+		armedAtEntry = join.ArmedAt.After(marker.CreatedAt())
+	}
 	if join.Status != joinruntime.StatusOpen || join.Expected() != 1 || join.Completed() != 0 ||
 		!reflect.DeepEqual(join.Members, []string{"member-a"}) || join.OutcomePending || join.OutcomeFired ||
-		join.TimerHandle().Kind() != timeridentity.TimerHandleJoinTimeout || !join.ArmedAt.Equal(marker.CreatedAt()) ||
-		!join.DeadlineAt.Equal(join.ArmedAt.Add(time.Hour)) || !join.DeadlineAt.Before(time.Now().UTC()) {
+		join.TimerHandle().Kind() != timeridentity.TimerHandleJoinTimeout || !armedAtEntry ||
+		!join.DeadlineAt.Equal(join.ArmedAt.Add(interval)) || !join.DeadlineAt.Before(time.Now().UTC()) {
 		t.Fatalf("source is not an open, nonempty, overdue original deadline: %+v", join)
 	}
 	driver, dispatch := &publishedJoinSourceDriver{}, &publishedJoinSourceDispatch{}
