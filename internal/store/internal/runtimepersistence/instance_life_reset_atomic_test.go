@@ -58,11 +58,8 @@ func TestInstanceLifeResetCommitBeforeFinalizeReplayBothStores(t *testing.T) {
 `,
 			})
 			committer := agentFixtureFlowActivationCommitter{store: f.store}
-			initial, err := committer.CommitFlowInstanceActivation(f.ctx, first)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := f.manager.FinalizeCommittedFlowInstanceActivation(f.ctx, initial); err != nil {
+			// This fixture exercises native commits, not the process wakeup owner.
+			if _, err := committer.CommitFlowInstanceActivation(f.ctx, first); err != nil {
 				t.Fatal(err)
 			}
 			finishNativeResetLife(t, f, first)
