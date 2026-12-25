@@ -157,6 +157,7 @@ type InboundPublicationUse struct {
 	ctx      context.Context
 	executed *RuntimeContextUse
 	release  func()
+	stored   func()
 	once     sync.Once
 	result   error
 }
@@ -202,11 +203,12 @@ func (m *RuntimeContextManager) AcquireInboundPublication(ctx context.Context, a
 			return nil, lookup, err
 		}
 		priorRelease := use.release
+		use.stored = sync.OnceFunc(m.liveSelectionMu.RUnlock)
 		use.release = func() {
 			if priorRelease != nil {
 				priorRelease()
 			}
-			m.liveSelectionMu.RUnlock()
+			use.stored()
 		}
 		return use, lookup, nil
 	}
@@ -268,6 +270,7 @@ func (u *InboundPublicationUse) HandleResolvedWebhook(w http.ResponseWriter, req
 		target.RegisteredOperationID = registration.RegisteredOperationID
 	}
 	target.storeOnly = u.executed == nil
+	target.stored = u.stored
 	u.runtime.InboundGateway.HandleResolvedWebhook(w, request.WithContext(u.ctx), target, u.context.Source)
 }
 
