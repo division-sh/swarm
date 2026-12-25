@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/division-sh/swarm/internal/packadmission"
+	"github.com/division-sh/swarm/internal/packs"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/flowdata"
@@ -237,6 +239,7 @@ var bootCheckRegistry = []Check{
 	{ID: "primary_entity_validation", Mode: CheckSource, Severity: "error", Run: checkPrimaryEntityValidation},
 	{ID: "template_instance_validation", Mode: CheckSource, Severity: "error", Run: checkTemplateInstanceValidation},
 	{ID: "singleton_coordinator_validation", Mode: CheckSource, Severity: "error", Run: checkSingletonCoordinatorValidation},
+	{ID: "main_flow_key", Mode: CheckSource, Severity: SeverityLintEvidence, Run: checkMainFlowKey},
 	{ID: "cross_surface_named_type_use", Mode: CheckSource, Severity: SeverityLintEvidence, Run: checkCrossSurfaceNamedTypeUse},
 	{ID: "event_runtime_wiring_validation", Mode: CheckSource, Severity: "error", Run: checkEventRuntimeWiringValidation},
 	{ID: "timer_validation", Mode: CheckSource, Severity: "error", Run: checkTimerValidation},
@@ -634,6 +637,99 @@ func (c *checkerContext) appendInvalidExecutableNodeFindings(record runtimecontr
 		})
 		return
 	}
+}
+
+// changeOfAServedProject comes last wherever verify shows how to move a flow.
+const changeOfAServedProject = "If this project has already served customers, `swarm serve` refuses the change. To begin anew without them, end the run before you make this change, and afterwards fork it with `--at-start --source .`. Open cards, timers and running work end with the run, so answer the cards and let the work finish first."
+
+// checkMainFlowKey stops nothing: running one keyed flow by itself is a real
+// use. The lines it prints are the schema.yaml of a main flow above this one.
+func checkMainFlowKey(c *checkerContext) []Finding {
+	schema, ok := c.source.FlowSchemaByID(".")
+	if !ok || schema.Instance.Empty() || len(schema.Pins.Inputs.EventPins) == 0 {
+		return nil
+	}
+	key := schema.Instance.Path()
+	begins := map[string]bool{}
+	for _, constructor := range c.constructorContracts(".") {
+		begins[constructor.Input()] = constructor.Eligible()
+	}
+	var inputs []string
+	var connect, folders, withoutKey strings.Builder
+	for _, pin := range schema.Pins.Inputs.EventPins {
+		event, resolution := pin.EventType(), "select"
+		if begins[event] {
+			resolution = "select-or-create"
+		}
+		advice, along := c.senderFolderAdvice(event)
+		if !strings.Contains(folders.String(), advice) {
+			folders.WriteString(advice)
+		}
+		if along {
+			continue
+		}
+		inputs = append(inputs, event)
+		fmt.Fprintf(&connect, "  - event: %s\n    from: .\n    to: orders\n    resolution: %s\n", event, resolution)
+		if described, found, err := c.source.ResolveEffectiveCompiledFlowEventSchema(".", event); err == nil && found {
+			if _, carries := described.StructuralField(key); !carries {
+				fmt.Fprintf(&withoutKey, " Give `%s` the field `%s`, which says whose it is.", event, key)
+			}
+		}
+	}
+	outputs := schema.Pins.Outputs.EventTypes()
+	for _, event := range outputs {
+		fmt.Fprintf(&connect, "  - event: %s\n    from: orders\n    to: .\n", event)
+	}
+	lines := "stages: []\n"
+	if connect.Len() != 0 {
+		lines = yamlEventList("inputs", inputs) + yamlEventList("outputs", outputs) + "connect:\n" + connect.String()
+	}
+	return []Finding{{
+		CheckID: "main_flow_key", Severity: SeverityLintEvidence, Location: "schema.yaml",
+		Message: fmt.Sprintf("The main flow has the key `%s`, so each run takes one customer and refuses the next. To try out this flow by itself, leave it as it is. For many customers, move this flow into a folder of its own, for example `orders`.%s%s Keep a copy of `manifest.yaml` at the top, and write this `schema.yaml` beside it:\n",
+			key, folders.String(), withoutKey.String()) + lines + changeOfAServedProject,
+	}}
+}
+
+func yamlEventList(name string, events []string) string {
+	if len(events) == 0 {
+		return ""
+	}
+	return name + ":\n  - " + strings.Join(events, "\n  - ") + "\n"
+}
+
+// senderFolderAdvice says where the folder that sends this input belongs once
+// the flow has moved. A folder with an account needs the flow that has the
+// account's key, so it goes along; a plain webhook keeps its address at the top.
+func (c *checkerContext) senderFolderAdvice(event string) (advice string, along bool) {
+	bundle, ok := semanticview.Bundle(c.source)
+	if !ok || bundle == nil || bundle.SourceArtifact == nil || len(bundle.SourceArtifact.ProviderDirectories()) == 0 {
+		return "", false
+	}
+	providers, err := packadmission.ProviderSourceForBundle(bundle)
+	if err != nil {
+		return "", false
+	}
+	scope, err := providers.Scope(".")
+	if err != nil {
+		return "", false
+	}
+	for _, sender := range scope.ConsumedTriggerProviders([]string{event}) {
+		folder := sender.Provider().Directory()
+		catalog, _ := sender.TriggerCatalog()
+		entry, found := catalog.EntryByProvider(sender.Provider().Key())
+		webhook := found && entry.Manifest.Transport() == packs.ChannelTransportWebhook
+		_, account := sender.ChannelPlan()
+		switch {
+		case account && webhook:
+			return fmt.Sprintf(" Take the folder `%s` along; its messages need no line here, and its webhook gets a new address.", folder), true
+		case account:
+			return fmt.Sprintf(" Take the folder `%s` along; its messages need no line here.", folder), true
+		case webhook:
+			return fmt.Sprintf(" Leave the folder `%s` at the top, so that its webhook keeps its address.", folder), false
+		}
+	}
+	return "", false
 }
 
 // keylessAutoEmitFindings refuses the field where no message creates the
