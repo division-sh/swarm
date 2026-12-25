@@ -129,6 +129,9 @@ stages:
 			}
 			writeWorkflowValidationFixtureFile(t, filepath.Join(opts.SourceRoot, path), content)
 		}
+		if prompt, ok := overrides["chat/worker/prompts/adviser.md"]; ok {
+			writeWorkflowValidationFixtureFile(t, filepath.Join(opts.SourceRoot, "chat/worker/prompts/adviser.md"), prompt)
+		}
 	})
 }
 
