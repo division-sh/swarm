@@ -41,6 +41,8 @@ type receiverSettlementFaultStore struct {
 	failRenewAt      int32
 	failClaimRenewal bool
 	failSettlement   bool
+	afterSettlement  error
+	loseSettlement   bool
 }
 
 func (s *receiverSettlementFaultStore) ClaimDelivery(ctx context.Context, authority runtimedelivery.ExecutionAuthority, event events.Event, route events.DeliveryRoute) (runtimedelivery.ClaimResult, error) {
@@ -66,7 +68,11 @@ func (s *receiverSettlementFaultStore) SettleFailure(ctx context.Context, claim 
 	if s.failSettlement {
 		return runtimedelivery.Snapshot{}, errors.New("injected failure settlement rollback")
 	}
-	return s.Store.SettleFailure(ctx, claim, settlement)
+	snapshot, err := s.Store.SettleFailure(ctx, claim, settlement)
+	if s.loseSettlement {
+		snapshot = runtimedelivery.Snapshot{}
+	}
+	return snapshot, errors.Join(err, s.afterSettlement)
 }
 
 func VerifyNativeReceiverPreparationUnsettledAuthorityBothStoresForTest(t *testing.T, open pipelineDeliveryNativeOpenerForTest) {
@@ -182,18 +188,15 @@ func VerifyNativeReceiverPreparationUnsettledAuthorityBothStoresForTest(t *testi
 func VerifyNativeReceiverPreparationFailureClaimMatrixBothStoresForTest(t *testing.T, open pipelineDeliveryNativeOpenerForTest) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, recovered := range []bool{false, true} {
-			for _, transient := range []bool{false, true} {
+			for _, fault := range []string{"missing_target", "missing_target_error_after_settlement", "missing_target_settlement_answer_lost", "target_read_failure"} {
+				transient := fault == "target_read_failure"
 				name := backend
 				if recovered {
 					name += "/recovered"
 				} else {
 					name += "/fresh"
 				}
-				if transient {
-					name += "/target_read_failure"
-				} else {
-					name += "/missing_target"
-				}
+				name += "/" + fault
 				t.Run(name, func(t *testing.T) {
 					fixture, pc, ctx, evt, route := nativeReceiverPreparationFixtureForTest(t, backend, open)
 					owner := fixture.Store
@@ -213,6 +216,12 @@ func VerifyNativeReceiverPreparationFailureClaimMatrixBothStoresForTest(t *testi
 						}
 					}
 					pc.workflowStore.targetReader = reader
+					settlement := &receiverSettlementFaultStore{Store: owner, loseSettlement: fault == "missing_target_settlement_answer_lost"}
+					reported := fault == "missing_target_error_after_settlement"
+					if reported || settlement.loseSettlement {
+						settlement.afterSettlement = errors.New("injected error after the settlement commit")
+						pc.deliveryStore = settlement
+					}
 					attemptCtx := withWorkflowNodeDeliveryRoute(ctx, route)
 					if recovered {
 						consumeNativePipelineDeliveryCarrierForTest(t, fixture, ctx, id)
@@ -234,7 +243,10 @@ func VerifyNativeReceiverPreparationFailureClaimMatrixBothStoresForTest(t *testi
 					if !handled {
 						t.Fatalf("claim was not handled: %v", err)
 					}
-					if (transient || recovered) && err != nil {
+					if settlement.afterSettlement != nil && reported != errors.Is(err, settlement.afterSettlement) {
+						t.Fatalf("error after the settlement commit reported=%t: %v", !reported, err)
+					}
+					if (transient || recovered) && !reported && err != nil {
 						t.Fatalf("accounted failure escaped: %v", err)
 					}
 					if !transient && !recovered && err == nil {
