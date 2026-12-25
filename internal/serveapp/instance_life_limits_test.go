@@ -315,9 +315,6 @@ stages:
 			if output := registeredChannelMailboxCLI(t, h, false, "decide", stale, "approve"); !strings.Contains(output, "MAILBOX_CARD_SUPERSEDED") {
 				t.Fatalf("old card: %s", output)
 			}
-			_, start := h.provider.Counts()
-			reply(stale, 3310900, false)
-			reply(stale, 3310901, true)
 			requireRefusal(stale, 3310900, false)
 			requireRefusal(stale, 3310901, true)
 			stage(n, "review")
