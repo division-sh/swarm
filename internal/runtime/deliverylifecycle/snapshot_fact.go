@@ -131,7 +131,7 @@ func DecodeHistoricalSnapshot(raw []byte) (HistoricalFact, error) {
 		return HistoricalFact{}, err
 	}
 	if status == StatusCanceled {
-		if _, err := ParseCancellationReason(fact.ReasonCode); err != nil {
+		if err := validateCanceledReason(fact.ReasonCode, class, fact.RetryCount); err != nil {
 			return HistoricalFact{}, err
 		}
 	}
@@ -187,7 +187,7 @@ func DecodeHistoricalSnapshot(raw []byte) (HistoricalFact, error) {
 
 func validateHistoricalSnapshot(snapshot HistoricalFact) error {
 	if snapshot.Status == StatusCanceled {
-		if _, err := ParseCancellationReason(snapshot.ReasonCode); err != nil || snapshot.Failure != nil {
+		if err := validateCanceledReason(snapshot.ReasonCode, snapshot.SubscriberClass, snapshot.RetryCount); err != nil || snapshot.Failure != nil {
 			return fmt.Errorf("%w: historical cancellation requires exact intent without failure", ErrConflict)
 		}
 	}

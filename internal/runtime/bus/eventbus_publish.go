@@ -785,6 +785,7 @@ func (eb *EventBus) prepareClosedPublication(ctx context.Context, publication ev
 				storeOnly: publication.storeOnly, dispatchQueued: publication.storeOnly,
 			}
 			request := prepared.CommitRequest()
+			request.recordedReplay = publication.recordedReplay
 			return prepared, PublicationCommand{
 				Commit: request, DynamicFlowCreation: publication.dynamicFlowCreation,
 				AuthorScope: authorScope, HasAuthorScope: hasAuthorScope,
@@ -864,6 +865,7 @@ func (eb *EventBus) prepareClosedPublication(ctx context.Context, publication ev
 		prepared.receiver = receiver
 	}
 	request := prepared.CommitRequest()
+	request.recordedReplay = publication.recordedReplay
 	return prepared, PublicationCommand{
 		Commit:              request,
 		Activations:         append([]runtimepipeline.FlowInstanceActivationPlan(nil), routePlan.ActivationPlans...),

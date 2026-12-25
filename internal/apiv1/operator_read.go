@@ -1600,6 +1600,7 @@ var runTraceFilterFields = map[string]struct{}{
 }
 
 var eventListDeliveryStatuses = map[string]struct{}{
+	"canceled":    {},
 	"pending":     {},
 	"in_progress": {},
 	"delivered":   {},

@@ -27,7 +27,7 @@ func TestCancellationReasonRejectsOperationalFallbacks(t *testing.T) {
 			t.Fatalf("authored reason %q: %q %v", raw, reason, err)
 		}
 	}
-	for _, raw := range []string{"", "shutdown", "context_canceled", "panic", "superseded", "stale_authority", " terminate", "turn_timeout ", "TERMINATE"} {
+	for _, raw := range []string{"", "shutdown", "context_canceled", "panic", "superseded", "stale_authority", " terminate", "turn_timeout ", "TERMINATE", ReplayReplaced} {
 		if _, err := ParseCancellationReason(raw); err == nil {
 			t.Errorf("operational or noncanonical reason %q accepted", raw)
 		}

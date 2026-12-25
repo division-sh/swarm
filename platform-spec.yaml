@@ -4860,8 +4860,11 @@ handler_specification:
           concrete route delivered; dead_lettered when every concrete route is terminal and at least one dead-lettered;
           no_route when canonical route settlement created no deliveries; semantic_rejected from the durable ordinal
           outcome; or canceled for the unissued suffix terminalized by cancellation or a fully terminal routed member
-          containing an authored canceled delivery and no dead-letter outcome. Pending, in-progress, and retryable
+          containing a canceled delivery and no dead-letter outcome. Pending, in-progress, and retryable
           routes keep the barrier armed. The five counts must be nonnegative and sum exactly to the intent cardinality.
+          A replay replacing a waiting retry counts the original delivery as canceled immediately. This join does
+          not wait for the replay and its closing does not change when the replay answers. A join on answers counts
+          the replay's answer as usual.
           Descendant fan-outs and unrelated intents never contribute.
         completion: >-
           The terminal fold atomically stores its typed summary and admits one declaration-bound generic schedule.
@@ -16653,7 +16656,8 @@ platform_tables:
         authored effects retain their exact bundle scope requirement.
       delivery_lifecycle_contract: >-
         delivery.lifecycle/v2 admits in_progress, delivered, failed, dead_letter, terminalized, and canceled. Canceled
-        carries the exact authored terminate or turn_timeout reason, without a failure envelope. failed and dead_letter
+        carries the exact authored terminate or turn_timeout reason, or replay_replaced for a replaced agent retry,
+        without a failure envelope. failed and dead_letter
         are failure-bearing author-visible transitions. terminalized records a parent-owned lifecycle fence without a
         failure envelope and is not author-visible; it MUST NOT be rendered or reclassified as handler failure.
       event_descriptor_projection: >-
@@ -19266,7 +19270,7 @@ platform_tables:
             FOREIGN KEY (selected_execution_id, selected_fork_run_id, selected_execution_generation) REFERENCES run_fork_selected_contract_runtime_executions(execution_id, fork_run_id, generation),
             CHECK ((execution_authority_kind = 'normal_runtime' AND selected_execution_id IS NULL AND selected_fork_run_id IS NULL AND selected_execution_generation IS NULL) OR (execution_authority_kind = 'selected_contract_fork' AND selected_execution_id IS NOT NULL AND selected_fork_run_id = run_id AND selected_execution_generation = execution_authority_generation AND execution_authority_id = CAST(selected_execution_id AS TEXT))),
             CHECK (retry_count <= max_retries),
-            CHECK ((status = 'pending' AND next_eligible_at IS NOT NULL AND current_attempt_version IS NULL AND current_attempt_open IS NULL AND settled_at IS NULL AND failure IS NULL AND reason_code IS NULL) OR (status = 'in_progress' AND next_eligible_at IS NULL AND claim_version > 0 AND current_attempt_version = claim_version AND current_attempt_open = TRUE AND started_at IS NOT NULL AND settled_at IS NULL AND failure IS NULL AND reason_code IS NULL) OR (status = 'failed' AND retry_count > 0 AND next_eligible_at IS NOT NULL AND current_attempt_version IS NULL AND current_attempt_open IS NULL AND settled_at IS NULL AND failure IS NOT NULL) OR (status = 'delivered' AND next_eligible_at IS NULL AND current_attempt_version IS NULL AND current_attempt_open IS NULL AND settled_at IS NOT NULL AND failure IS NULL AND reason_code IS NULL) OR (status = 'dead_letter' AND next_eligible_at IS NULL AND current_attempt_version IS NULL AND current_attempt_open IS NULL AND settled_at IS NOT NULL AND failure IS NOT NULL AND NULLIF(TRIM(COALESCE(reason_code, '')), '') IS NOT NULL) OR (status = 'canceled' AND subscriber_type = 'agent' AND next_eligible_at IS NULL AND current_attempt_version IS NULL AND current_attempt_open IS NULL AND settled_at IS NOT NULL AND failure IS NULL AND reason_code IN ('terminate', 'turn_timeout'))),
+            CHECK ((status = 'pending' AND next_eligible_at IS NOT NULL AND current_attempt_version IS NULL AND current_attempt_open IS NULL AND settled_at IS NULL AND failure IS NULL AND reason_code IS NULL) OR (status = 'in_progress' AND next_eligible_at IS NULL AND claim_version > 0 AND current_attempt_version = claim_version AND current_attempt_open = TRUE AND started_at IS NOT NULL AND settled_at IS NULL AND failure IS NULL AND reason_code IS NULL) OR (status = 'failed' AND retry_count > 0 AND next_eligible_at IS NOT NULL AND current_attempt_version IS NULL AND current_attempt_open IS NULL AND settled_at IS NULL AND failure IS NOT NULL) OR (status = 'delivered' AND next_eligible_at IS NULL AND current_attempt_version IS NULL AND current_attempt_open IS NULL AND settled_at IS NOT NULL AND failure IS NULL AND reason_code IS NULL) OR (status = 'dead_letter' AND next_eligible_at IS NULL AND current_attempt_version IS NULL AND current_attempt_open IS NULL AND settled_at IS NOT NULL AND failure IS NOT NULL AND NULLIF(TRIM(COALESCE(reason_code, '')), '') IS NOT NULL) OR (status = 'canceled' AND subscriber_type = 'agent' AND next_eligible_at IS NULL AND current_attempt_version IS NULL AND current_attempt_open IS NULL AND settled_at IS NOT NULL AND failure IS NULL AND (reason_code IN ('terminate', 'turn_timeout') OR (reason_code = 'replay_replaced' AND retry_count > 0)))),
             CHECK (updated_at >= created_at),
             INDEX idx_deliveries_run (run_id, status) WHERE run_id IS NOT NULL,
             INDEX idx_deliveries_eligibility (subscriber_type, subscriber_id, status, next_eligible_at),
@@ -30550,7 +30554,7 @@ cli_specification:
         present. Test/internal labels such as test_quiescence_ready, heuristics, blocking_layer, and blocking_reason
         never appear in human output. JSON preserves the exact run.diagnose or run.get result shape.
     trace:
-      command: swarm run trace [<run-id>] [--verbose] [--delivery-detail|--delivery-summary] [--since <RFC3339-or-relative-duration>] [--until <RFC3339-or-relative-duration>] [--limit <n>] [--cursor <cursor>] [--event-name <name> ...] [--entity-id <entity-id> ...] [--iter <n>] [--delivery-status <pending|in_progress|delivered|failed|dead_letter> ...] [--subscriber-id <id> ...] [--subscriber-type <node|agent> ...] [--follow|-f] [--no-retry]
+      command: swarm run trace [<run-id>] [--verbose] [--delivery-detail|--delivery-summary] [--since <RFC3339-or-relative-duration>] [--until <RFC3339-or-relative-duration>] [--limit <n>] [--cursor <cursor>] [--event-name <name> ...] [--entity-id <entity-id> ...] [--iter <n>] [--delivery-status <pending|in_progress|delivered|failed|dead_letter|canceled> ...] [--subscriber-id <id> ...] [--subscriber-type <node|agent> ...] [--follow|-f] [--no-retry]
       group: run_operate
       tier: must_have
       owners: /v1/rpc run.trace for snapshot; /v1/ws run.subscribe_trace for --follow/-f
@@ -30997,7 +31001,7 @@ cli_specification:
       - AGENT_NOT_FOUND, invalid params, HTTP failures, and malformed AgentDiagnosis responses fail closed with tested exit codes
       - no direct DB/store/runtime/EventBus/agentcontrol/dashboard/Builder reads and no legacy /api/*, /rpc, /api/rpc, /ws, /api/ws, conversation, run, trace, agent.get, or agent.list method usage
     agent_deliveries:
-      command: swarm agent deliveries <agent-id> --run-id <run-id> [--flow-instance <flow-instance>] [--delivery-status <pending|in_progress|delivered|failed|dead_letter> ...] [--limit <n>] [--cursor <cursor>] [--json|--quiet] [--no-color]
+      command: swarm agent deliveries <agent-id> --run-id <run-id> [--flow-instance <flow-instance>] [--delivery-status <pending|in_progress|delivered|failed|dead_letter|canceled> ...] [--limit <n>] [--cursor <cursor>] [--json|--quiet] [--no-color]
       group: run_operate
       tier: should_have
       owner: /v1/rpc agent.delivery_lifecycle
@@ -31149,7 +31153,7 @@ cli_specification:
       - --run-id <run-id>
       - --entity-id <entity-id>
       - --event-name <name>
-      - --delivery-status <pending|in_progress|delivered|failed|dead_letter>
+      - --delivery-status <pending|in_progress|delivered|failed|dead_letter|canceled>
       - --subscriber-id <id>
       - --subscriber-type <node|agent>
       - --reason-code <code>
@@ -31182,7 +31186,7 @@ cli_specification:
       - --run-id <run-id>
       - --entity-id <entity-id>
       - --event-name <name>
-      - --delivery-status <pending|in_progress|delivered|failed|dead_letter>
+      - --delivery-status <pending|in_progress|delivered|failed|dead_letter|canceled>
       - --subscriber-id <id>
       - --subscriber-type <node|agent>
       - --reason-code <code>
@@ -33449,13 +33453,14 @@ api_specification:
         description: >-
           Canonical delivery lifecycle persisted in event_deliveries.status. pending is queued/not started; in_progress
           is claimed or executing; delivered is successful settlement; failed is retry-visible failure; dead_letter is
-          terminal failure.
+          terminal failure. canceled is a terminal disposition without a failure envelope.
         enum:
         - pending
         - in_progress
         - delivered
         - failed
         - dead_letter
+        - canceled
       SubscriberType:
         type: string
         enum:
@@ -38408,9 +38413,26 @@ api_specification:
           subscriber_id:
             type: string
           status:
-            type: string
+            $ref: '#/components/schemas/DeliveryStatus'
           reason:
             type: string
+          replay_event_id:
+            $ref: '#/components/schemas/OpaqueId'
+          retry_count:
+            type: integer
+            minimum: 0
+          retry_scheduled:
+            type: boolean
+          terminal:
+            type: boolean
+          reason_code:
+            type: string
+          failure:
+            $ref: '#/components/schemas/FailureEnvelope'
+          dead_letters:
+            type: array
+            items:
+              $ref: '#/components/schemas/DeadLetterRecord'
       MAILBOX_NOT_FOUND:
         type: object
         additionalProperties: false
@@ -39039,6 +39061,9 @@ api_specification:
         \ A selected delivery of an earlier instance life also fails with EVENT_REPLAY_NOT_ELIGIBLE. The transaction that stores the replay compares\
         \ the recorded life with the current life of the exact instance. If it has restarted, the entire replay is refused without storing any replay evidence.\
         \ If the original event has no replayable original agent delivery history, the method fails with EVENT_REPLAY_NO_DELIVERY_HISTORY.\n\
+        \ A replay atomically replaces each selected failed delivery's waiting retry, leaving it canceled with reason replay_replaced and no next retry.\
+        \ The previous attempt and its failure remain readable. A retry already begun refuses the whole replay. A new request for a replaced\
+        \ delivery is refused with EVENT_REPLAY_NOT_ELIGIBLE and identifies the replacing replay; the replay itself remains eligible under the same rules.\n\
         \nThe server also persists a synthetic event.replayed audit event with original event identity, replay event identity,\
         \ selected subscribers, actor token identity, and original delivery summary. event.list, event.get, run.trace, and\
         \ event.subscribe observe this audit event through the normal event read/stream owners.\n\nRuntime pause and run-dispatch\

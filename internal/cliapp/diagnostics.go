@@ -28,7 +28,7 @@ const (
 	traceFollowMaximumBackoff = time.Second
 )
 
-var traceDeliverySummaryStatuses = []string{"pending", "in_progress", "delivered", "failed", "dead_letter"}
+var traceDeliverySummaryStatuses = []string{"pending", "in_progress", "delivered", "failed", "dead_letter", "canceled"}
 
 type diagnosticRunListOptions struct {
 	apiOptions rootCommandOptions
@@ -619,7 +619,7 @@ func (o diagnosticTraceOptions) traceFilter() (map[string]any, error) {
 		}
 		filter["iter"] = o.iter
 	}
-	deliveryStatuses, err := traceEnumList("--delivery-status", o.deliveryStatuses, eventObservationValidDeliveryStatuses, "pending, in_progress, delivered, failed, dead_letter")
+	deliveryStatuses, err := traceEnumList("--delivery-status", o.deliveryStatuses, eventObservationValidDeliveryStatuses, "pending, in_progress, delivered, failed, dead_letter, canceled")
 	if err != nil {
 		return nil, err
 	}

@@ -151,33 +151,74 @@ func cancelQueuedAgent(ctx context.Context, mutation *mutationprotocol.Attempt, 
 		if record.SubscriberClass != deliverylifecycle.SubscriberAgent || record.RunID != expected.RunID || record.RouteIdentity != expected.RouteIdentity || record.ClaimVersion != expected.ClaimVersion || record.Status != expected.Status || (record.Status != deliverylifecycle.StatusPending && record.Status != deliverylifecycle.StatusFailed) {
 			return deliverylifecycle.Snapshot{}, fmt.Errorf("%w: queued cancellation lost its exact unclaimed origin", deliverylifecycle.ErrConflict)
 		}
-		now, err := adapter.databaseNow(ctx, tx)
-		if err != nil {
-			return deliverylifecycle.Snapshot{}, err
-		}
-		updated, err := tx.ExecContext(ctx, `UPDATE event_deliveries SET status='canceled',reason_code='terminate',failure=NULL,
-			next_eligible_at=NULL,settled_at=$1,updated_at=$1
-			WHERE delivery_id=$2 AND claim_version=$3 AND status=$4 AND current_attempt_version IS NULL AND current_attempt_open IS NULL`,
-			now, record.DeliveryID, record.ClaimVersion, string(record.Status))
-		if err != nil {
-			return deliverylifecycle.Snapshot{}, err
-		}
-		count, err := updated.RowsAffected()
-		if err != nil || count != 1 {
-			return deliverylifecycle.Snapshot{}, errors.Join(err, fmt.Errorf("%w: queued cancellation lost admission race", deliverylifecycle.ErrConflict))
-		}
-		if err := mutation.AddFact(record.RunID, privaterunforkrevision.FamilyEventDeliveries, record.DeliveryID); err != nil {
-			return deliverylifecycle.Snapshot{}, err
-		}
-		record, err = adapter.loadByID(ctx, tx, record.DeliveryID, false)
-		if err != nil {
-			return deliverylifecycle.Snapshot{}, err
-		}
-		if err := adapter.recordTransition(ctx, mutation, record, "canceled", nil, now); err != nil {
-			return deliverylifecycle.Snapshot{}, err
-		}
-		return snapshotAt(record, now), nil
+		return settleQueuedAgent(ctx, tx, mutation, adapter, record, string(deliverylifecycle.CancellationTerminate))
 	})
+}
+
+func settleQueuedAgent(ctx context.Context, tx *sql.Tx, mutation *mutationprotocol.Attempt, adapter *Adapter, record deliveryRecord, reason string) (deliverylifecycle.Snapshot, error) {
+	now, err := adapter.databaseNow(ctx, tx)
+	if err != nil {
+		return deliverylifecycle.Snapshot{}, err
+	}
+	updated, err := tx.ExecContext(ctx, `UPDATE event_deliveries SET status='canceled',reason_code=$1,failure=NULL,
+			next_eligible_at=NULL,settled_at=$2,updated_at=$2
+			WHERE delivery_id=$3 AND claim_version=$4 AND status=$5 AND current_attempt_version IS NULL AND current_attempt_open IS NULL`,
+		reason, now, record.DeliveryID, record.ClaimVersion, string(record.Status))
+	if err != nil {
+		return deliverylifecycle.Snapshot{}, err
+	}
+	count, err := updated.RowsAffected()
+	if err != nil || count != 1 {
+		return deliverylifecycle.Snapshot{}, errors.Join(err, fmt.Errorf("%w: queued cancellation lost admission race", deliverylifecycle.ErrConflict))
+	}
+	if err := mutation.AddFact(record.RunID, privaterunforkrevision.FamilyEventDeliveries, record.DeliveryID); err != nil {
+		return deliverylifecycle.Snapshot{}, err
+	}
+	record, err = adapter.loadByID(ctx, tx, record.DeliveryID, false)
+	if err != nil {
+		return deliverylifecycle.Snapshot{}, err
+	}
+	if err := adapter.recordTransition(ctx, mutation, record, "canceled", nil, now); err != nil {
+		return deliverylifecycle.Snapshot{}, err
+	}
+	return snapshotAt(record, now), nil
+}
+
+// Only the replay publication owns this transition. The settled attempt
+// remains intact; neither a claim nor a new attempt is manufactured.
+func replaceReplayRetries(ctx context.Context, mutation *mutationprotocol.Attempt, adapter *Adapter, originals []deliverylifecycle.Snapshot) error {
+	return mutation.WithSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		for _, expected := range originals {
+			record, err := adapter.loadByID(ctx, tx, expected.DeliveryID, true)
+			if err != nil {
+				return err
+			}
+			if record.SubscriberClass != deliverylifecycle.SubscriberAgent || record.EventID != expected.EventID ||
+				record.RunID != expected.RunID || record.RouteIdentity != expected.RouteIdentity ||
+				record.Status != expected.Status || record.ClaimVersion != expected.ClaimVersion {
+				return deliverylifecycle.ReplaySourceChanged{DeliveryID: expected.DeliveryID}
+			}
+			switch record.Status {
+			case deliverylifecycle.StatusDelivered, deliverylifecycle.StatusDeadLetter:
+				continue
+			case deliverylifecycle.StatusFailed:
+				if _, err := settleQueuedAgent(ctx, tx, mutation, adapter, record, deliverylifecycle.ReplayReplaced); err != nil {
+					return err
+				}
+			default:
+				return deliverylifecycle.ReplaySourceChanged{DeliveryID: expected.DeliveryID}
+			}
+		}
+		return nil
+	})
+}
+
+func (s *DeliveryPostgresOwner) ReplaceReplayRetriesTx(ctx context.Context, mutation *mutationprotocol.Attempt, originals []deliverylifecycle.Snapshot) error {
+	return replaceReplayRetries(ctx, mutation, postgresDeliveryAdapter, originals)
+}
+
+func (s *DeliverySQLiteOwner) ReplaceReplayRetriesTx(ctx context.Context, mutation *mutationprotocol.Attempt, originals []deliverylifecycle.Snapshot) error {
+	return replaceReplayRetries(ctx, mutation, sqliteDeliveryAdapter, originals)
 }
 
 func (s *DeliveryPostgresOwner) QueuedAgentFlowSnapshotsTx(ctx context.Context, tx *sql.Tx, owner flowidentity.RunScopedFlowInstance) ([]deliverylifecycle.Snapshot, error) {

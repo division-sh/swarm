@@ -281,7 +281,7 @@ func performEventReplay(
 	if err := opts.ExecutionPosture.Admit(original.ExecutionMode, req.Method+" direct-route replay"); err != nil {
 		return eventReplayPerformed{}, err
 	}
-	originalDeliveries, selectedSubscribers, err := eventReplayTargetsForRequest(original, requestedSubscribers, requestedIdentity)
+	originalDeliveries, selectedSubscribers, err := eventReplayTargetsForRequest(original, requestedSubscribers, requestedIdentity, "")
 	if err != nil {
 		return eventReplayPerformed{}, err
 	}
@@ -334,6 +334,19 @@ func performEventReplay(
 		if !persisted {
 			if stale := replayEarlierLifeError(original.EventID, originalDeliveries, err); stale != nil {
 				return eventReplayPerformed{}, stale
+			}
+			var changed runtimedelivery.ReplaySourceChanged
+			if errors.As(err, &changed) {
+				current, loadErr := opts.Observability.LoadOperatorEvent(ctx, original.EventID)
+				if loadErr != nil {
+					return eventReplayPerformed{}, loadErr
+				}
+				for _, delivery := range current.Deliveries {
+					if delivery.DeliveryID == changed.DeliveryID {
+						return eventReplayPerformed{}, replayRefusal(original.EventID, delivery, changed.Error())
+					}
+				}
+				return eventReplayPerformed{}, fmt.Errorf("changed replay delivery missing from its original event")
 			}
 			return eventReplayPerformed{}, eventReplayPublishError(original.EventName, err)
 		}
@@ -441,7 +454,7 @@ func ensureEventReplayAudit(
 	if err := opts.ExecutionPosture.Admit(original.ExecutionMode, req.Method+" audit publication"); err != nil {
 		return err
 	}
-	originalDeliveries, _, err := eventReplayTargetsForRequest(original, stored.SubscribersReplayed, stored.AgentIdentity)
+	originalDeliveries, _, err := eventReplayTargetsForRequest(original, stored.SubscribersReplayed, stored.AgentIdentity, stored.ReplayEventID)
 	if err != nil {
 		return err
 	}
@@ -467,7 +480,7 @@ func ensureEventReplayAudit(
 	return nil
 }
 
-func eventReplayTargets(original operatorread.OperatorEventFull, requested []string) ([]eventReplayDelivery, []string, error) {
+func eventReplayTargets(original operatorread.OperatorEventFull, requested []string, replayID string) ([]eventReplayDelivery, []string, error) {
 	originalBySubscriber := map[string][]operatorread.OperatorEventDelivery{}
 	orderedSubscribers := []string{}
 	for _, delivery := range original.Deliveries {
@@ -486,7 +499,7 @@ func eventReplayTargets(original operatorread.OperatorEventFull, requested []str
 	}
 	requested = uniqueTrimmedStrings(requested)
 	if len(requested) == 0 {
-		deliveries, err := deliveriesForSubscribers(original.EventID, originalBySubscriber, orderedSubscribers)
+		deliveries, err := deliveriesForSubscribers(original.EventID, originalBySubscriber, orderedSubscribers, replayID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -504,16 +517,16 @@ func eventReplayTargets(original operatorread.OperatorEventFull, requested []str
 		}
 		selected = append(selected, subscriber)
 	}
-	deliveries, err := deliveriesForSubscribers(original.EventID, originalBySubscriber, selected)
+	deliveries, err := deliveriesForSubscribers(original.EventID, originalBySubscriber, selected, replayID)
 	if err != nil {
 		return nil, nil, err
 	}
 	return deliveries, selected, nil
 }
 
-func eventReplayTargetsForRequest(original operatorread.OperatorEventFull, requested []string, identity agentidentity.Identity) ([]eventReplayDelivery, []string, error) {
+func eventReplayTargetsForRequest(original operatorread.OperatorEventFull, requested []string, identity agentidentity.Identity, replayID string) ([]eventReplayDelivery, []string, error) {
 	if identity.IsZero() {
-		return eventReplayTargets(original, requested)
+		return eventReplayTargets(original, requested, replayID)
 	}
 	identity = identity.Normalize()
 	if err := identity.Validate(); err != nil {
@@ -535,7 +548,7 @@ func eventReplayTargetsForRequest(original operatorread.OperatorEventFull, reque
 		if !route.Recipient.IsAgent() || route.AgentIdentity.Normalize() != identity {
 			continue
 		}
-		if err := validateReplayEligibleDelivery(original.EventID, delivery); err != nil {
+		if err := validateReplayEligibleDelivery(original.EventID, delivery, replayID); err != nil {
 			return nil, nil, err
 		}
 		deliveries = append(deliveries, eventReplayDeliveryFromStore(delivery, ""))
@@ -550,21 +563,33 @@ func eventReplayTargetsForRequest(original operatorread.OperatorEventFull, reque
 	return deliveries, []string{identity.AgentID()}, nil
 }
 
-func validateReplayEligibleDelivery(eventID string, delivery operatorread.OperatorEventDelivery) error {
+func validateReplayEligibleDelivery(eventID string, delivery operatorread.OperatorEventDelivery, replayID string) error {
 	status, err := runtimedelivery.ParseStatus(delivery.Status)
+	if status == runtimedelivery.StatusCanceled && delivery.ReasonCode == runtimedelivery.ReplayReplaced &&
+		replayID != "" && delivery.ReplacementReplayID == replayID {
+		return nil
+	}
 	if err == nil && (status == runtimedelivery.StatusDelivered || status == runtimedelivery.StatusFailed || status == runtimedelivery.StatusDeadLetter) {
 		return nil
 	}
+	return replayRefusal(eventID, delivery, "original delivery status is not replayable")
+}
+
+func replayRefusal(eventID string, delivery operatorread.OperatorEventDelivery, reason string) error {
 	data := eventReplayDeliveryFailureEvidence(eventID, delivery)
-	data["reason"] = "original delivery status is not replayable"
+	data["reason"] = reason
+	if delivery.ReplacementReplayID != "" {
+		data["reason"] = "a replay took the place of the waiting retry"
+		data["replay_event_id"] = delivery.ReplacementReplayID
+	}
 	return NewApplicationError(EventReplayNotEligibleCode, false, data)
 }
 
-func deliveriesForSubscribers(eventID string, index map[string][]operatorread.OperatorEventDelivery, subscribers []string) ([]eventReplayDelivery, error) {
+func deliveriesForSubscribers(eventID string, index map[string][]operatorread.OperatorEventDelivery, subscribers []string, replayID string) ([]eventReplayDelivery, error) {
 	out := []eventReplayDelivery{}
 	for _, subscriber := range subscribers {
 		for _, delivery := range index[subscriber] {
-			if err := validateReplayEligibleDelivery(eventID, delivery); err != nil {
+			if err := validateReplayEligibleDelivery(eventID, delivery, replayID); err != nil {
 				return nil, err
 			}
 			out = append(out, eventReplayDeliveryFromStore(delivery, ""))
@@ -659,7 +684,7 @@ func eventReplayResultFromStore(ctx context.Context, opts EventReplayHandlerOpti
 	if _, err := opts.Observability.LoadOperatorEvent(ctx, stored.AuditEventID); err != nil {
 		return eventReplayResult{}, err
 	}
-	originalDeliveries, _, err := eventReplayTargetsForRequest(original, stored.SubscribersReplayed, stored.AgentIdentity)
+	originalDeliveries, _, err := eventReplayTargetsForRequest(original, stored.SubscribersReplayed, stored.AgentIdentity, stored.ReplayEventID)
 	if err != nil {
 		return eventReplayResult{}, err
 	}
@@ -752,7 +777,7 @@ func eventReplayDeliveryFailureEvidence(eventID string, delivery operatorread.Op
 		"retry_count":     delivery.RetryCount,
 		"retry_scheduled": delivery.RetryScheduled,
 		"terminal":        delivery.Terminal,
-		"dead_letters":    append([]operatorread.OperatorDeadLetterRecord(nil), delivery.DeadLetters...),
+		"dead_letters":    append([]operatorread.OperatorDeadLetterRecord{}, delivery.DeadLetters...),
 	}
 	if reason := strings.TrimSpace(delivery.ReasonCode); reason != "" {
 		data["reason_code"] = reason
