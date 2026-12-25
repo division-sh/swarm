@@ -806,6 +806,38 @@ func releaseOpenNodeDelivery(node identity.ExecutableNode, evt events.Event, out
 	return runtimepipelineobligation.ReleaseForRetry(open.reason, &failure).RetainStageReceipts(outcome)
 }
 
+// finalNodeDelivery reports a delivery that has its outcome although this
+// attempt's settlement was not acknowledged. Nothing would take it up again, so
+// the stored outcome decides the event; it doesn't acknowledge the settlement.
+func (pc *PipelineCoordinator) finalNodeDelivery(ctx context.Context, claim runtimedelivery.Claim, recoveryClaim bool, executionErr error) (bool, error) {
+	if claim.Validate() != nil || pc.deliveryRuntime == nil {
+		return false, nil
+	}
+	snapshot, err := pc.deliveryStore.Snapshot(ctx, claim.DeliveryID())
+	if err != nil || !snapshot.Terminal() {
+		return false, nil // Not known to be final: the event is released.
+	}
+	// A newer claim's stored failure doesn't say whether it was the step's own;
+	// an ordinary run goes on to the siblings as after one.
+	local := snapshot.ClaimVersion != claim.Version() || runtimeengine.NodeLocalFailure(executionErr)
+	if snapshot.Status == runtimedelivery.StatusDeadLetter && deadLetterEndsEvent(ctx, recoveryClaim, local) {
+		err = fmt.Errorf("workflow node delivery ended as dead_letter: %s", snapshot.ReasonCode)
+		if snapshot.Failure != nil {
+			err = runtimefailures.FromEnvelope(*snapshot.Failure)
+		}
+	}
+	return true, errors.Join(err, pc.deliveryRuntime.ReleaseDeliveryContinuation(claim.DeliveryID()))
+}
+
+// deadLetterEndsEvent decides whether a step that was given up ends its event.
+// A selected fork owes the work itself, not just a terminal delivery. Only
+// ordinary publications can continue to siblings on a local failure.
+func deadLetterEndsEvent(ctx context.Context, recoveryClaim, local bool) bool {
+	admission, selected := managedexecution.FromContext(ctx)
+	selected = selected && admission.Kind == managedexecution.KindSelectedContractFork
+	return !recoveryClaim && (selected || !local)
+}
+
 type unclaimedNodeDeliveryError struct{ cause error }
 
 func (e *unclaimedNodeDeliveryError) Error() string { return e.cause.Error() }
@@ -813,11 +845,21 @@ func (e *unclaimedNodeDeliveryError) Unwrap() error { return e.cause }
 
 func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx context.Context, node identity.ExecutableNode, evt events.Event, emissions *pipelineEmissionPlan) (handled bool, outcome runtimepipelineobligation.ExecutionOutcome, resultErr error) {
 	var probeErr error
-	claimOwned := false
+	var claim runtimedelivery.Claim
+	var executionErr error
+	claimOwned, recoveryClaim, dispatchCtx := false, false, ctx
 	defer func() {
 		resultErr = errors.Join(resultErr, probeErr)
 		var open *openNodeDeliveryError
 		if !outcome.Committed && errors.As(resultErr, &open) {
+			if open.reason == nodeDeliveryUnsettled {
+				if final, failure := pc.finalNodeDelivery(dispatchCtx, claim, recoveryClaim, executionErr); final {
+					diaglog.ProcessLog(diaglog.LevelError, "pipeline", "workflow node delivery settlement was not acknowledged; the event follows the stored outcome",
+						"node_id", node.Key(), "event_id", evt.ID(), "event_type", string(evt.Type()), "error", resultErr.Error())
+					handled, claimOwned, resultErr = true, true, failure
+					return
+				}
+			}
 			outcome = releaseOpenNodeDelivery(node, evt, outcome, open, resultErr)
 			resultErr = nil
 			return
@@ -867,12 +909,13 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 		return false, runtimepipelineobligation.Continue(), fmt.Errorf("workflow node %s target handler: %w", node.Key(), err)
 	}
 	handlerFact = handlerFact.ForEvent(events.EventType(handlerEventKey))
-	claim, claimed := runtimedelivery.ClaimFromContext(ctx)
+	var claimed bool
+	claim, claimed = runtimedelivery.ClaimFromContext(ctx)
 	if claimed && (claim.SubscriberClass() != runtimedelivery.SubscriberNode || claim.SubscriberID() != node.Key()) {
 		return false, runtimepipelineobligation.Continue(), fmt.Errorf("workflow node %s received a claim for %s/%s", node.Key(), claim.SubscriberClass(), claim.SubscriberID())
 	}
 	claimOwned = claimed
-	recoveryClaim := claimed
+	recoveryClaim = claimed
 	if owner, ok := pc.workOwner.(*worklifetime.RuntimeOccurrence); !claimed && ok {
 		begin := owner.BeginContinuationDispatch
 		current, _ := worklifetime.OccurrenceFromContext(ctx)
@@ -961,6 +1004,7 @@ func (pc *PipelineCoordinator) executeNodeHandlerPlanResultWithEmissionPlan(ctx 
 				State:           application.State(),
 			}, false, emissions != nil)
 		}()
+		executionErr = err
 		var platformFailure bool
 		if !outcome.ContinueDispatch() {
 			// A claimed route owns a delivery attempt, not the event-wide
@@ -1194,11 +1238,8 @@ func (pc *PipelineCoordinator) finishClaimedNodeAttempt(a claimedNodeAttempt) (h
 	}
 	if snapshot.Status == runtimedelivery.StatusDeadLetter {
 		pc.recordWorkflowHandlerFailure(a.statusCtx, a.event, a.node.Key(), a.executionErr)
-		// A selected fork owes the work itself, not just a terminal delivery.
-		// Only ordinary publications can continue to siblings on a local failure.
-		admission, selected := managedexecution.FromContext(a.ctx)
-		selected = selected && admission.Kind == managedexecution.KindSelectedContractFork
-		if a.recoveryClaim || (!selected && settlementErr == nil && a.statusCtx.Err() == nil && runtimeengine.NodeLocalFailure(a.executionErr)) {
+		local := settlementErr == nil && a.statusCtx.Err() == nil && runtimeengine.NodeLocalFailure(a.executionErr)
+		if !deadLetterEndsEvent(a.ctx, a.recoveryClaim, local) {
 			return true, settlementErr, probeErr
 		}
 		return true, errors.Join(a.executionErr, settlementErr), probeErr

@@ -23,6 +23,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/activityidentity"
 	worklifetime "github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
+	"github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
@@ -38,6 +39,19 @@ type nodeFailureReadFault struct {
 func (f nodeFailureReadFault) QueryWorkflowEntityCollection(context.Context, pipeline.WorkflowEntityCollectionOwner) ([]pipeline.WorkflowEntityStatePersistenceRecord, error) {
 	fmt.Fprintln(os.Stdout, "collection reader fault reached")
 	return nil, errors.New("collection store read failed")
+}
+
+// unansweredNodeFailure stores a step's failure and loses the store's answer.
+type unansweredNodeFailure struct{ deliverylifecycle.Store }
+
+func (s unansweredNodeFailure) SettleFailure(ctx context.Context, claim deliverylifecycle.Claim, settlement deliverylifecycle.Settlement) (deliverylifecycle.Snapshot, error) {
+	stored, err := s.Store.SettleFailure(ctx, claim, settlement)
+	if err != nil {
+		return stored, err
+	}
+	fmt.Fprintln(os.Stdout, "settlement stored without an answer")
+	fmt.Fprintln(os.Stdout, "node end:", stored.EventID, stored.Status)
+	return deliverylifecycle.Snapshot{}, errors.New("the store's answer was lost")
 }
 
 func TestNodeFailureServeProcessHelper(t *testing.T) {
@@ -95,6 +109,14 @@ func TestNodeFailureServeProcessHelper(t *testing.T) {
 		projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence {
 			p := previous(owner)
 			p.deps.RunControlStore = &stopBeforeClaim{Store: p.deps.RunControlStore, t: t, taking: &taking}
+			return p
+		}
+		defer func() { projectRuntimePersistenceForServe = previous }()
+	case "first-unanswered":
+		previous := projectRuntimePersistenceForServe
+		projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence {
+			p := previous(owner)
+			p.deps.DeliveryStore = unansweredNodeFailure{p.deps.DeliveryStore}
 			return p
 		}
 		defer func() { projectRuntimePersistenceForServe = previous }()
@@ -253,10 +275,12 @@ connect:
 
 func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cell := range []string{"ordinary", "first", "last", "item", "emit", "write", "read", "webhook", "retry", "kill", "fork-owed"} {
+		for _, cell := range []string{"ordinary", "first", "first-unanswered", "last", "item", "emit", "write", "read", "webhook", "retry", "kill", "fork-owed"} {
 			t.Run(backend+"/"+cell, func(t *testing.T) {
 				isolateCLIAPIConfigEnv(t)
 				unsetStoreSelectorEnv(t)
+				cut := cell
+				cell := strings.TrimSuffix(cell, "-unanswered")
 				root := nodeFailureSource(t, cell)
 				provider := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "starter-key", func(req llmapi.Request) (llmapi.Reply, error) {
 					return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "resume-model", Text: "received", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}, nil
@@ -279,7 +303,7 @@ func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 					})
 					return p, p.endpoint(t) + "/v1/rpc"
 				}
-				p, endpoint := start(cell)
+				p, endpoint := start(cut)
 				if cell == "fork-owed" {
 					requireOwedNodeStopsDispatch(t, p, endpoint, provider)
 					return
@@ -344,6 +368,9 @@ func TestServedNodeFailureKeepsSiblingDeliveriesBothStores(t *testing.T) {
 					t.Fatalf("after server stop: provider calls=%d, want %d", calls, wantCalls)
 				}
 				checkNodeFailureAttempts(t, before+p.output.String(), id, cell)
+				if lost := strings.Count(p.output.String(), "settlement stored without an answer"); (lost == 1) != (cut != cell) {
+					t.Fatalf("settlements without an answer: %d", lost)
+				}
 			})
 		}
 	}
