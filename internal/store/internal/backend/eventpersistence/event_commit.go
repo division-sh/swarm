@@ -381,6 +381,14 @@ func (s *EventSQLiteOwner) LookupAPIEventPublication(ctx context.Context, reques
 	return s.durableData.LookupFeedPublicationCompletion(ctx, request)
 }
 
+// recordRolledBackAPIConstruction keeps the evidence of a lost receiver election
+// on a publication whose transaction certainly rolled back.
+func recordRolledBackAPIConstruction(result *runtimebus.CommittedAPIEventPublication, acknowledged bool, phase mutationprotocol.Phase, err error) {
+	if !acknowledged {
+		result.Publication.RolledBackConstruction = runtimepipeline.RolledBackFlowConstruction(phase == mutationprotocol.DomainWrite, err)
+	}
+}
+
 func (s *EventPostgresOwner) CommitAPIEventPublication(ctx context.Context, command runtimebus.APIEventPublicationCommand) (result runtimebus.CommittedAPIEventPublication, err error) {
 	if err := command.Validate(); err != nil {
 		return result, err
@@ -489,9 +497,7 @@ func (s *EventPostgresOwner) CommitAPIEventPublication(ctx context.Context, comm
 	})
 	var acknowledged bool
 	result, acknowledged = outcome.Value()
-	if !acknowledged {
-		result.Publication.RolledBackConstruction = runtimepipeline.RolledBackFlowConstruction(outcome.Phase() == mutationprotocol.DomainWrite, outcome.Err())
-	}
+	recordRolledBackAPIConstruction(&result, acknowledged, outcome.Phase(), outcome.Err())
 	return s.finishPostgresAPIEventPublication(ctx, command.Publication, result, acknowledged, outcome.Err())
 }
 
@@ -608,8 +614,8 @@ func (s *EventSQLiteOwner) CommitAPIEventPublication(ctx context.Context, comman
 	})
 	var acknowledged bool
 	result, acknowledged = outcome.Value()
+	recordRolledBackAPIConstruction(&result, acknowledged, outcome.Phase(), outcome.Err())
 	if !acknowledged {
-		result.Publication.RolledBackConstruction = runtimepipeline.RolledBackFlowConstruction(outcome.Phase() == mutationprotocol.DomainWrite, outcome.Err())
 		return result, classifyPublicationFailure(ctx, s, command.Publication, outcome.Err())
 	}
 	result.Acknowledged = true

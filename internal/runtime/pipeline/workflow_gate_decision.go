@@ -565,6 +565,22 @@ func (pc *PipelineCoordinator) routeWorkflowGateDecision(ctx context.Context, ca
 	}
 }
 
+// abandonWorkflowGateDecision releases the plans of an uncommitted gate outcome.
+// It returns errGateReceiverElected when the outcome may be planned once more.
+func (pc *PipelineCoordinator) abandonWorkflowGateDecision(ctx context.Context, committed CommittedWorkflowEngineMutation, publications []runtimeengine.DurablePublicationPlan, elections *ConstructionElections, err error) error {
+	if err == nil {
+		err = fmt.Errorf("workflow gate mutation has no acknowledged result")
+	}
+	if planner, ok := pc.bus.(EnginePublicationPlanner); ok {
+		err = errors.Join(err, planner.ReleaseEnginePublications(context.WithoutCancel(ctx), publications))
+	}
+	again, err := elections.Next(committed.RolledBackConstruction, err, engineConstructionReconciliation(ctx, pc.bus, publications))
+	if again {
+		return errGateReceiverElected
+	}
+	return err
+}
+
 func (pc *PipelineCoordinator) routeWorkflowGateDecisionAttempt(ctx context.Context, card decisioncard.Card, evt events.Event, route gateruntime.Route, emitted *events.Event, elections *ConstructionElections) (bool, error) {
 	if evt.RunID() != card.RunID {
 		return false, fmt.Errorf("gate decision event disagrees with its exact card run")
@@ -632,17 +648,7 @@ func (pc *PipelineCoordinator) routeWorkflowGateDecisionAttempt(ctx context.Cont
 		err = finishPlatformNodeRoute(settlement, success, guard, committed.DeliverySuccess != nil, err)
 	}
 	if !committed.Committed {
-		if err == nil {
-			err = fmt.Errorf("workflow gate mutation has no acknowledged result")
-		}
-		if planner, ok := pc.bus.(EnginePublicationPlanner); ok {
-			err = errors.Join(err, planner.ReleaseEnginePublications(context.WithoutCancel(ctx), publications))
-		}
-		again, err := elections.Next(committed.RolledBackConstruction, err, engineConstructionReconciliation(ctx, pc.bus, publications))
-		if again {
-			return false, errGateReceiverElected
-		}
-		return false, err
+		return false, pc.abandonWorkflowGateDecision(ctx, committed, publications, elections, err)
 	}
 	unlock()
 	unlock = nil
