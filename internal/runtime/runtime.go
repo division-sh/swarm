@@ -2027,9 +2027,6 @@ func (rt *Runtime) prepareStartLocked(ctx context.Context, checked *StartupSourc
 	}
 	if rt.Scheduler != nil {
 		if err := rt.Scheduler.PrepareStartup(); err != nil {
-			if rt.Manager != nil {
-				rt.Manager.ReleaseReadinessLoopAfterStartup()
-			}
 			return nil, fmt.Errorf("prepare scheduler before topology finalization: %w", err)
 		}
 	}
@@ -2461,6 +2458,8 @@ func (rt *Runtime) drainStopLocked(drainCtx context.Context, grace time.Duration
 	shutdownErr = errors.Join(shutdownErr, drainErr)
 	var dependencyErr error
 	if rt.Manager != nil {
+		// A prepared start that is broken off never gets to its own release.
+		rt.Manager.ReleaseReadinessLoopAfterStartup()
 		deadline, bounded := drainCtx.Deadline()
 		remaining := time.Until(deadline)
 		if remaining <= 0 {

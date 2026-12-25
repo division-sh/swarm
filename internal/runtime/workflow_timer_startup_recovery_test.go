@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -561,6 +562,12 @@ func TestRuntimeStartWithholdsDueSchedulesAndTimersUntilDynamicTopologyCompletes
 				if err != nil {
 					t.Fatalf("prepare %s: %v", interruption, err)
 				}
+				readinessLoopHeld := func() bool {
+					return reflect.ValueOf(interruptedRuntime.Manager).Elem().FieldByName("dynamicFlowStartupTopologyPending").Bool()
+				}
+				if !readinessLoopHeld() {
+					t.Fatalf("%s: the prepared start doesn't hold the readiness loop", interruption)
+				}
 				if interruption == "publication_abort" {
 					closeRuntime(interruption, interruptedRuntime, interruptedProcess, interruptedCapability)
 					if err := release.Start(nil); err == nil {
@@ -571,7 +578,13 @@ func TestRuntimeStartWithholdsDueSchedulesAndTimersUntilDynamicTopologyCompletes
 					if err := release.Start(func() error { return cause }); !errors.Is(err, cause) {
 						t.Fatalf("finalization error lost: %v", err)
 					}
+					if readinessLoopHeld() {
+						t.Fatalf("%s: the failed start still holds the readiness loop", interruption)
+					}
 					closeRuntime(interruption, interruptedRuntime, interruptedProcess, interruptedCapability)
+				}
+				if readinessLoopHeld() {
+					t.Fatalf("%s: the stopped runtime still holds the readiness loop", interruption)
 				}
 				if interruptedRuntime.Manager.IsRunning() || countGenericEvents() != 0 {
 					t.Fatalf("%s leaked executable work", interruption)

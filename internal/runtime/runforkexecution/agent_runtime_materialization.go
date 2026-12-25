@@ -718,6 +718,7 @@ func (r *selectedContractAgentRuntime) startExecution(ctx context.Context, pipel
 		if err != nil {
 			return fmt.Errorf("admit recovered selected child readiness: %w", err)
 		}
+		defer r.manager.ReleaseReadinessLoopAfterStartup()
 	}
 	if err := completeSelectedContractFlowActivations(ctx, pipeline, r.pendingActivations, diagnostics); err != nil {
 		return err
