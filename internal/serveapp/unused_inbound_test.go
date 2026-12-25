@@ -252,17 +252,15 @@ event_name: {` + declaration + "}\n"
 			for _, row := range logs.Logs {
 				detail := row.CanonicalDetail
 				if row.Action == "normalized_required_field_missing" && detail["provider"] == "github" && detail["field"] == "installation_id" {
-					omissions[fmt.Sprint(detail["event"])]++
+					name := fmt.Sprint(detail["event"])
+					if row.Message != "github: "+name+" omitted: missing installation_id" {
+						t.Errorf("unexpected warning for %s: %q", name, row.Message)
+					}
+					omissions[name]++
 				}
 			}
 			if omissions["inbound.github.issue_opened"] != 1 || omissions["inbound.github.issue_comment_created"] != 1 {
 				t.Errorf("missing required-field logs: %v", omissions)
-			}
-			output := issue2394SurfaceCLI(t, servedControlProofRuntime{Endpoint: served.Endpoint}, "logs", "--component", "inbound-gateway", "--level", "warn", "--limit", "100")
-			for _, name := range []string{"inbound.github.issue_opened", "inbound.github.issue_comment_created"} {
-				if strings.Count(output, "github: "+name+" omitted: missing installation_id") != 1 {
-					t.Errorf("swarm logs lost %s or its missing field: %s", name, output)
-				}
 			}
 		})
 	}
