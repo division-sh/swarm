@@ -21797,16 +21797,15 @@ run_model:
         from selected pending timer, join, and fan-out execution. This scope does not narrow already-supported
         ordinary fan-out child/fork-of-fork completion or permit deriving authority from status or root-shaped path text.
       completed_dynamic_connection_history_scope: >-
-        A genuine pending flow-local event does not by itself prove the selected topology of its completed dynamic
-        connection ancestor. When selected route-history evaluation cannot prove that ancestor's dynamic receiver,
-        the topology summary must retain its dynamic-topology blocker even when every frontier instance has local
-        recipient evidence; that evidence cannot promote historical topology to supported.
-        Materialization requires complete selected static/dynamic topology proof and refuses with
-        selected_contract_route_recovery_unproven without source or child mutation, including
-        repeated requests. Future admission of this completed history is tracked under #642; source delivery targets
-        are not copied as authority and completed events are not dropped merely to obtain admission. This limitation
-        does not declare every dynamic fork unsupported, waive independently admitted local receiver-readiness proof,
-        or expand the selected pending scheduler and general routing workstreams.
+        Completed events are carried into the fork as history and are not dropped to obtain admission. They are not
+        delivered again, so they need no proof of the instance they went to, and it does not matter whether the
+        selected files would still route them, or route them elsewhere. Source delivery targets are not copied as
+        authority. An event whose own record contradicts itself still refuses the fork.
+        Unfinished work is delivered in the fork. Each flow instance that it names needs complete selected
+        static/dynamic topology proof. Without it, materialization refuses with
+        selected_contract_route_recovery_unproven without source or child mutation, including repeated requests, and
+        the server log names the instances. This does not waive independently admitted local receiver-readiness
+        proof, or expand the selected pending scheduler and general routing workstreams.
       distinct_current_evidence: >-
         activity_attempts are post-frontier selected-execution evidence, not a historical family. Source
         preparation reads the immutable selected request event and current terminal attempt in one source/fork

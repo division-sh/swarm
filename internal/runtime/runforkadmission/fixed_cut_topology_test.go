@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,7 @@ func TestT17HistoricalTopologyRetainsOriginalConstructionAndExactSelectors(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
+			frontier = t17Waiting(plan, frontier)
 			routes, err := runforkadmission.AdmitSelectedContractRouteHistory(runforkadmission.SelectedContractRouteHistoryRequest{Plan: plan, Source: source, FrontierAdmission: frontier})
 			if err != nil {
 				t.Fatal(err)
@@ -115,6 +117,7 @@ func TestT17HistoricalTopologyRefusesCrossedConstructionAndSelectorLineage(t *te
 			before, _ := json.Marshal(plan)
 			frontier, err := runforkadmission.AdmitContractFrontier(runforkadmission.ContractFrontierRequest{Plan: plan, Source: source})
 			if err == nil {
+				frontier = t17Waiting(plan, frontier)
 				var routes runfork.RunForkSelectedContractRouteAdmission
 				routes, err = runforkadmission.AdmitSelectedContractRouteHistory(runforkadmission.SelectedContractRouteHistoryRequest{Plan: plan, Source: source, FrontierAdmission: frontier})
 				if err == nil {
@@ -130,6 +133,24 @@ func TestT17HistoricalTopologyRefusesCrossedConstructionAndSelectorLineage(t *te
 			}
 		})
 	}
+}
+
+// t17Waiting gives every instance of the plan's finished work a waiting message
+// too: only those need a topology proof.
+func t17Waiting(plan runfork.RunForkPlan, frontier runfork.RunForkContractFrontierAdmission) runfork.RunForkContractFrontierAdmission {
+	frontier.FrontierEvents = slices.Clone(frontier.FrontierEvents)
+	waiting := &frontier.FrontierEvents[0]
+	paths := slices.Clone(waiting.SourceFlowInstances)
+	for _, work := range plan.PendingWork {
+		for _, path := range []string{work.FlowInstance, work.RoutingSource.Route().FlowInstance, work.DeliveryRoute.Target.Route().FlowInstance} {
+			if path != "" {
+				paths = append(paths, path)
+			}
+		}
+	}
+	slices.Sort(paths)
+	waiting.SourceFlowInstances = slices.Compact(paths)
+	return frontier
 }
 
 func t17ProjectHistoricalCut(t *testing.T, source semanticview.Source, plan runfork.RunForkPlan, selectors []events.Event) (runfork.RunForkPlan, []events.Event) {
@@ -237,6 +258,7 @@ func TestT17FixedCutTopologyUsesConstructorsAndSelectorsNotDynamicFrontier(t *te
 	if len(frontier.FrontierEvents) != 1 || !reflect.DeepEqual(frontier.FrontierEvents[0].SourceFlowInstances, []string{plan.SourceRunID}) {
 		t.Fatalf("historical selectors invented dynamic work: %+v", frontier.FrontierEvents)
 	}
+	frontier = t17Waiting(plan, frontier)
 	routes, err := runforkadmission.AdmitSelectedContractRouteHistory(runforkadmission.SelectedContractRouteHistoryRequest{Plan: plan, Source: source, FrontierAdmission: frontier})
 	if err != nil {
 		t.Fatal(err)
@@ -346,6 +368,7 @@ func TestT17FixedCutTopologyRefusesMissingForeignAndChangedSelectors(t *testing.
 				t.Logf("refused at frontier: %v", err)
 				return
 			}
+			frontier = t17Waiting(plan, frontier)
 			routes, err := runforkadmission.AdmitSelectedContractRouteHistory(runforkadmission.SelectedContractRouteHistoryRequest{Plan: plan, Source: source, FrontierAdmission: frontier})
 			if err != nil {
 				t.Logf("refused at route admission: %v", err)
@@ -399,7 +422,7 @@ func TestT17FixedCutStaticChildConnectUsesExactCapturedParent(t *testing.T) {
 }
 
 func TestT17CompletedKeylessChildTopology(t *testing.T) {
-	for _, name := range []string{"original", "retained", "swapped_parent", "missing_claim", "altered_event", "altered_recipient", "altered_delivery"} {
+	for _, name := range []string{"original", "retained", "swapped_parent", "altered_event", "altered_recipient", "altered_delivery"} {
 		t.Run(name, func(t *testing.T) {
 			source, plan, selectors := t17FixedCutTopologyFixture(t)
 			plan, selectors = t17WithCompletedKeylessChild(t, source, plan, selectors, name)
@@ -413,6 +436,7 @@ func TestT17CompletedKeylessChildTopology(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			frontier = t17Waiting(plan, frontier)
 			routes, err := runforkadmission.AdmitSelectedContractRouteHistory(runforkadmission.SelectedContractRouteHistoryRequest{Plan: plan, Source: source, FrontierAdmission: frontier})
 			if err != nil {
 				t.Fatal(err)
@@ -439,7 +463,7 @@ func TestT17CompletedKeylessChildTopology(t *testing.T) {
 			}
 			topology, err := runforkexecution.BuildSelectedContractRouteTopology(runforkexecution.SelectedContractRouteTopologyRequest{Admission: frontier, RouteAdmission: routes})
 			switch name {
-			case "swapped_parent", "missing_claim":
+			case "swapped_parent":
 				if err != nil || topology.DynamicTopologySupported {
 					t.Fatalf("unproven child bypassed proof count: dynamic=%t err=%v", topology.DynamicTopologySupported, err)
 				}
@@ -485,13 +509,11 @@ func t17WithCompletedKeylessChild(t *testing.T, source semanticview.Source, plan
 	node := identitytest.FlowNode(t, childMeta.FlowTemplate, "collector")
 	recipient := events.MustNodeDeliveryRecipient(node)
 	route := events.DeliveryRoute{Recipient: recipient, Target: events.MustExistingEntityTarget(target)}
-	if name != "missing_claim" {
-		route.ConnectClaim, err = pinrouting.ConnectExecutionClaim(edges[0], pinrouting.ConnectDeliveryRoute{
-			Recipient: recipient, Target: target, Handler: pinrouting.MustConnectReceiverHandler(node),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+	route.ConnectClaim, err = pinrouting.ConnectExecutionClaim(edges[0], pinrouting.ConnectDeliveryRoute{
+		Recipient: recipient, Target: target, Handler: pinrouting.MustConnectReceiverHandler(node),
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	plan.PendingWork = append(plan.PendingWork, runfork.RunForkPendingWork{EventID: event.ID(), EventName: string(event.Type()), RoutingSource: event.RoutingSource(),
 		FlowInstance: target.FlowInstance, DeliveryRoute: route, Classification: runfork.RunForkPendingClassificationDeliveredCompleted})

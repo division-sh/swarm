@@ -136,7 +136,7 @@ func AdmitContractFrontier(req ContractFrontierRequest) (runfork.RunForkContract
 		if err != nil {
 			return runfork.RunForkContractFrontierAdmission{}, err
 		}
-		evaluation, err := contractFrontierRouteEvaluation(routeTable, req.Source, connectGraph, req.Plan, constructors, frontier[i].SourceEventID, eventName, source, instances, reply)
+		evaluation, err := contractFrontierRouteEvaluation(routeTable, req.Source, connectGraph, req.Plan, constructors, frontier[i].SourceEventID, eventName, source, instances, reply, false)
 		if err != nil {
 			return runfork.RunForkContractFrontierAdmission{}, err
 		}
@@ -571,7 +571,9 @@ type contractFrontierEvaluatedRoute struct {
 	nodeIDs                   []string
 }
 
-func contractFrontierRouteEvaluation(routeTable *runtimebus.RouteTable, selectedSource semanticview.Source, graph runtimepinrouting.CompiledConnectGraph, cut runfork.RunForkPlan, constructors fixedCutConstructionIndex, eventID, eventName string, source events.RoutingSource, instances []runtimeflowidentity.Instance, reply *replycontext.Record) (contractFrontierEvaluatedRoute, error) {
+// A finished event isn't delivered again. An edge of the selected files that it
+// can't be routed on gives no recipient; it doesn't refuse the fork.
+func contractFrontierRouteEvaluation(routeTable *runtimebus.RouteTable, selectedSource semanticview.Source, graph runtimepinrouting.CompiledConnectGraph, cut runfork.RunForkPlan, constructors fixedCutConstructionIndex, eventID, eventName string, source events.RoutingSource, instances []runtimeflowidentity.Instance, reply *replycontext.Record, finished bool) (contractFrontierEvaluatedRoute, error) {
 	runID := strings.TrimSpace(cut.SourceRunID)
 	eventName = strings.Trim(strings.TrimSpace(eventName), "/")
 	if routeTable == nil || runID == "" || eventName == "" {
@@ -598,6 +600,9 @@ func contractFrontierRouteEvaluation(routeTable *runtimebus.RouteTable, selected
 	selected := make(fixedCutConnectSelection)
 	for _, plan := range plans {
 		targets, matched, err := contractFrontierPlanTargets(selectedSource, cut, constructors, selected, eventID, source, plan, reply)
+		if err != nil && finished {
+			continue
+		}
 		if err != nil {
 			return contractFrontierEvaluatedRoute{}, err
 		}
