@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,7 +46,9 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 			t.Cleanup(notion.Server.Close)
 			t.Cleanup(graph.Server.Close)
 			t.Cleanup(github.Server.Close)
-			endpoints := map[string]string{"slack": slack.Server.URL, "notion": notion.Server.URL, "microsoft_graph": graph.Server.URL, "github": github.Server.URL}
+			gate := &renewalGate{refused: make(chan struct{}, 8)}
+			notionURL, graphURL, githubURL := gate.front(t, notion.Server.URL), gate.front(t, graph.Server.URL), gate.front(t, github.Server.URL)
+			endpoints := map[string]string{"slack": slack.Server.URL, "notion": notionURL, "microsoft_graph": graphURL, "github": githubURL}
 			source := filepath.Join(base, "connectors")
 			store := goldenSQLiteStore(base)
 			if backend == "postgres" {
@@ -69,9 +72,9 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 				return result.output
 			}
 			writeConnectorPublicSource(t, source, endpoints, github.Fixture.Input, command)
-			connectPublicConnectorCode(t, command, "notion.notion_oauth", "notion", notion.Server.URL+"/v1/oauth/token", "notion-client", "notion-secret", "--grant-model", "workspace_grant", "--token-client-auth", "basic", "--token-body", "json", "--token-header", "Notion-Version=2026-03-11")
-			command("graph-client-secret\n", "connections", "connect", "microsoft_graph.microsoft_graph_app", "--grant", "client_credentials", "--provider", "microsoft_graph", "--token-url", graph.Server.URL+"/tenant/oauth2/v2.0/token", "--client-id", "graph-client", "--client-secret-stdin", "--scope", "https://graph.microsoft.com/.default", "--json")
-			command(github.PrivateKey, "connections", "connect", "github.github_app", "--grant", "github_app_installation", "--provider", "github", "--api-base-url", github.Server.URL, "--client-id", "github-app-client-id", "--installation-id", "1001", "--private-key-stdin", "--json")
+			connectPublicConnectorCode(t, command, "notion.notion_oauth", "notion", notionURL+"/v1/oauth/token", "notion-client", "notion-secret", "--grant-model", "workspace_grant", "--token-client-auth", "basic", "--token-body", "json", "--token-header", "Notion-Version=2026-03-11")
+			command("graph-client-secret\n", "connections", "connect", "microsoft_graph.microsoft_graph_app", "--grant", "client_credentials", "--provider", "microsoft_graph", "--token-url", graphURL+"/tenant/oauth2/v2.0/token", "--client-id", "graph-client", "--client-secret-stdin", "--scope", "https://graph.microsoft.com/.default", "--json")
+			command(github.PrivateKey, "connections", "connect", "github.github_app", "--grant", "github_app_installation", "--provider", "github", "--api-base-url", githubURL, "--client-id", "github-app-client-id", "--installation-id", "1001", "--private-key-stdin", "--json")
 			command("connector-webhook-secret\n", "secrets", "set", "github.webhook_signing_secret", "--stdin")
 			command("slack-webhook-secret\n", "secrets", "set", "slack.webhook_signing_secret", "--stdin")
 			for _, key := range []string{"notion.notion_oauth", "microsoft_graph.microsoft_graph_app", "github.github_app"} {
@@ -154,7 +157,7 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 			if runID == "" {
 				t.Fatal("public ingress has no current root holder")
 			}
-			publish := func(t *testing.T, provider, text, outcome string, count int) goldenEvent {
+			request := func(t *testing.T, provider, text string) {
 				t.Helper()
 				params := map[string]any{"bundle_hash": hash, "event_name": provider + ".requested", "payload": map[string]any{"text": text}, "idempotency_key": provider + "-" + text}
 				if runID != "" {
@@ -171,6 +174,10 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 					t.Fatal("connector publication changed the selected run")
 				}
 				runID = result.RunID
+			}
+			publish := func(t *testing.T, provider, text, outcome string, count int) goldenEvent {
+				t.Helper()
+				request(t, provider, text)
 				return waitConnectorPublicResult(t, process, runID, "send_"+provider+"."+outcome, count, secrets)
 			}
 			t.Run("slack", func(t *testing.T) {
@@ -195,14 +202,6 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 				}
 			})
 			t.Run("microsoft_graph", func(t *testing.T) {
-				graph.DropToken.Store(true)
-				dropped := publish(t, "microsoft_graph", "needs 401 refresh, connection dropped", "failed", 1)
-				if raw := joinedJSON(dropped); !strings.Contains(raw, "platform.dependency_unavailable") {
-					t.Fatalf("dropped token renewal = %s", raw)
-				}
-				if status := command("", "connections", "status", "microsoft_graph.microsoft_graph_app"); !strings.Contains(status, "connected") || !strings.Contains(status, "EOF") {
-					t.Fatalf("connection status does not show the reason:\n%s", status)
-				}
 				for i, text := range []string{"send first mail", "needs 401 refresh"} {
 					publish(t, "microsoft_graph", text, "succeeded", i+1)
 					auth := "Bearer graph-fresh-token"
@@ -211,8 +210,8 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 					}
 					requireConnectorCall(t, graph.SideEffects, "POST", "/v1.0/users/user@example.com/sendMail", auth, map[string]any{"message": map[string]any{"subject": text, "body": map[string]any{"contentType": "Text", "content": text}, "toRecipients": []any{map[string]any{"emailAddress": map[string]any{"address": "recipient@example.com"}}}}})
 				}
-				publish(t, "microsoft_graph", "provider 429 fixture", "failed", 2)
-				if graph.Calls.Load() != 5 || graph.TokenCalls.Load() != 2 || len(graph.RefreshTokens) != 0 || len(graph.SideEffects) != 0 {
+				publish(t, "microsoft_graph", "provider 429 fixture", "failed", 1)
+				if graph.Calls.Load() != 4 || graph.TokenCalls.Load() != 2 || len(graph.RefreshTokens) != 0 || len(graph.SideEffects) != 0 {
 					t.Fatal("Graph lost exact client-credentials/401/provider-error accounting")
 				}
 			})
@@ -223,6 +222,153 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 				if github.Calls.Load() != 2 || github.TokenCalls.Load() != 1 || len(github.SideEffects) != 0 {
 					t.Fatal("GitHub duplicate or hostile delivery changed provider effects")
 				}
+			})
+			ctx, cancelRenewals := context.WithTimeout(t.Context(), 4*goldenStartupTimeout)
+			defer cancelRenewals()
+			restart := func() {
+				process = startReleaseServe(t, spec)
+				if err := process.waitReady(ctx); err != nil {
+					t.Fatalf("%v\n%s", err, process.output.String())
+				}
+			}
+			t.Run("renewal", func(t *testing.T) {
+				renewals := time.Now()
+				seen := map[string]int{"microsoft_graph.succeeded": 2, "microsoft_graph.failed": 1, "notion.succeeded": 2, "notion.failed": 1, "github.succeeded": 1}
+				effects := map[string]chan connectorapi.Call{"microsoft_graph": graph.SideEffects, "notion": notion.SideEffects, "github": github.SideEffects}
+				logins := map[string]string{"microsoft_graph": "microsoft_graph.microsoft_graph_app", "notion": "notion.notion_oauth", "github": "github.github_app"}
+				send := func(t *testing.T, provider, text, outcome, class string) {
+					t.Helper()
+					seen[provider+"."+outcome]++
+					if result := joinedJSON(publish(t, provider, text, outcome, seen[provider+"."+outcome])); !strings.Contains(result, class) {
+						t.Fatalf("%s: %s", text, result)
+					}
+					if outcome == "succeeded" {
+						<-effects[provider]
+					}
+				}
+				status := func(t *testing.T, provider string, want ...string) {
+					t.Helper()
+					shown := command("", "connections", "status", logins[provider])
+					for _, text := range want {
+						if !strings.Contains(shown, text) {
+							t.Fatalf("connections status does not show %q:\n%s", text, shown)
+						}
+					}
+				}
+				drop := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
+				t.Run("valid token is used", func(t *testing.T) {
+					gate.next(1, answerRenewal(200, "", "", `{"access_token":"graph-after-401-token","expires_in":30}`))
+					send(t, "microsoft_graph", "first mail", "succeeded", "")
+					gate.next(0, drop)
+					send(t, "microsoft_graph", "second mail, connection dropped", "succeeded", "")
+					status(t, "microsoft_graph", "connected", "EOF")
+					before := gate.count()
+					send(t, "microsoft_graph", "third mail", "succeeded", "")
+					if gate.count() != before+1 {
+						t.Fatal("the third mail did not renew the login")
+					}
+				})
+				unavailable := "platform.dependency_unavailable"
+				for _, reason := range []struct {
+					provider, name, class, shown string
+					answer                       http.HandlerFunc
+				}{
+					{"microsoft_graph", "dropped", unavailable, "EOF", drop},
+					{"microsoft_graph", "500 without JSON", unavailable, "invalid character", answerRenewal(500, "", "", "<html>broken</html>")},
+					{"microsoft_graph", "503", unavailable, "unavailable", answerRenewal(503, "", "", `{"error":"unavailable"}`)},
+					{"microsoft_graph", "429", unavailable, "slow_down", answerRenewal(429, "", "", `{"error":"slow_down"}`)},
+					{"microsoft_graph", "200 without JSON", unavailable, "invalid character", answerRenewal(200, "", "", "<html>log in</html>")},
+					{"microsoft_graph", "unknown error", "provider_response_rejected", "invalid_request", answerRenewal(400, "", "", `{"error":"invalid_request"}`)},
+					{"notion", "dropped", unavailable, "EOF", drop},
+					{"github", "dropped", unavailable, "EOF", drop},
+					{"github", "403 rate limit", unavailable, "rate limit", answerRenewal(403, "X-RateLimit-Remaining", "0", `{"message":"API rate limit exceeded"}`)},
+				} {
+					t.Run(reason.provider+" "+reason.name, func(t *testing.T) {
+						gate.next(1, reason.answer)
+						before := gate.count()
+						send(t, reason.provider, reason.name, "failed", reason.class)
+						if gate.count() != before+1 {
+							t.Fatal("the call did not try the renewal again")
+						}
+						status(t, reason.provider, "connected", reason.shown)
+					})
+				}
+				for provider := range logins {
+					t.Run(provider+" works again", func(t *testing.T) {
+						gate.next(1, nil)
+						before := gate.count()
+						send(t, provider, "after the passing reasons", "succeeded", "")
+						if gate.count() != before+1 {
+							t.Fatal("the next call did not renew the login")
+						}
+					})
+				}
+				t.Run("two calls at the same moment", func(t *testing.T) {
+					before, release := gate.count(), make(chan struct{})
+					gate.next(2, func(w http.ResponseWriter, r *http.Request) {
+						<-release
+						answerRenewal(200, "", "", `{"access_token":"graph-fresh-token","expires_in":3600}`)(w, r)
+					})
+					request(t, "microsoft_graph", "same moment one")
+					request(t, "microsoft_graph_second", "same moment two")
+					for range 2 {
+						select {
+						case <-gate.refused:
+						case <-time.After(10 * time.Second):
+							close(release)
+							t.Fatal("the two calls did not overlap")
+						}
+					}
+					close(release)
+					seen["microsoft_graph.succeeded"]++
+					waitConnectorPublicResult(t, process, runID, "send_microsoft_graph.succeeded", seen["microsoft_graph.succeeded"], secrets)
+					waitConnectorPublicResult(t, process, runID, "send_microsoft_graph_second.succeeded", 1, secrets)
+					<-graph.SideEffects
+					<-graph.SideEffects
+					if gate.count() != before+1 {
+						t.Fatalf("two calls made %d renewals, want one", gate.count()-before)
+					}
+				})
+				t.Run("server stops", func(t *testing.T) {
+					arrived := make(chan struct{})
+					gate.next(1, func(_ http.ResponseWriter, r *http.Request) {
+						_, _ = io.Copy(io.Discard, r.Body)
+						close(arrived)
+						<-r.Context().Done()
+					})
+					request(t, "notion", "server stops")
+					select {
+					case <-arrived:
+					case <-time.After(15 * time.Second):
+						t.Fatal("the call did not try the renewal")
+					}
+					if err := process.stopAndWait(10 * time.Second); err != nil {
+						t.Fatal(err)
+					}
+					status(t, "notion", "connected")
+					restart()
+					seen["notion.failed"]++
+					waitConnectorPublicResult(t, process, runID, "send_notion.failed", seen["notion.failed"], secrets)
+					gate.next(1, nil)
+					send(t, "notion", "after the stop", "succeeded", "")
+				})
+				for provider, refusal := range map[string]http.HandlerFunc{
+					"microsoft_graph": answerRenewal(401, "", "", `{"error":"invalid_client"}`),
+					"notion":          answerRenewal(400, "", "", `{"error":"invalid_grant"}`),
+					"github":          answerRenewal(404, "", "", `{"message":"Not Found"}`),
+				} {
+					t.Run(provider+" refusal", func(t *testing.T) {
+						gate.next(1, refusal)
+						send(t, provider, "refused", "failed", "platform.authentication_required")
+						status(t, provider, "refresh_failed")
+						before := gate.count()
+						send(t, provider, "after the refusal", "failed", "platform.authentication_required")
+						if gate.count() != before {
+							t.Fatal("a refused login was renewed again")
+						}
+					})
+				}
+				t.Logf("renewals: %s", time.Since(renewals))
 			})
 			var diagnosis goldenDiagnosis
 			if err := process.rpc.call(ctx, "run.diagnose", map[string]any{"run_id": runID}, &diagnosis); err != nil {
@@ -279,14 +425,15 @@ func waitConnectorPublicResult(t *testing.T, process *releaseServeProcess, runID
 	defer cancel()
 	var found goldenEvent
 	err := pollReleaseCondition(ctx, 10*time.Millisecond, func() (bool, error) {
-		events, err := listGoldenEvents(ctx, process.rpc, runID)
-		if err != nil {
+		var page struct {
+			Events []goldenEvent `json:"events"`
+		}
+		if err := process.rpc.call(ctx, "event.list", map[string]any{"filter": map[string]any{"run_id": runID, "event_name": name}}, &page); err != nil {
 			return false, err
 		}
-		seen := 0
-		for _, event := range events {
-			if event.EventName == name {
-				seen++
+		seen := len(page.Events)
+		for _, event := range page.Events {
+			if event.CreatedAt.After(found.CreatedAt) {
 				found = event
 			}
 		}
@@ -545,10 +692,75 @@ func TestEmbeddedConnectorPublicationSnapshotRetainsEveryNonDiagnosticEvent(t *t
 	}
 }
 
+// renewalGate stands in front of the providers. It can refuse the next calls
+// with 401 and answer the next renewal in their place.
+type renewalGate struct {
+	refused chan struct{}
+
+	mu       sync.Mutex
+	refuse   int
+	answer   http.HandlerFunc
+	renewals int
+}
+
+func (g *renewalGate) front(t *testing.T, target string) string {
+	address, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := httputil.NewSingleHostReverseProxy(address)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		answer := http.HandlerFunc(provider.ServeHTTP)
+		if strings.HasSuffix(r.URL.Path, "/token") || strings.HasSuffix(r.URL.Path, "/access_tokens") {
+			g.renewals++
+			if g.answer != nil {
+				answer, g.answer = g.answer, nil
+			}
+		} else if g.refuse > 0 {
+			g.refuse--
+			answer = func(w http.ResponseWriter, r *http.Request) {
+				answerRenewal(401, "", "", `{"message":"token expired"}`)(w, r)
+				g.refused <- struct{}{}
+			}
+		}
+		g.mu.Unlock()
+		answer(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func (g *renewalGate) next(refuse int, answer http.HandlerFunc) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for len(g.refused) > 0 {
+		<-g.refused
+	}
+	g.refuse, g.answer = refuse, answer
+}
+
+func (g *renewalGate) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.renewals
+}
+
+func answerRenewal(status int, header, value, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if header != "" {
+			w.Header().Set(header, value)
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
 func writeConnectorPublicSource(t *testing.T, root string, endpoints map[string]string, githubInput map[string]any, command func(string, ...string) string) {
 	t.Helper()
 	writeReleaseFile(t, filepath.Join(root, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
-	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [slack.requested, notion.requested, microsoft_graph.requested, github.requested, inbound.github.issue_opened, inbound.slack.app_mention]\n")
+	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [slack.requested, notion.requested, microsoft_graph.requested, microsoft_graph_second.requested, github.requested, inbound.github.issue_opened, inbound.slack.app_mention]\n")
 	inputs := map[string]any{}
 	nodes := map[string]any{}
 	literal := func(value any) *yaml.Node {
@@ -602,6 +814,8 @@ func writeConnectorPublicSource(t *testing.T, root string, endpoints map[string]
 		}
 		writeReleaseFile(t, path, string(raw))
 	}
+	inputs["microsoft_graph_second.requested"] = map[string]any{"text": "text"}
+	nodes["microsoft_graph-second-worker"] = map[string]any{"microsoft_graph_second.requested": map[string]any{"activity": map[string]any{"id": "send_microsoft_graph_second", "tool": "microsoft_graph.send_mail", "input": activities["microsoft_graph"].input}}}
 	nodes["github-webhook-worker"] = map[string]any{"inbound.github.issue_opened": map[string]any{"activity": map[string]any{"id": "send_github_webhook", "tool": "github.create_issue", "input": githubValues}}}
 	// The shipped raw body is opaque JSON; acknowledge its typed delivery ID without selecting body members.
 	nodes["slack-webhook-worker"] = map[string]any{"inbound.slack.app_mention": map[string]any{"activity": map[string]any{"id": "send_slack_webhook", "tool": "slack.post_message", "input": map[string]any{"channel": literal("C-INBOUND"), "text": "payload.provider_event_id"}}}}
