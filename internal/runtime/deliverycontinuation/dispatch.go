@@ -3,6 +3,7 @@ package deliverycontinuation
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // DispatchDisposition closes the process-local result of re-entering one
@@ -15,7 +16,11 @@ const (
 	DispatchDeferred
 	DispatchFatal
 	DispatchAlreadyOwned
+	DispatchTransferredOpen
 )
+
+// OpenStepPause spaces the takes of a node step that comes back unsettled.
+const OpenStepPause = time.Second
 
 // DispatchWakeAuthority identifies the already-live owner whose committed
 // transition will wake a deferred continuation. It is not retry authority.
@@ -62,6 +67,12 @@ func Transferred() DispatchResult {
 	return DispatchResult{disposition: DispatchTransferred}
 }
 
+// TransferredOpen reports a claimed step that came back unsettled. No look takes
+// it before OpenStepPause has passed since the end of its dispatch.
+func TransferredOpen() DispatchResult {
+	return DispatchResult{disposition: DispatchTransferredOpen}
+}
+
 func AlreadyOwned() DispatchResult {
 	return DispatchResult{disposition: DispatchAlreadyOwned}
 }
@@ -87,7 +98,7 @@ func (r DispatchResult) Failure() error                       { return r.err }
 
 func (r DispatchResult) Validate() error {
 	switch r.disposition {
-	case DispatchTransferred, DispatchTerminal, DispatchAlreadyOwned:
+	case DispatchTransferred, DispatchTerminal, DispatchAlreadyOwned, DispatchTransferredOpen:
 		if r.wake != 0 || r.err != nil {
 			return errors.New("settled delivery continuation dispatch result carries extra authority")
 		}

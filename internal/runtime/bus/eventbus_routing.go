@@ -919,12 +919,9 @@ func (eb *EventBus) DispatchDeliveryContinuation(ctx context.Context, evt events
 	return runtimedeliverycontinuation.Deferred(runtimedeliverycontinuation.DispatchWakeInternalSubscriptionLifecycle)
 }
 
-// openNodeStepRetryDelay spaces the takes of a node step whose claim failed.
-const openNodeStepRetryDelay = time.Second
-
-// openNodeStep keeps a node step that was not settled with its coordinator. A
-// claimed step wakes when its claim expires, which the signalled scan arms. An
-// unclaimed one is taken again after a short delay.
+// openNodeStep keeps a node step that was not settled with its coordinator, which
+// looks at it after a short delay. An unclaimed step is taken again then, a claimed
+// one when its claim expires.
 func (eb *EventBus) openNodeStep(ctx context.Context, guard *worklifetime.DeliveryCarrierGuard) runtimedeliverycontinuation.DispatchResult {
 	owner := eb.DeliveryContinuationOwner()
 	if owner == nil {
@@ -936,12 +933,11 @@ func (eb *EventBus) openNodeStep(ctx context.Context, guard *worklifetime.Delive
 	case err != nil:
 		return runtimedeliverycontinuation.Fatal(fmt.Errorf("return the continuation of an open node step: %w", err))
 	case resolution == worklifetime.DeliveryContinuationConsumed:
-		owner.Signal()
-		return runtimedeliverycontinuation.Transferred()
+		return runtimedeliverycontinuation.TransferredOpen()
 	case ctx.Err() != nil:
 		return runtimedeliverycontinuation.Fatal(ctx.Err())
 	case resolution == worklifetime.DeliveryContinuationReturned:
-		time.AfterFunc(openNodeStepRetryDelay, owner.Signal)
+		time.AfterFunc(runtimedeliverycontinuation.OpenStepPause, owner.Signal)
 		return runtimedeliverycontinuation.Deferred(runtimedeliverycontinuation.DispatchWakeDeliveryLifecycle)
 	}
 	return runtimedeliverycontinuation.Fatal(errors.New("open node step returned an invalid continuation resolution"))

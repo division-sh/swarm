@@ -94,6 +94,7 @@ type Coordinator struct {
 	mu            sync.Mutex
 	entries       map[string]entry
 	reserved      map[string]struct{}
+	paused        map[string]struct{} // open steps no look takes yet; they hold no place in reserved
 	started       bool
 	retired       bool
 	wake          chan struct{}
@@ -191,7 +192,7 @@ func newCoordinator(
 	return &Coordinator{
 		store: store, authority: authority, workOwner: workOwner, dispatcher: dispatcher, report: report,
 		workerLimit: workerLimit,
-		entries:     make(map[string]entry), reserved: make(map[string]struct{}),
+		entries:     make(map[string]entry), reserved: make(map[string]struct{}), paused: make(map[string]struct{}),
 		wake: make(chan struct{}, 1), sync: make(chan synchronizationRequest), done: make(chan struct{}),
 		jobs:            make(chan dispatchJob, dispatchCapacity),
 		admissionClosed: make(chan struct{}),
@@ -580,6 +581,7 @@ func (c *Coordinator) DispatchPublished(event events.Event, routes []events.Deli
 			defer c.workers.Done()
 			disposition, err := c.dispatchAttempt(job.lease.Context(), job)
 			c.mu.Lock()
+			c.pauseOpenStepLocked(job.deliveryID, disposition)
 			wake := c.dispatchResultWakeLocked(err, disposition == DispatchDeferred, job.wakeVersion)
 			delete(c.dispatchFailures, job.lease)
 			reporting := c.reportingStop
@@ -856,7 +858,7 @@ func (c *Coordinator) dispatchAttempt(ctx context.Context, job dispatchJob) (Dis
 	} else {
 		disposition = result.Disposition()
 		switch disposition {
-		case DispatchTransferred, DispatchAlreadyOwned, DispatchDeferred:
+		case DispatchTransferred, DispatchTransferredOpen, DispatchAlreadyOwned, DispatchDeferred:
 		case DispatchTerminal:
 			err = c.releaseTerminal(job.deliveryID)
 		case DispatchFatal:
@@ -889,6 +891,7 @@ func (c *Coordinator) completeDispatchWithWake(deliveryID string, err error, dis
 	c.mu.Lock()
 	_, reserved := c.reserved[deliveryID]
 	delete(c.reserved, deliveryID)
+	c.pauseOpenStepLocked(deliveryID, disposition)
 	wake := c.dispatchResultWakeLocked(err, disposition == DispatchDeferred, wakeVersion)
 	if len(lease) != 0 {
 		delete(c.dispatchFailures, lease[0])
@@ -906,6 +909,27 @@ func (c *Coordinator) completeDispatchWithWake(deliveryID string, err error, dis
 	if wake {
 		c.notify()
 	}
+}
+
+func (c *Coordinator) heldBackLocked(deliveryID string) bool {
+	_, reserved := c.reserved[deliveryID]
+	_, paused := c.paused[deliveryID]
+	return reserved || paused
+}
+
+// pauseOpenStepLocked holds an open step back after its dispatch has ended, so
+// that no look takes it at once, and then asks for the look that does.
+func (c *Coordinator) pauseOpenStepLocked(deliveryID string, disposition DispatchDisposition) {
+	if disposition != DispatchTransferredOpen {
+		return
+	}
+	c.paused[deliveryID] = struct{}{}
+	time.AfterFunc(OpenStepPause, func() {
+		c.mu.Lock()
+		delete(c.paused, deliveryID)
+		c.mu.Unlock()
+		c.Signal()
+	})
 }
 
 func (c *Coordinator) signalFailure(ctx context.Context, err error, report bool) {
@@ -938,7 +962,7 @@ func (c *Coordinator) schedule(ctx context.Context, item runtimedelivery.Continu
 	if c.workerFailure != nil {
 		return c.workerFailure
 	}
-	if _, exists := c.reserved[item.DeliveryID]; exists {
+	if c.heldBackLocked(item.DeliveryID) {
 		return nil
 	}
 	if len(c.reserved) == dispatchCapacity {
@@ -1149,7 +1173,7 @@ func (c *Coordinator) observe(deliveryID string) error {
 func (c *Coordinator) reclaimAttempt(deliveryID string, observed entry) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, reserved := c.reserved[deliveryID]; reserved {
+	if c.heldBackLocked(deliveryID) {
 		return false
 	}
 	if current, exists := c.entries[deliveryID]; exists && current == observed && observed.state == ownershipAttempt {

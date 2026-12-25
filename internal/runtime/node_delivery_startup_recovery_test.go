@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1001,10 +1002,37 @@ func (s *renewalTrackingDeliveryStore) RenewClaim(ctx context.Context, claim run
 	return s.Store.RenewClaim(ctx, claim)
 }
 
+type nodeDeliveryBus interface {
+	runtimedeliverycontinuation.Dispatcher
+	SetDeliveryAuthority(runtimedelivery.ExecutionAuthority) error
+	SetDeliveryContinuationOwner(runtimebus.DeliveryContinuationOwner) error
+}
+
+// lookFirstBus ends the first dispatch only after the pause of an open step and
+// every look asked for by then.
+type lookFirstBus struct {
+	*runtimebus.EventBus
+	held sync.Once
+}
+
+func (b *lookFirstBus) DispatchDeliveryContinuation(ctx context.Context, event events.Event, route events.DeliveryRoute) runtimedeliverycontinuation.DispatchResult {
+	result := b.EventBus.DispatchDeliveryContinuation(ctx, event, route)
+	b.held.Do(func() {
+		time.Sleep(runtimedeliverycontinuation.OpenStepPause + 100*time.Millisecond)
+		coordinator := b.DeliveryContinuationOwner().(*runtimedeliverycontinuation.Coordinator)
+		for range 8 { // A look on request may come before a pending one.
+			if coordinator.Synchronize(ctx) != nil {
+				break
+			}
+		}
+	})
+	return result
+}
+
 func startNodeDeliveryContinuation(
 	t *testing.T,
 	ctx context.Context,
-	eventBus *runtimebus.EventBus,
+	eventBus nodeDeliveryBus,
 	selected runtimedelivery.Store,
 	workOwner worklifetime.Occurrence,
 	eventID string,
@@ -1250,7 +1278,7 @@ func TestOpenNodeStepIsTakenAgainWhileServing(t *testing.T) {
 					runtimepipelineobligation.ScopeSubscribed, storetest.AcknowledgedPipelineDisposition(),
 				)
 
-				startNodeDeliveryContinuation(t, ctx, bus, deliveryOwner, workOwner, eventID, route)
+				startNodeDeliveryContinuation(t, ctx, &lookFirstBus{EventBus: bus}, deliveryOwner, workOwner, eventID, route)
 				proof, err := selected.ProveHandoff(ctx, eventID, route)
 				if err != nil {
 					t.Fatal(err)

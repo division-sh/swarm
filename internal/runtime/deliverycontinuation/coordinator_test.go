@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/division-sh/swarm/internal/events"
@@ -552,6 +553,65 @@ func TestCoordinatorCapacityBoundedScanResumesNextPage(t *testing.T) {
 		}
 		c.completeDispatchWithWake(job.deliveryID, nil, DispatchTransferred, 0)
 	}
+}
+
+func TestOpenStepsPauseWithoutHoldingUpOthers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		authority, owner, cleanup := coordinatorTestAuthorityAndOwner(t)
+		defer cleanup()
+		route := coordinatorTestAgentRoute(t, "agent-a")
+		page := runtimedelivery.ContinuationPage{Exhausted: true}
+		for i := range dispatchCapacity + 1 {
+			event := coordinatorTestEvent(fmt.Sprintf("open-%d", i))
+			id, err := runtimedelivery.DeliveryID(event.ID(), route)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page.Items = append(page.Items, runtimedelivery.ContinuationItem{
+				DeliveryID: id, Event: event, Disposition: runtimedelivery.ClaimReclaimable,
+				Snapshot: runtimedelivery.Snapshot{DeliveryID: id, Route: route, Status: runtimedelivery.StatusInProgress, Authority: authority},
+			})
+		}
+		store := &coordinatorTestStore{pages: []runtimedelivery.ContinuationPage{page, page, page}}
+		c, err := New(store, authority, owner, &coordinatorTestDispatcher{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// look takes what it can, and each step comes back open.
+		look := func() (taken []string) {
+			if _, _, err := c.scan(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+			for len(c.jobs) > 0 {
+				job := <-c.jobs
+				if err := job.lease.Done(); err != nil {
+					t.Fatal(err)
+				}
+				taken = append(taken, job.deliveryID)
+			}
+			for _, id := range taken {
+				c.completeDispatchWithWake(id, nil, DispatchTransferredOpen, 0)
+			}
+			return taken
+		}
+		if got := look(); len(got) != dispatchCapacity {
+			t.Fatalf("first look took %d steps", len(got))
+		}
+		if got := look(); len(got) != 1 || got[0] != page.Items[dispatchCapacity].DeliveryID {
+			t.Fatalf("beside a full number of paused steps a look took %v", got)
+		}
+		select {
+		case <-c.wake:
+		default:
+		}
+		// The pause outlives the coordinator without holding up its end.
+		c.BeginRetirement()
+		time.Sleep(OpenStepPause)
+		synctest.Wait()
+		if len(c.paused) != 0 || len(c.reserved) != 0 || len(c.wake) != 1 {
+			t.Fatalf("after the pause: paused=%d reserved=%d wakes=%d", len(c.paused), len(c.reserved), len(c.wake))
+		}
+	})
 }
 
 func TestDeferredDispatchRechecksSignalConsumedBeforeCarrierReturn(t *testing.T) {
