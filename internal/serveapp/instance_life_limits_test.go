@@ -40,7 +40,7 @@ order.join: {_key: key, key: text, members: [text]}
 order.arrived: {_key: key, key: text, member: text, value: text}
 order.node: {_key: key, key: text}
 order.call: {_key: key, key: text}
-order.observer.requested: {_key: key, key: text, deadline_at: text?}
+order.observer.requested: {_key: key, key: text, deadline_at: 'text?'}
 order.close: {_key: key, key: text}
 `,
 			"chat/worker/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
