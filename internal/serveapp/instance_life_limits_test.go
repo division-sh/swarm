@@ -15,9 +15,9 @@ import (
 	"github.com/division-sh/swarm/internal/servedparity"
 )
 
-func proveInstanceLifeLimitsAndDecisions(t *testing.T, backend servedparity.Backend, pendingProposal bool) {
+func startInstanceLifeJourney(t *testing.T, backend servedparity.Backend, overrides map[string]string) (*channelOnboardingE2EHarness, string) {
 	t.Helper()
-	h, hash := startChannelAnchorPublicJourney(t, backend, "life-token", false, 0, func(opts *cliapp.ServeOptions) {
+	return startChannelAnchorPublicJourney(t, backend, "life-token", false, 0, func(opts *cliapp.ServeOptions) {
 		for path, content := range map[string]string{
 			"schema.yaml": `stages: []
 inputs: [order.review, order.emit, order.join, order.arrived, order.node, order.call, order.observer.requested, order.close, work.requested, observer.requested, effect.requested]
@@ -114,6 +114,12 @@ stages:
       on_deadline: {advances_to: timedout}
 `,
 		} {
+			if override, ok := overrides[path]; ok {
+				if override == "" {
+					continue
+				}
+				content = override
+			}
 			if path == "events.yaml" {
 				raw, err := os.ReadFile(filepath.Join(opts.SourceRoot, path))
 				if err != nil {
@@ -124,6 +130,31 @@ stages:
 			writeWorkflowValidationFixtureFile(t, filepath.Join(opts.SourceRoot, path), content)
 		}
 	})
+}
+
+func postLifeReply(t *testing.T, h *channelOnboardingE2EHarness, card string, update int, text bool, label string) {
+	t.Helper()
+	message := waitChannelAnchorObservedReceipt(t, openChannelAnchorObservation(t, h), card)
+	token, found := telegramCallbackToken(h.provider.Delivery(message-1), label)
+	if !found {
+		t.Fatalf("no %s control", label)
+	}
+	from, chat := map[string]any{"id": 7000}, map[string]any{"id": 1001, "type": "private"}
+	payload := map[string]any{"update_id": update}
+	if text {
+		payload["message"] = map[string]any{"message_id": update, "from": from, "chat": chat,
+			"text": strings.ToLower(label), "reply_to_message": map[string]any{"message_id": message}}
+	} else {
+		payload["callback_query"] = map[string]any{"id": fmt.Sprintf("%s-%d", card, update), "from": from, "data": token,
+			"message": map[string]any{"message_id": message, "chat": chat}}
+	}
+	callback, signing, _ := h.provider.Registration()
+	postChannelTelegramOperatorUpdate(t, callback, signing, payload)
+}
+
+func proveInstanceLifeLimitsAndDecisions(t *testing.T, backend servedparity.Backend, pendingProposal bool) {
+	t.Helper()
+	h, hash := startInstanceLifeJourney(t, backend, nil)
 	run := requireServedLiveLandingRunID(t, h.rpcEndpoint(), hash, ".")
 	var entity string
 	stage := func(life int64, want string) string {
@@ -172,23 +203,7 @@ stages:
 		})
 	}
 	reply := func(card string, update int, text bool) {
-		t.Helper()
-		message := waitChannelAnchorObservedReceipt(t, openChannelAnchorObservation(t, h), card)
-		token, found := telegramCallbackToken(h.provider.Delivery(message-1), "Approve")
-		if !found {
-			t.Fatal("no approval control")
-		}
-		from, chat := map[string]any{"id": 7000}, map[string]any{"id": 1001, "type": "private"}
-		payload := map[string]any{"update_id": update}
-		if text {
-			payload["message"] = map[string]any{"message_id": update, "from": from, "chat": chat,
-				"text": "approve", "reply_to_message": map[string]any{"message_id": message}}
-		} else {
-			payload["callback_query"] = map[string]any{"id": fmt.Sprintf("%s-%d", card, update), "from": from, "data": token,
-				"message": map[string]any{"message_id": message, "chat": chat}}
-		}
-		callback, signing, _ := h.provider.Registration()
-		postChannelTelegramOperatorUpdate(t, callback, signing, payload)
+		postLifeReply(t, h, card, update, text, "Approve")
 	}
 	requireRefusal := func(card string, update int, text bool) {
 		t.Helper()
