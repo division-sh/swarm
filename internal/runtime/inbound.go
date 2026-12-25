@@ -46,6 +46,7 @@ type InboundTarget struct {
 	AdmissionPlan         providertriggers.InboundAdmissionPlan
 	registrationAdmission func(context.Context) error
 	storeOnly             bool
+	stored                func()
 }
 
 type InboundGateway struct {
@@ -529,6 +530,10 @@ func (g *InboundGateway) handleResolvedWebhook(w http.ResponseWriter, r *http.Re
 		logInboundRequiredFieldOmissions(g.logger, requestCtx, provider, delivery, record.Created)
 		writeJSON(w, http.StatusAccepted, inboundPublicationResponse("accepted", record, admitted.ProviderEventType()))
 		return
+	}
+	// A fork and a new customer of another flow don't wait for each other.
+	if target.stored != nil {
+		target.stored()
 	}
 	handoffCtx := pubCtx
 	if commitErr != nil {
