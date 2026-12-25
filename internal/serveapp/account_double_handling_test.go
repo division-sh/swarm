@@ -108,7 +108,7 @@ func proveOwnHandlingIsSlower(t *testing.T, backend, cleanUp string) {
 	}
 	// A clean-up that was over before the message was stored proves nothing: once more.
 	for try := 1; ; try++ {
-		text := fmt.Sprint("first ", try)
+		text := fmt.Sprintf("first_%d", try) // also the ID of the message
 		if cleanUp == "own_reconnect" {
 			before := customer.wire()
 			if err := before.Close(); err != nil {
@@ -182,7 +182,7 @@ func proveMissingCopyFails(t *testing.T, backend string, foreign bool) {
 		t.Fatal(err, process.output.String())
 	}
 	for len(peer.receipts) > 0 {
-		if receipt := <-peer.receipts; receipt.Attrs["id"] == "first" && receipt.Attrs["type"] == nil {
+		if receipt := <-peer.receipts; receipt.Attrs["id"] == "first" {
 			t.Fatal("a message without its stored copy was confirmed", receipt.Attrs)
 		}
 	}
