@@ -17,6 +17,7 @@ import (
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	runtimedelivery "github.com/division-sh/swarm/internal/runtime/deliverylifecycle"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/store/internal/backend/decisionpersistence"
 	eventrecordpostgres "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/postgres"
 	"github.com/google/uuid"
 )
@@ -700,6 +701,11 @@ func listOperatorRuntimeIncidents(ctx context.Context, db interface {
 		agg.item.Components = sortedStoreStringSet(agg.components)
 		out = append(out, agg.item)
 	}
+	calls, err := approvedCallIncidents(ctx, db, cutoff, opts)
+	if err != nil {
+		return operatorread.OperatorRuntimeIncidentListResult{}, err
+	}
+	out = append(out, calls...)
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].LastSeen.Equal(out[j].LastSeen) {
 			return out[i].LastSeen.After(out[j].LastSeen)
@@ -729,6 +735,38 @@ func listOperatorRuntimeIncidents(ctx context.Context, db interface {
 		out = []operatorread.OperatorRuntimeIncident{}
 	}
 	return operatorread.OperatorRuntimeIncidentListResult{Incidents: out, NextCursor: nextCursor}, nil
+}
+
+// approvedCallIncidents lists each approved call that failed, or may have gone
+// out, with its card and the way on. No log row carries them.
+func approvedCallIncidents(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, cutoff time.Time, opts operatorread.OperatorRuntimeIncidentListOptions) ([]operatorread.OperatorRuntimeIncident, error) {
+	const component, level = "activity-runtime", "error"
+	if opts.MCPOnly || (opts.Component != "" && opts.Component != component) || (opts.Level != "" && opts.Level != level) {
+		return nil, nil
+	}
+	failed, err := decisionpersistence.ListApprovedCallFailures(ctx, db, cutoff, opts.BundleHash)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]operatorread.OperatorRuntimeIncident, 0, len(failed))
+	for _, call := range failed {
+		message := "Approved call " + call.ActivityID
+		if call.State == "uncertain" {
+			message += ", outcome unknown"
+		}
+		message += ". " + call.Reason
+		if call.Unreceived {
+			message += " No step of the flow received " + call.ActivityID + ".failed, so nothing follows."
+		}
+		out = append(out, operatorread.OperatorRuntimeIncident{
+			IncidentID: operatorIncidentID("approved-call\x00" + call.CardID), FirstSeen: call.At, LastSeen: call.At, Count: 1,
+			Level: level, Component: component, ErrorCode: call.Code,
+			SampleMessage: message + " See the card: swarm mailbox view " + call.CardID, SampleLogIDs: []string{},
+		})
+	}
+	return out, nil
 }
 
 func operatorRuntimeLogFailureMessage(logEntry operatorread.OperatorRuntimeLogEntry) string {

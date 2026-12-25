@@ -35,6 +35,8 @@ type Double struct {
 	failCommandReadbackAfterWrite bool
 	registrationResponseBarrier   *responseBarrier
 	deliveryResponseBarrier       *responseBarrier
+	refuseDelivery                func(map[string]any) bool
+	refuseStatus                  int
 	editResponseBarrier           *responseBarrier
 	ackResponseBarrier            *responseBarrier
 	delayedLostEdit               *responseBarrier
@@ -303,6 +305,7 @@ func (p *Double) serveDelivery(w http.ResponseWriter, request *http.Request) {
 	messageID := len(p.deliveries)
 	loseResponse := p.loseNextDeliveryResponse
 	p.loseNextDeliveryResponse = false
+	refused, status := p.refuseDelivery != nil && p.refuseDelivery(payload), p.refuseStatus
 	barrier := p.deliveryResponseBarrier
 	if barrier != nil && barrier.match == nil {
 		p.deliveryResponseBarrier = nil
@@ -328,8 +331,12 @@ func (p *Double) serveDelivery(w http.ResponseWriter, request *http.Request) {
 		close(barrier.arrived)
 		<-barrier.release
 	}
-	if loseResponse {
+	if loseResponse || refused && status == 0 {
 		loseProviderResponse(w)
+		return
+	}
+	if refused {
+		http.Error(w, "private provider text", status)
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": messageID}})
@@ -677,6 +684,14 @@ func (p *Double) PauseNextDeliveryResponse() (<-chan struct{}, func()) {
 	barrier := newResponseBarrier()
 	p.deliveryResponseBarrier = barrier
 	return barrier.arrived, barrier.releaseResponse
+}
+
+// AnswerDeliveriesMatching answers these messages with the HTTP status after it
+// has them. Status 0 drops the connection.
+func (p *Double) AnswerDeliveriesMatching(match func(map[string]any) bool, status int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refuseDelivery, p.refuseStatus = match, status
 }
 
 func (p *Double) PauseDeliveryResponseMatching(match func(map[string]any) bool) (<-chan int, func()) {

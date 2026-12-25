@@ -178,24 +178,78 @@ func proposedEffectReadback(ctx context.Context, db decisionCardSQL, cardID stri
 	case decisioncard.ProposedEffectSuperseded:
 		dispatchState = "superseded"
 	}
-	query := `SELECT status, execution_mode FROM activity_attempts WHERE request_event_id = ?`
+	query := `SELECT status, execution_mode, failure FROM activity_attempts WHERE request_event_id = ?`
 	if postgres {
-		query = `SELECT status, execution_mode FROM activity_attempts WHERE request_event_id = $1::uuid`
+		query = `SELECT status, execution_mode, failure FROM activity_attempts WHERE request_event_id = $1::uuid`
 	}
-	var attemptState string
+	var attemptState, dispatchReason string
 	var attemptMode executionmode.Mode
-	if err := db.QueryRowContext(ctx, query, continuation.RequestEventID).Scan(&attemptState, &attemptMode); err == nil {
+	var failureJSON []byte
+	if err := db.QueryRowContext(ctx, query, continuation.RequestEventID).Scan(&attemptState, &attemptMode, &failureJSON); err == nil {
 		if attemptMode != continuation.ExecutionMode {
 			return decisioncard.ProposedEffectReadback{}, fmt.Errorf("proposed effect %s activity attempt execution mode %q conflicts with continuation mode %q", cardID, attemptMode, continuation.ExecutionMode)
 		}
 		dispatchState = strings.TrimSpace(attemptState)
+		if len(failureJSON) != 0 {
+			failure, err := runtimefailures.UnmarshalEnvelope(failureJSON)
+			if err != nil {
+				return decisioncard.ProposedEffectReadback{}, fmt.Errorf("decode failure of approved call %s: %w", cardID, err)
+			}
+			dispatchReason = decisioncard.DispatchReason(dispatchState, failure)
+		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return decisioncard.ProposedEffectReadback{}, err
 	}
 	return decisioncard.ProposedEffectReadback{
-		ContinuationState: continuation.State, DispatchState: dispatchState,
+		ContinuationState: continuation.State, DispatchState: dispatchState, DispatchReason: dispatchReason,
 		RequestEventID: continuation.RequestEventID, ActivityID: continuation.ActivityID,
 	}, nil
+}
+
+// ApprovedCallFailure is an approved call that failed or may have gone out.
+type ApprovedCallFailure struct {
+	CardID, ActivityID, State, Code, Reason string
+	At                                      time.Time
+	// Unreceived means the result was published and no one is to get it.
+	Unreceived bool
+}
+
+// ListApprovedCallFailures reads the calls ended since the cutoff.
+func ListApprovedCallFailures(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, cutoff time.Time, bundleHash string) (_ []ApprovedCallFailure, err error) {
+	rows, err := db.QueryContext(ctx, `SELECT CAST(p.card_id AS TEXT), a.activity_id, a.status, a.failure, a.completed_at,
+			EXISTS (SELECT 1 FROM event_receipts e WHERE e.event_id = a.result_event_id
+				AND e.subscriber_type = 'platform' AND e.subscriber_id = 'pipeline')
+			AND NOT EXISTS (SELECT 1 FROM event_deliveries d WHERE d.event_id = a.result_event_id)
+		FROM proposed_effect_continuations p
+		JOIN activity_attempts a ON a.request_event_id = p.request_event_id
+		JOIN runs r ON r.run_id = p.run_id
+		WHERE a.status IN ('failed', 'uncertain') AND a.completed_at >= $1 AND ($2 = '' OR r.bundle_hash = $2)`, cutoff, bundleHash)
+	if err != nil {
+		return nil, fmt.Errorf("list failed approved calls: %w", err)
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	var out []ApprovedCallFailure
+	for rows.Next() {
+		var item ApprovedCallFailure
+		var raw []byte
+		var at any
+		if err := rows.Scan(&item.CardID, &item.ActivityID, &item.State, &raw, &at, &item.Unreceived); err != nil {
+			return nil, err
+		}
+		failure, err := runtimefailures.UnmarshalEnvelope(raw)
+		if err != nil {
+			return nil, fmt.Errorf("decode failure of approved call %s: %w", item.CardID, err)
+		}
+		var present bool
+		if item.At, present, err = sqliteTimeValue(at); err != nil || !present {
+			return nil, fmt.Errorf("failed approved call %s requires its end: %w", item.CardID, err)
+		}
+		item.Code, item.Reason = failure.Detail.Code, decisioncard.DispatchReason(item.State, failure)
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 func loadProposedEffectContinuation(ctx context.Context, db decisionCardSQL, cardID string, postgres, forUpdate bool) (decisioncard.ProposedEffectContinuation, error) {

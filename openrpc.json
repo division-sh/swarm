@@ -12757,7 +12757,7 @@
     },
     {
       "name": "runtime.incidents",
-      "description": "Aggregated runtime incidents (errors and warnings grouped by error_code/component for triage). The optional bundle_hash filter is applied to source runtime-log rows before aggregation.",
+      "description": "Aggregated runtime incidents (errors and warnings grouped by error_code/component for triage). The optional bundle_hash filter is applied to source runtime-log rows before aggregation. Each approved call that failed or whose outcome is unknown is an incident of its own. It names the card, and says so if no step of the flow received the published failure event.",
       "params": [
         {
           "name": "bundle_hash",
@@ -22528,6 +22528,10 @@
               "outcome_dispatched",
               "superseded"
             ],
+            "type": "string"
+          },
+          "dispatch_reason": {
+            "description": "Why a failed or uncertain call ended so, by failure code and HTTP status only.",
             "type": "string"
           },
           "dispatch_state": {

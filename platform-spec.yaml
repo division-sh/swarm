@@ -5030,6 +5030,12 @@ handler_specification:
           event-name normalization.
         success_payload: activity_id, tool, result. The result field is shaped by the tool output_schema.
         failure_payload: activity_id, tool, failure (required platform.failure/v1 envelope).
+        unreadable_answer: >
+          An error status decides by itself, whatever the body is. A 2xx answer that Swarm cannot read, or that does not show
+          whether the call worked, is platform.outcome_uncertain and not retryable, as after a cut connection. That covers
+          malformed JSON, a response_success field that is missing or has another JSON type than the declared value, an empty
+          answer where a field is needed, and other fields that do not fit the declared result. An answer that itself says no
+          stays a platform.connector_failure. With http_status_2xx, plain text is an answer that Swarm can read.
       generated_approval_events:
         naming: <flow>.<activity_id>.revision_requested and <flow>.<activity_id>.rejected.
         materialization: >
@@ -34224,6 +34230,7 @@ api_specification:
         properties:
           continuation_state: {type: string, enum: [pending, decision_committed, request_released, outcome_dispatched, superseded]}
           dispatch_state: {type: string, enum: [held, release_pending, released, not_dispatched, superseded, started, succeeded, failed, uncertain]}
+          dispatch_reason: {type: string, description: "Why a failed or uncertain call ended so, by failure code and HTTP status only."}
           request_event_id: {$ref: '#/components/schemas/OpaqueId'}
           activity_id: {type: string}
       DecisionCard:
@@ -41231,7 +41238,8 @@ api_specification:
     runtime.incidents:
       tier: should_have
       description: Aggregated runtime incidents (errors and warnings grouped by error_code/component for triage). The optional
-        bundle_hash filter is applied to source runtime-log rows before aggregation.
+        bundle_hash filter is applied to source runtime-log rows before aggregation. Each approved call that failed or whose
+        outcome is unknown is an incident of its own. It names the card, and says so if no step of the flow received the published failure event.
       scope:
         required:
         - read:runtime

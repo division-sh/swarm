@@ -493,7 +493,7 @@ func cardDraftPrompt(card decisioncard.Card, prompt DraftPrompt) (any, string, e
 	return promptInput, line, nil
 }
 
-func FreezeCard(card decisioncard.Card, revision int64, dispatchState string, audience Audience, prompt DraftPrompt) (Frozen, error) {
+func FreezeCard(card decisioncard.Card, revision int64, dispatchLine string, audience Audience, prompt DraftPrompt) (Frozen, error) {
 	if err := audience.Validate(); err != nil {
 		return Frozen{}, err
 	}
@@ -504,10 +504,10 @@ func FreezeCard(card decisioncard.Card, revision int64, dispatchState string, au
 		return Frozen{}, fmt.Errorf("channel card render requires canonical change sequence")
 	}
 	if card.Anchor.Kind() == decisioncard.AnchorKindProposedEffect {
-		if strings.TrimSpace(dispatchState) == "" {
+		if strings.TrimSpace(dispatchLine) == "" {
 			return Frozen{}, fmt.Errorf("proposed-effect render requires independent dispatch state")
 		}
-	} else if dispatchState != "" {
+	} else if dispatchLine != "" {
 		return Frozen{}, fmt.Errorf("non-effect card cannot carry dispatch state")
 	}
 	scope, err := card.Anchor.Scope()
@@ -542,8 +542,8 @@ func FreezeCard(card decisioncard.Card, revision int64, dispatchState string, au
 	}
 	lines = append(lines, "Context: "+string(contextJSON))
 	lines = append(lines, cardDecisionLines(card)...)
-	if dispatchState != "" {
-		lines = append(lines, "Dispatch: "+dispatchState)
+	if dispatchLine != "" {
+		lines = append(lines, dispatchLine)
 	}
 	promptInput, promptLine, err := cardDraftPrompt(card, prompt)
 	if err != nil {
@@ -572,7 +572,7 @@ func FreezeCard(card decisioncard.Card, revision int64, dispatchState string, au
 		"source_revision": revision, "audience": audienceProjection(audience),
 		"card_content_hash": card.CardContentHash, "decision_schema_hash": card.DecisionSchemaHash,
 		"status": card.Status, "anchor_kind": card.Anchor.Kind(), "scope": scope,
-		"dispatch_state": dispatchState, "full_text": fullText, "choices": choicesProjection(choices),
+		"dispatch_state": dispatchLine, "full_text": fullText, "choices": choicesProjection(choices),
 	}
 	if promptInput != nil {
 		input["draft_prompt"] = promptInput

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -335,17 +336,57 @@ func TestChannelDeliveryReconciliationActivityDispatchPublicJourney(t *testing.T
 	}
 }
 
+// The card in the chat says in one line why the approved message didn't go out.
+func TestApprovedCallFailureOnChatCardBothStores(t *testing.T) {
+	for _, backend := range servedparity.RequiredBackends {
+		t.Run(string(backend), func(t *testing.T) {
+			h, hash := startChannelAnchorPublicJourney(t, backend, "failed-call-token", false, 0, nil)
+			reader := openChannelAnchorObservation(t, h)
+			run := seedServedPublicationRun(t, h.runtime)
+			for status, line := range map[int]string{
+				http.StatusInternalServerError: "Failed: the provider answered with an error (HTTP 500).",
+				0:                              "Not known whether it was sent: the connection broke off after the message had gone out. Check with the recipient before sending it again.",
+			} {
+				h.provider.AnswerDeliveriesMatching(func(message map[string]any) bool {
+					return message["text"] == "review" && fmt.Sprint(message["chat_id"]) == "42"
+				}, status)
+				key := fmt.Sprintf("failed-call-%d", status)
+				seed := requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
+					"event_name": "work.requested", "bundle_hash": hash, "run_id": run, "payload": map[string]any{"seed": true}, "idempotency_key": key,
+				})
+				requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
+					"event_name": "effect.requested", "run_id": run, "source_event_id": seed.EventID, "payload": map[string]any{"seed": true}, "idempotency_key": key + "-effect",
+				})
+				cardID := waitChannelPublicCard(t, h, run, decisioncard.AnchorKindProposedEffect, "chat/reviews")
+				messageID := waitChannelAnchorObservedReceipt(t, reader, cardID)
+				registeredChannelMailboxCLI(t, h, true, "decide", cardID, "approve")
+				waitChannelAnchorEdit(t, h, messageID, "\n"+line+"\n")
+				for _, edit := range h.provider.Edits() {
+					if strings.Contains(fmt.Sprint(edit["text"]), "private provider text") {
+						t.Fatal("the card shows the provider's own text")
+					}
+				}
+			}
+		})
+	}
+}
+
 func waitChannelAnchorDispatchEdit(t *testing.T, h *channelOnboardingE2EHarness, messageID int, dispatch string) {
+	t.Helper()
+	waitChannelAnchorEdit(t, h, messageID, "Dispatch: "+dispatch)
+}
+
+func waitChannelAnchorEdit(t *testing.T, h *channelOnboardingE2EHarness, messageID int, text string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		for _, edit := range h.provider.Edits() {
-			if fmt.Sprint(edit["message_id"]) == fmt.Sprint(messageID) && strings.Contains(fmt.Sprint(edit["text"]), "Dispatch: "+dispatch) {
+			if fmt.Sprint(edit["message_id"]) == fmt.Sprint(messageID) && strings.Contains(fmt.Sprint(edit["text"]), text) {
 				return
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("actual receipt did not reflect dispatch %s: %v", dispatch, h.provider.Edits())
+			t.Fatalf("actual receipt did not say %q: %v", text, h.provider.Edits())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
