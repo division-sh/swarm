@@ -18,6 +18,7 @@ import (
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
+	"github.com/division-sh/swarm/internal/runtime/core/agentidentitytest"
 	runtimepinrouting "github.com/division-sh/swarm/internal/runtime/core/pinrouting"
 	runtimeprovideroutput "github.com/division-sh/swarm/internal/runtime/core/provideroutput"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
@@ -184,23 +185,35 @@ func TestPrepareInboundDeliveryBatchAcceptsOnlyExactCurrentProviderOutputAuthori
 				}
 			})
 		}
-		replay := eventtest.ReplayForProducerWithRoutingSource(
-			eventtest.UUID("provider-replay-"+original.ID()), original.Type(), original.Producer(),
-			original.TaskID(), original.Payload(), original.ChainDepth(),
-			events.EventLineage{RunID: original.RunID(), ParentEventID: original.ID(), ExecutionMode: original.ExecutionMode()},
-			original.Envelope(), original.RoutingSource(), original.CreatedAt().Add(time.Second),
-		)
+		route := events.DeliveryRoute{
+			Recipient:     events.MustAgentDeliveryRecipient("listener"),
+			AgentIdentity: agentidentitytest.RootDeclaredForRun(t, original.RunID(), "listener", "provider-replay"),
+		}
+		replay, selection := recordedReplaySelectionForTest(t, original, []events.DeliveryRoute{route})
 		admitted, err := events.AdmitForPersistence(replay, events.AdmissionOptions{RequirePersistentUUIDIdentity: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		replayCommand := unsealed
 		replayCommand.Commit.Event = admitted
+		replayCommand.Commit.recordedReplay = selection
+		replayCommand.Commit.DeliveryRoutes = selection.Routes()
+		replayCommand.Commit.RouteSettlement, err = events.NewDeliverySettlement(events.EventWriteNormalPublication, newRoutePlan(replay).ConnectEvaluation)
+		if err != nil {
+			t.Fatal(err)
+		}
 		replayCommand.Activations = nil
 		replayCommand.StageFeedback = nil
 		if err := replayCommand.Validate(); err != nil {
 			t.Fatalf("recorded replay keeps provider provenance without becoming fresh input: %v", err)
 		}
+		t.Run(string(original.Type())+"/replay_without_selected_delivery", func(t *testing.T) {
+			missing := replayCommand
+			missing.Commit.recordedReplay = unsealed.Commit.recordedReplay
+			if err := missing.Validate(); err == nil || !strings.Contains(err.Error(), "replay publication changed its original event") {
+				t.Fatalf("replay without a recorded original delivery: %v", err)
+			}
+		})
 		replayCommand.Commit.inbound = command.Commit.inbound
 		if err := replayCommand.Validate(); err == nil {
 			t.Fatal("replay repurposed an original inbound output seal")
