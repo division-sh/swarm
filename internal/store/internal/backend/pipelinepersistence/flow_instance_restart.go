@@ -101,7 +101,7 @@ func commitFlowInstanceRestart(ctx context.Context, tx *sql.Tx, attempt *mutatio
 func replayCommittedInstanceLifeRestart(ctx context.Context, tx *sql.Tx, attempt *mutationprotocol.Attempt, store eventCommitTxStore, postgres bool, plan pipeline.FlowInstanceActivationPlan, record pipeline.FlowInstanceActivationRecord, actors []manager.AgentLifecycleState, currentLife int64) (bool, pipeline.CommittedWorkflowLifecycleMutation, []pipeline.InstanceRestartedAgent, error) {
 	var empty pipeline.CommittedWorkflowLifecycleMutation
 	if currentLife == record.State.Life {
-		equal, err := committedInstanceLifeRestartEqual(ctx, tx, record)
+		equal, err := committedInstanceLifeRestartEqual(ctx, tx, record, &plan.Lifecycle)
 		if err != nil {
 			return false, empty, nil, err
 		}
@@ -117,7 +117,7 @@ func replayCommittedInstanceLifeRestart(ctx context.Context, tx *sql.Tx, attempt
 	return false, empty, nil, pipeline.InstanceRestarted(record.Identity, plan.Restart.Life, currentLife)
 }
 
-func committedInstanceLifeRestartEqual(ctx context.Context, tx *sql.Tx, record pipeline.FlowInstanceActivationRecord) (bool, error) {
+func committedInstanceLifeRestartEqual(ctx context.Context, tx *sql.Tx, record pipeline.FlowInstanceActivationRecord, lifecycle *pipeline.WorkflowLifecycleMutationPlan) (bool, error) {
 	metadata, projection, found, err := runforkrevision.ReadEntityLife(ctx, tx, record.Identity.RunID, record.EntityID, record.State.Life, true)
 	if err != nil || !found {
 		return false, err
@@ -130,6 +130,11 @@ func committedInstanceLifeRestartEqual(ctx context.Context, tx *sql.Tx, record p
 		!metadata.CreatedAt.Equal(record.CreatedAt) || !metadata.EnteredStateAt.Equal(record.EnteredStageAt) ||
 		!metadata.UpdatedAt.Equal(record.State.UpdatedAt) || !workflowCommitJSONEqual(metadata.FlowConfig, record.Config) {
 		return false, nil
+	}
+	if lifecycle.StageEntry != nil && len(lifecycle.Schedules) != 0 {
+		if _, err := armEntryJoins(&record.State, lifecycle, time.Time{}, projection.Accumulator); err != nil {
+			return false, err
+		}
 	}
 	want, err := workflowEngineStateProjection(record.State)
 	if err != nil {

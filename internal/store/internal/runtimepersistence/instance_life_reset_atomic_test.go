@@ -42,6 +42,50 @@ import (
 
 func TestInstanceLifeResetCommitBeforeFinalizeReplayBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend+"/initial_join", func(t *testing.T) {
+			f, first := newWorkflowTargetConstructionFixtureDocuments(t, backend, true, map[string]string{
+				"review/events.yaml": "review.created: {account_id: text}\nfinish.requested:\ntimer.elapsed:\ntask.started:\narrived: {member: text, value: text}\n",
+				"review/nodes.yaml": `progress:
+  finish.requested: {advances_to: done}
+  arrived:
+    join:
+      stage: active
+      members: {count: 1, by: payload.member}
+      output: payload.value
+      deadline: {after: 1h, from: stage_entry}
+      on_complete: {advances_to: done}
+      on_deadline: {advances_to: done}
+`,
+			})
+			committer := agentFixtureFlowActivationCommitter{store: f.store}
+			// This fixture exercises native commits, not the process wakeup owner.
+			if _, err := committer.CommitFlowInstanceActivation(f.ctx, first); err != nil {
+				t.Fatal(err)
+			}
+			finishNativeResetLife(t, f, first)
+			reset := prepareNativeResetPlan(t, f, first)
+			before := time.Now().UTC()
+			committed, err := committer.CommitFlowInstanceActivation(f.ctx, reset)
+			if err != nil || len(committed.Lifecycle.GenericScheduleActivations) != 1 {
+				t.Fatalf("commit initial join: %d schedules, %v", len(committed.Lifecycle.GenericScheduleActivations), err)
+			}
+			arm := committed.Lifecycle.GenericScheduleActivations[0]
+			if arm.InitialDueAt.Before(before.Add(time.Hour)) || arm.InitialDueAt.After(time.Now().UTC().Add(time.Hour)) {
+				t.Fatalf("wrong initial deadline: %s", arm.InitialDueAt)
+			}
+			snapshot := snapshotForkHistoricalExecutionTables(t, f.db, backend == "postgres")
+			replay, err := committer.CommitFlowInstanceActivation(f.ctx, reset)
+			if err != nil || !reflect.DeepEqual(replay.Lifecycle.GenericScheduleActivations, committed.Lifecycle.GenericScheduleActivations) {
+				t.Fatalf("replay initial join: %+v %v", replay.Lifecycle.GenericScheduleActivations, err)
+			}
+			reset.Lifecycle.Schedules[0].Command.Due.Absolute = arm.InitialDueAt.Add(time.Minute)
+			if _, err := committer.CommitFlowInstanceActivation(f.ctx, reset); err == nil {
+				t.Fatal("changed deadline accepted")
+			}
+			if !reflect.DeepEqual(snapshot, snapshotForkHistoricalExecutionTables(t, f.db, backend == "postgres")) {
+				t.Fatal("join replay changed durable history")
+			}
+		})
 		t.Run(backend+"/field_and_finished_child_history", func(t *testing.T) {
 			proveInstanceResetFieldAndChildHistory(t, backend)
 		})

@@ -24,14 +24,14 @@ func armStageEntry(ctx context.Context, tx *sql.Tx, postgres bool, state pipelin
 	if err != nil || len(plan.Schedules) == 0 {
 		return state, plan, err
 	}
-	updated, err := armEntryJoins(&state, &plan, entered)
+	updated, err := armEntryJoins(&state, &plan, entered, nil)
 	if err != nil || !updated {
 		return state, plan, err
 	}
 	return state, plan, plan.ValidateState(state)
 }
 
-func armEntryJoins(state *pipeline.WorkflowEngineStateRecord, plan *pipeline.WorkflowLifecycleMutationPlan, entered time.Time) (bool, error) {
+func armEntryJoins(state *pipeline.WorkflowEngineStateRecord, plan *pipeline.WorkflowLifecycleMutationPlan, entered time.Time, retained map[string]any) (bool, error) {
 	var raw map[string]any
 	if err := canonicaljson.DecodePreservingNumberLexemes(state.Accumulator, &raw); err != nil {
 		return false, err
@@ -53,6 +53,12 @@ func armEntryJoins(state *pipeline.WorkflowEngineStateRecord, plan *pipeline.Wor
 			plan.Schedules = slices.Clone(plan.Schedules)
 			changed = true
 		}
+		if entered.IsZero() {
+			entered, err = retainedJoinEntryTime(retained, arm)
+			if err != nil {
+				return false, err
+			}
+		}
 		if err := armEntryJoin(arm, buckets, plan.Schedules, entered); err != nil {
 			return false, err
 		}
@@ -61,6 +67,23 @@ func armEntryJoins(state *pipeline.WorkflowEngineStateRecord, plan *pipeline.Wor
 		state.Accumulator, err = canonicaljson.MarshalPreservingNumberKinds(raw)
 	}
 	return changed, err
+}
+
+// Replay uses only the first projection of this life. The original plan still
+// supplies both offsets, so a changed deadline cannot be hidden by readback.
+func retainedJoinEntryTime(raw map[string]any, planned joinruntime.Activation) (time.Time, error) {
+	buckets, err := joinruntime.PersistedBuckets(raw)
+	if err != nil {
+		return time.Time{}, err
+	}
+	actual, found, err := joinruntime.Load(buckets, planned.JoinRef().Node(), planned.Key())
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !found || !actual.JoinRef().Equal(planned.JoinRef()) || actual.ArmedAt.IsZero() {
+		return time.Time{}, fmt.Errorf("restart lost its exact initial join arm")
+	}
+	return actual.ArmedAt, nil
 }
 
 func armEntryJoin(arm joinruntime.Activation, buckets map[string]map[string]any, schedules []pipeline.WorkflowScheduleMutation, entered time.Time) error {
