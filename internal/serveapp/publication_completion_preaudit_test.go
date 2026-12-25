@@ -231,6 +231,10 @@ func publicationAuditHTTP(ctx context.Context, endpoint string, params map[strin
 }
 
 func publicationCompletionHTTPMethod(ctx context.Context, endpoint, method string, params map[string]any) publicationAuditHTTPResult {
+	return publicationCompletionHTTPMethodWithin(ctx, 5*time.Second, endpoint, method, params)
+}
+
+func publicationCompletionHTTPMethodWithin(ctx context.Context, limit time.Duration, endpoint, method string, params map[string]any) publicationAuditHTTPResult {
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	if err != nil {
 		return publicationAuditHTTPResult{err: err}
@@ -241,7 +245,7 @@ func publicationCompletionHTTPMethod(ctx context.Context, endpoint, method strin
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+apiv1.DefaultLoopbackAPIToken)
-	response, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	response, err := (&http.Client{Timeout: limit}).Do(req)
 	if err != nil {
 		return publicationAuditHTTPResult{err: err}
 	}

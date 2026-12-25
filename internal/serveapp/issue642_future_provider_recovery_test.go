@@ -249,7 +249,8 @@ func TestIssue642FutureProviderRecoveryProcessHelper(t *testing.T) {
 		defer cancelFork()
 		forkResponse := make(chan publicationAuditHTTPResult, 1)
 		go func() {
-			forkResponse <- publicationCompletionHTTPMethod(forkCtx, rt.Endpoint, "run.fork", map[string]any{
+			// The test holds this request until the provider call, for which it allows 30 seconds.
+			forkResponse <- publicationCompletionHTTPMethodWithin(forkCtx, 30*time.Second, rt.Endpoint, "run.fork", map[string]any{
 				"source_run_id": seed.RunID, "at_start": true, "idempotency_key": "future-recovery-start-cut",
 			})
 		}()
