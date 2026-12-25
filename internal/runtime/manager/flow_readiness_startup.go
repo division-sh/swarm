@@ -12,6 +12,7 @@ import (
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -172,24 +173,9 @@ func (am *AgentManager) CanonicalizeDynamicFlowRuntimeStartupReadiness(ctx conte
 	if !ownedSource.fact.Matches(sourceFact) {
 		return DynamicFlowRuntimeStartupReadiness{}, fmt.Errorf("dynamic flow startup readiness source is not manager-owned")
 	}
-	transitionRequests := make([]runtimepipeline.DynamicFlowRuntimeReadinessPlanReconciliation, 0, len(projection.SourceTransitionRequired))
-	for _, item := range projection.SourceTransitionRequired {
-		if item.Pending() && !replayAllowed {
-			return DynamicFlowRuntimeStartupReadiness{}, &dynamicFlowRuntimeReadinessFinalizationError{cause: fmt.Errorf(
-				"source transition for %s retains incomplete predecessor readiness and requires recovery",
-				item.InstancePath,
-			)}
-		}
-		expected, err := am.deriveCurrentDynamicFlowRuntimeReadinessPlan(ctx, item, ownedSource)
-		if err != nil {
-			return DynamicFlowRuntimeStartupReadiness{}, &dynamicFlowRuntimeReadinessFinalizationError{cause: fmt.Errorf("derive current-source dynamic flow readiness %s: %w", item.InstancePath, err)}
-		}
-		transitionRequests = append(transitionRequests, runtimepipeline.DynamicFlowRuntimeReadinessPlanReconciliation{Observed: item, Expected: expected})
-		key, err := newDynamicFlowRuntimeReadinessKey(expected.RunID, expected.Identity.InstancePath)
-		if err != nil {
-			return DynamicFlowRuntimeStartupReadiness{}, err
-		}
-		startup.authorizedPending[key] = struct{}{}
+	transitionRequests, err := am.renewedDynamicFlowReadinessPlans(ctx, projection, ownedSource, startup)
+	if err != nil {
+		return DynamicFlowRuntimeStartupReadiness{}, err
 	}
 	if len(transitionRequests) != 0 {
 		if _, err := am.workflowInstances.ReconcileDynamicFlowRuntimeReadinessPlans(ctx, transitionRequests, time.Now().UTC()); err != nil {
@@ -224,6 +210,40 @@ func (am *AgentManager) CanonicalizeDynamicFlowRuntimeStartupReadiness(ctx conte
 	}
 	am.holdReadinessLoopForStartup()
 	return startup, nil
+}
+
+// renewedDynamicFlowReadinessPlans finds the stored plans that differ from what
+// the current files and config yield, and authorizes their renewal at this start.
+// The config also shapes a stored plan (model, provider), so a plan of the
+// current files is renewed in the same way when only the config has changed.
+func (am *AgentManager) renewedDynamicFlowReadinessPlans(ctx context.Context, projection runtimepipeline.DynamicFlowRuntimeReadinessProjection, source dynamicFlowRuntimeReadinessSource, startup DynamicFlowRuntimeStartupReadiness) ([]runtimepipeline.DynamicFlowRuntimeReadinessPlanReconciliation, error) {
+	var renewals []runtimepipeline.DynamicFlowRuntimeReadinessPlanReconciliation
+	for _, item := range slices.Concat(projection.SourceTransitionRequired, projection.CurrentCompleted, projection.CurrentPending) {
+		expected, err := am.deriveCurrentDynamicFlowRuntimeReadinessPlan(ctx, item, source)
+		if err != nil {
+			return nil, &dynamicFlowRuntimeReadinessFinalizationError{cause: fmt.Errorf("derive current-source dynamic flow readiness %s: %w", item.InstancePath, err)}
+		}
+		expectedHash, err := expected.Hash()
+		if err != nil {
+			return nil, err
+		}
+		if expectedHash == item.PlanHash {
+			continue
+		}
+		if item.Pending() && !startup.replayAllowed {
+			return nil, &dynamicFlowRuntimeReadinessFinalizationError{cause: fmt.Errorf(
+				"source transition for %s retains incomplete predecessor readiness and requires recovery",
+				item.InstancePath,
+			)}
+		}
+		renewals = append(renewals, runtimepipeline.DynamicFlowRuntimeReadinessPlanReconciliation{Observed: item, Expected: expected})
+		key, err := newDynamicFlowRuntimeReadinessKey(expected.RunID, expected.Identity.InstancePath)
+		if err != nil {
+			return nil, err
+		}
+		startup.authorizedPending[key] = struct{}{}
+	}
+	return renewals, nil
 }
 
 // PrepareAdmittedDynamicFlowAgentsForStart transfers pre-run declarations to

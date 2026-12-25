@@ -106,6 +106,11 @@ func (c *Conversation) recoverInterruptedProviderCall(ctx context.Context, previ
 	if c.causalEvent == nil || recovery.Frame.Turn.Event.ID != c.causalEvent.ID() {
 		return nil, true, fmt.Errorf("provider resume causal event differs from its delivery")
 	}
+	// The cut-off request belongs to the model it was written for.
+	if recovery.Frame.Session.Provider != c.seed.ProviderSelection() {
+		return nil, true, runtimefailures.NewDetail("effect_recovery_outcome_unconfirmed", "llm-conversation", "compare_provider_resume",
+			map[string]any{"changed_files": false})
+	}
 	message, err := renderManagedMessage(recovery.Frame, *c.seed, *c.causalEvent)
 	last := messages[len(messages)-1]
 	if err != nil || last.Role != message.Role || last.Content != message.Content || len(last.ToolCalls) != 0 {

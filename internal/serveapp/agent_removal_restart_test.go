@@ -37,7 +37,7 @@ func TestAgentRemovalAndRecoveryBothStores(t *testing.T) {
 		return
 	}
 	for _, backend := range []string{"sqlite", "postgres"} {
-		cells := []string{"idle", "unused", "rename", "only", "two", "paused", "waiting", "interrupted", "question", "plan", "partial", "third", "retiring", "retiring_forward", "keyed", "fork_remove", "fork_add"}
+		cells := []string{"idle", "unused", "rename", "only", "two", "paused", "waiting", "interrupted", "question", "plan", "partial", "model", "third", "retiring", "retiring_forward", "keyed", "fork_remove", "fork_add"}
 		if os.Getenv("SWARM_TEST_3233_MASTER_BINARY") != "" {
 			cells = append(cells, "locked_removal", "locked_previous", "locked_child", "locked_agent_child", "locked_pack", "locked_fork_old", "locked_fork_new", "locked_fork_cross", "fork_source")
 		}
@@ -53,7 +53,7 @@ func TestAgentRemovalAndRecoveryBothStores(t *testing.T) {
 type agentMoveFixture struct {
 	t                                                 *testing.T
 	root, state, config, backend, location, run, hash string
-	provider                                          *llmapi.Server
+	provider, other                                   *llmapi.Server
 	entered, release                                  chan struct{}
 	unblock                                           func()
 	question                                          atomic.Bool
@@ -88,7 +88,8 @@ func (s partialAgentMoveCut) LoadAgentLifecycleState(ctx context.Context, id age
 	if err != nil {
 		return state, found, err
 	}
-	if len(rows) == 2 && rows[0].ProcessBinding.BundleHash != rows[1].ProcessBinding.BundleHash {
+	if len(rows) == 2 && (rows[0].ProcessBinding.BundleHash != rows[1].ProcessBinding.BundleHash ||
+		rows[0].Topology.Authority.Readiness.PlanFingerprint != rows[1].Topology.Authority.Readiness.PlanFingerprint) {
 		fmt.Println("one agent moved")
 		<-ctx.Done()
 	}
@@ -350,7 +351,7 @@ func (h *agentMoveFixture) exercise(cell string) {
 		before, after = []string{"helper"}, nil
 	case "question":
 		before, after = []string{"asker"}, nil
-	case "plan", "partial", "third":
+	case "plan", "partial", "model", "third":
 		after = before
 	}
 	h.put("agents.yaml", h.agents(before...))
@@ -394,6 +395,10 @@ func (h *agentMoveFixture) exercise(cell string) {
 	h.put("agents.yaml", h.agents(after...))
 	if strings.HasPrefix(cell, "locked_") {
 		h.locked(cell, before, after, old)
+		return
+	}
+	if cell == "model" {
+		h.interruptModel(before)
 		return
 	}
 	if cell == "plan" || cell == "partial" || cell == "third" || cell == "retiring" || cell == "retiring_forward" {
@@ -685,6 +690,104 @@ func (h *agentMoveFixture) locked(cell string, before, after []string, original 
 		calls += len(after)
 		if got := len(h.provider.Requests()); got != calls {
 			h.t.Fatalf("restart repeated or lost a turn: got %d calls want %d", got, calls)
+		}
+		h.stop(p)
+	}
+}
+
+// useModel changes only swarm.yaml.
+func (h *agentMoveFixture) useModel(name string) {
+	h.t.Helper()
+	h.useProvider("openai_responses", name)
+}
+
+// switchProvider changes to another provider and model, or back.
+func (h *agentMoveFixture) switchProvider() {
+	h.t.Helper()
+	if h.other != nil {
+		h.provider, h.other = h.other, nil
+		h.useModel("resume-model")
+		return
+	}
+	selected, err := llmselection.ResolveActiveBackend("openai_compatible")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	secrets, err := credentials.NewFileStore(os.Getenv("SWARM_CREDENTIALS_FILE"))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := secrets.Set(h.t.Context(), selected.Credential.EnvVar, "other-key"); err != nil {
+		h.t.Fatal(err)
+	}
+	h.other = h.provider
+	h.provider = llmapi.New(h.t, llmapi.OpenAICompatible, "/v1/chat/completions", "other-key", func(request llmapi.Request) (llmapi.Reply, error) {
+		return llmapi.Reply{ID: fmt.Sprintf("other-%d", request.Number), Model: "other-model", Text: "Done.", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}, nil
+	})
+	h.useProvider("openai_compatible", "other-model")
+}
+
+func (h *agentMoveFixture) verified() {
+	h.t.Helper()
+	if code, text := h.verify(); code != 0 {
+		h.t.Fatalf("verify exit=%d: %s", code, text)
+	}
+}
+
+func (h *agentMoveFixture) useProvider(profile, name string) {
+	h.t.Helper()
+	configureProviderResume(h.t, h.config, profile, h.provider.URL)
+	raw, err := os.ReadFile(h.config)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	text := strings.Replace(string(raw), profile+": resume-model", profile+": "+name, 1)
+	if !strings.Contains(text, profile+": "+name) {
+		h.t.Fatalf("no model to change: %s", text)
+	}
+	if !strings.Contains(text, "\nserve:") { // verify checks these ports
+		text += "\nserve: {api_listen_addr: '127.0.0.1:0', mcp_listen_addr: '127.0.0.1:0'}\n"
+	}
+	if err := os.WriteFile(h.config, []byte(text), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *agentMoveFixture) askedModel(want string) {
+	h.t.Helper()
+	requests := h.provider.Requests()
+	var last struct{ Model string }
+	if err := json.Unmarshal(requests[len(requests)-1].Body, &last); err != nil || last.Model != want {
+		h.t.Fatalf("the last call went to %q, want %q: %v", last.Model, want, err)
+	}
+}
+
+// interruptModel kills the renewal after a change of only the model, once the
+// plan is stored or one of two agents has moved, and goes on or back.
+func (h *agentMoveFixture) interruptModel(agents []string) {
+	h.t.Helper()
+	for i, step := range []struct{ cut, output, change, next string }{
+		{"plan", "agent move plan committed: " + h.hash, "second", "second"},
+		{"plan", "agent move plan committed: " + h.hash, "third", "second"},
+		{"partial", "one agent moved", "fourth", "fourth"},
+		{"partial", "one agent moved", "fifth", "fourth"},
+	} {
+		h.cut = step.cut
+		h.useModel(step.change)
+		held := h.launch()
+		waitSessionRecovery(h.t, func() bool { return strings.Contains(held.output.String(), step.output) }, held.output.String)
+		if err := held.kill(); err != nil {
+			h.t.Fatal(err)
+		}
+		h.cut = ""
+		h.useModel(step.next)
+		h.verified()
+		calls := len(h.provider.Requests())
+		p, endpoint := h.start()
+		h.send(endpoint, fmt.Sprintf("model-%d", i), agents...)
+		h.askedModel(step.next)
+		if made := len(h.provider.Requests()) - calls; made != len(agents) {
+			h.t.Fatalf("step %d: %d calls, want %d", i, made, len(agents))
 		}
 		h.stop(p)
 	}

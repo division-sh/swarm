@@ -165,6 +165,10 @@ func (am *AgentManager) deriveCurrentDynamicFlowRuntimeReadinessPlan(
 	if err != nil {
 		return runtimepipeline.DynamicFlowRuntimeReadinessPlan{}, fmt.Errorf("derive dynamic flow readiness agents %s: %w", item.InstancePath, err)
 	}
+	records, _, err = am.flowReadinessOwnedAgentRecords(plan, source, records)
+	if err != nil {
+		return runtimepipeline.DynamicFlowRuntimeReadinessPlan{}, err
+	}
 	expected := plan
 	expected.Identity = projection.Identity
 	expected.BundleHash = admittedSource.fact.BundleHash()

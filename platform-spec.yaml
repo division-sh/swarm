@@ -7991,6 +7991,8 @@ engine:
               adapter. Source doubles do not select an adapter. Mock command admission requires exact performances for
               every effective declaration; serve selects live even for a source containing doubles.
               Stored descriptors are validated and consumed unchanged, without resolving model aliases again.
+              Before any reader, a start renews the stored descriptors of existing flow instances for the current files
+              and llm configuration, in one way for a change of either.
             turn_mode_admission:
               owner: internal/runtime/agents.LLMAgent.OnEvent
               invariant_ids:

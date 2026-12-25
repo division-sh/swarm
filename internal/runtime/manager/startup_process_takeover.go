@@ -105,6 +105,7 @@ func (am *AgentManager) deferStartupTakeoverToReadiness(ctx context.Context, sta
 	}
 	// A previous start can publish its plan before it replaces the actors. The
 	// source reconciler, not a takeover of the old topology, owns that transition.
+	// A plan of the same files is another one when the model or provider changed.
 	if state.Topology.Authority.Kind != agenttopology.AuthorityFlowReadinessPlan || am.workflowInstances == nil {
 		return false, nil
 	}
@@ -126,7 +127,7 @@ func (am *AgentManager) deferStartupTakeoverToReadiness(ctx context.Context, sta
 	if flow.Route.InstancePath != owner.InstancePath || !flow.MatchesAgentRoute(state.Identity) {
 		return false, errors.New("stored readiness does not own the lifecycle identity")
 	}
-	return item.Plan.BundleHash != target.BundleHash, nil
+	return item.Plan.BundleHash != target.BundleHash || item.PlanHash != owner.PlanFingerprint, nil
 }
 
 // takeOverForStartup takes a cell over. An open call of an ended run that can't

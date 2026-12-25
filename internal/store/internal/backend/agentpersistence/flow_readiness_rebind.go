@@ -166,6 +166,9 @@ func validateFlowReadinessSuccessorTx(ctx context.Context, tx *sql.Tx, req manag
 	return topologyConflict(req, "selected_readiness_successor_actor_not_declared")
 }
 
+// The caller proves the predecessor's revision against the fork's closed
+// declaration, and topology admission the successor's against the current plan.
+// The two differ after a change of the files, or of only the model or provider.
 func retiredSelectedReadinessSuccessorShape(req manager.AgentLifecycleTransition, previous manager.AgentLifecycleState) bool {
 	old, next := previous.Topology.Authority.Selected, req.Topology.Authority.Readiness
 	changedSource := old != nil && old.BundleHash != req.ProcessBinding.BundleHash
@@ -181,7 +184,7 @@ func retiredSelectedReadinessSuccessorShape(req manager.AgentLifecycleTransition
 	}
 	return old != nil && next != nil && previous.Topology.Validate() == nil &&
 		previous.Phase == manager.AgentLifecycleRegistered && previous.RunMode == manager.AgentRunModeStopped &&
-		req.Identity.Normalize() == previous.Identity.Normalize() && (changedSource || req.ConfigRevision == previous.ConfigRevision) &&
+		req.Identity.Normalize() == previous.Identity.Normalize() && (req.OperationKind == "process_takeover" || req.ConfigRevision == previous.ConfigRevision) &&
 		req.TargetGeneration == previous.Generation+1 &&
 		old.RunID == req.Identity.RunID && next.RunID == old.RunID &&
 		previous.ProcessBinding.BundleHash == old.BundleHash && previous.Topology.Lifetime == req.Topology.Lifetime &&

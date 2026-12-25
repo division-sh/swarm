@@ -74,6 +74,13 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   was forked onto other files. Until now both were refused with
   `BUNDLE_SCOPE_REQUIRED`. (#3372)
 
+### Fixed
+
+- `swarm serve` starts again after a change of only the model or the provider in
+  `swarm.yaml`, or of a built-in model by an update, while customers exist. Their
+  agents go on with the new model. A model call that was cut off before the change
+  is given up, and the start names the command that answers its message. (#3322)
+
 ## [Unreleased]
 
 Release target: v0.7.0 on November 7, 2026, without a second release candidate.
