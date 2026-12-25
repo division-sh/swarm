@@ -31,6 +31,9 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   that could lose confirmed messages at the next kill, or end the server.
 - An agent with memory answers after a person's decision even if the server ends
   during the model call on that decision. Until now the answer was lost.
+- After a kill, an agent with memory first repeats the model call that was cut
+  off and only then takes up the next message. Until now that message could go
+  first, and the message whose call was cut off was given up.
 
 ## [Unreleased]
 

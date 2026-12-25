@@ -56,13 +56,16 @@ func TestInterruptedCallOnAHumanAnswerIsRepeatedOnceBothStores(t *testing.T) {
 				writeWorkflowValidationFixtureFile(t, agents, strings.Replace(string(raw), subscriptions,
 					"  permissions: [ask_human]\n  subscriptions: [item.agent_hold, human_task.approved, human_task.rejected, human_task.deferred, human_task.expired]\n", 1))
 
+				// Long enough that a turn that waits for its next try waits until the end.
+				writeWorkflowValidationFixtureFile(t, filepath.Join(source, "policy.yaml"), "handler_retry_base_seconds: 600\n")
+
 				// The test fills the script before each message; a held call never answers.
 				type scripted struct {
 					reply llmapi.Reply
 					hold  bool
 				}
 				script := make(chan scripted, 8)
-				held := make(chan llmapi.Request, 1)
+				held := make(chan llmapi.Request, 8)
 				done := make(chan struct{})
 				provider := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "resume-key", func(request llmapi.Request) (llmapi.Reply, error) {
 					select {
@@ -185,12 +188,122 @@ func TestInterruptedCallOnAHumanAnswerIsRepeatedOnceBothStores(t *testing.T) {
 					endpoint = server.endpoint(t) + "/v1/rpc"
 					requireProviderResumeDelivery(t, endpoint, outcome, provider, original, &toolCalls, step.exhausts, calls+2, wantTools)
 				}
+
+				// From here on several senders write to the one agent. Its cut-off call goes first.
+				hold, text := scripted{hold: true}, scripted{reply: llmapi.Reply{Text: "answered", TextID: "answered"}}
+				publish := func(sender string) string {
+					t.Helper()
+					return requireServedEventPublishRPCResult(t, endpoint, map[string]any{"event_name": "item.agent_hold", "emitter": sender,
+						"run_id": seed.RunID, "source_event_id": seed.EventID, "payload": map[string]any{"note": sender}, "idempotency_key": sender}).EventID
+				}
+				killAndStart := func(next ...scripted) {
+					t.Helper()
+					if err := server.kill(); err != nil {
+						t.Fatal(err)
+					}
+					for len(script) > 0 {
+						<-script
+					}
+					for len(held) > 0 {
+						<-held
+					}
+					for _, entry := range next {
+						script <- entry
+					}
+					server = startServedCrashProcessBeforeReadiness(t, helper, environment)
+					endpoint = server.endpoint(t) + "/v1/rpc"
+				}
+				requireCalls := func(before, want int, original llmapi.Request) []llmapi.Request {
+					t.Helper()
+					calls := provider.Requests()[before:]
+					if memory && (len(calls) != want || string(calls[original.Number-before].Body) != string(original.Body)) {
+						t.Fatalf("model calls=%d, want %d with the cut-off call repeated first", len(calls), want)
+					}
+					return calls
+				}
+
+				before := len(provider.Requests())
+				for range 3 {
+					script <- hold
+				}
+				senders := []string{publish("sender-a")}
+				original := awaitHeld()
+				senders = append(senders, publish("sender-b"), publish("sender-c"))
+				killAndStart(text, text, text)
+				for _, event := range senders {
+					awaitAgentDelivery(t, endpoint, event, "delivered", "")
+				}
+				requireCalls(before, 4, original)
+
+				// The person answers while the asking turn is still at work.
+				before = len(provider.Requests())
+				arguments := json.RawMessage(`{"scope":"flow","category":"review","description":"early"}`)
+				script <- scripted{reply: llmapi.Reply{Tools: []llmapi.ToolCall{{ID: "ask-early", OutputID: "ask-output", Name: "ask_human", Arguments: arguments}}}}
+				script <- hold
+				script <- hold
+				asking := publish("early")
+				card, hash := awaitHumanAnswerCard(t, endpoint, seed.RunID, "early")
+				original = awaitHeld()
+				requireServedOKJSONRPC(t, endpoint, "mailbox.decide", map[string]any{"card_id": card, "verdict": "approve", "observed_content_hash": hash, "idempotency_key": "decide-early"})
+				outcome := awaitHumanAnswerEvent(t, endpoint, seed.RunID, "human_task.approved", answered)
+				killAndStart(text, text)
+				awaitAgentDelivery(t, endpoint, asking, "delivered", "")
+				awaitAgentDelivery(t, endpoint, outcome, "delivered", "")
+				if calls := requireCalls(before, 4, original); memory {
+					requireOneHumanAnswerEntry(t, calls[3], card)
+				}
+
+				if memory {
+					// The repeated call is cut off as well and given up; the one who waits is answered.
+					before = len(provider.Requests())
+					script <- hold
+					lost := publish("given-up")
+					original = awaitHeld()
+					waiting := publish("still-answered")
+					killAndStart(hold)
+					if repeated := awaitHeld(); string(repeated.Body) != string(original.Body) {
+						t.Fatal("another message was taken up before the cut-off call")
+					}
+					killAndStart(text)
+					awaitAgentDelivery(t, endpoint, lost, "dead_letter", "retry_exhausted")
+					awaitAgentDelivery(t, endpoint, waiting, "delivered", "")
+					requireCalls(before, 3, original)
+				}
+
+				// A turn that waits for its next try holds nobody back.
+				script <- scripted{reply: llmapi.Reply{StatusCode: http.StatusTooManyRequests, ErrorBody: `{"error":{"message":"rate limited"}}`}}
+				limited := publish("rate-limited")
+				awaitAgentDelivery(t, endpoint, limited, "failed", "")
+				script <- text
+				awaitAgentDelivery(t, endpoint, publish("beside-rate-limited"), "delivered", "")
+				awaitAgentDelivery(t, endpoint, limited, "failed", "")
 				if err := server.stop(); err != nil {
 					t.Fatal(err)
 				}
 			})
 		}
 	}
+}
+
+func awaitAgentDelivery(t *testing.T, endpoint, eventID, status, reason string) {
+	t.Helper()
+	last := "none"
+	for deadline := time.Now().Add(servedEventPublishLifecycleProbeWaitTimeout); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var event operatorread.OperatorEventFull
+		requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": eventID}, &event)
+		for _, delivery := range event.Deliveries {
+			if delivery.SubscriberType != "agent" {
+				continue
+			}
+			if delivery.Status == status && (reason == "" || delivery.ReasonCode == reason) {
+				return
+			}
+			if last = fmt.Sprintf("%s %s %+v", delivery.Status, delivery.ReasonCode, delivery.Failure); delivery.Terminal {
+				t.Fatalf("message ended as %s, want %s %s", last, status, reason)
+			}
+		}
+	}
+	t.Fatalf("message stayed %s, want %s %s", last, status, reason)
 }
 
 func awaitHumanAnswerCard(t *testing.T, endpoint, runID, description string) (string, string) {
