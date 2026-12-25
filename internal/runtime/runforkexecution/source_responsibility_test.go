@@ -88,6 +88,7 @@ func TestS1SelectedSourceResponsibilitiesDoNotSubstituteOwners(t *testing.T) {
 	}{
 		{"original", OriginalRunSource(runID), selected, "original", runID, original},
 		{"retained", RetainedForkSource(childID), context.Background(), "retained", childID, target},
+		{"recorded", RecordedSelectedSource(original.Admission().Reference()), selected, "selected", original.Admission().RootDirectory(), original},
 		{"fresh_selected", FreshSelectedSource(fact.BundleHash()), selected, "selected", target.Admission().RootDirectory(), target},
 		{"fresh_unbound", FreshSelectedSource(fact.BundleHash()), context.Background(), "unbound", fact.BundleHash(), target},
 	} {
