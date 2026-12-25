@@ -261,11 +261,34 @@ func seedA2NativeJoinFixture(t *testing.T, ctx context.Context, backend string, 
 		RoutingSource: source, ExecutionMode: executionmode.Live, Due: genericschedule.AbsoluteDue(arm.FireAt), TaskID: handle.TaskID(),
 	}
 	owner := selected.(a2NativeJoinStore)
+	commitStart := time.Now().UTC().Truncate(time.Microsecond)
 	seeded, err := owner.CommitWorkflowEngineMutation(ctx, pipeline.WorkflowEngineMutationCommand{State: record,
 		Lifecycle: pipeline.WorkflowLifecycleMutationPlan{StageEntry: &entry, Schedules: []pipeline.WorkflowScheduleMutation{{Kind: pipeline.WorkflowScheduleMutationUpsert, Command: schedule}}},
 	})
+	commitEnd := time.Now().UTC()
 	if err != nil || !seeded.Committed || !seeded.Lifecycle.Committed || len(seeded.Lifecycle.GenericScheduleActivations) != 1 {
 		t.Fatalf("persist initial join and exact deadline: result=%#v err=%v", seeded, err)
+	}
+	// The closing claim must cancel the committed deadline, not the provisional
+	// one. Verify the only changes to the seed before using it as that input.
+	instance, found, err := owner.LoadWorkflowInstance(ctx, record.Identity)
+	if err != nil || !found {
+		t.Fatalf("load seeded join: found=%v err=%v", found, err)
+	}
+	buckets, err := joinruntime.PersistedBuckets(instance.StateBuckets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := joinruntime.Load(buckets, ref.Node(), arm.Key())
+	if err != nil || !found || stored.ArmedAt.Before(commitStart) || stored.ArmedAt.After(commitEnd) {
+		t.Fatalf("seeded join outside commit: found=%v arm=%#v err=%v", found, stored, err)
+	}
+	arm.DeadlineAt = stored.ArmedAt.Add(arm.DeadlineAt.Sub(arm.ArmedAt))
+	arm.FireAt = stored.ArmedAt.Add(arm.FireAt.Sub(arm.ArmedAt))
+	arm.ArmedAt = stored.ArmedAt
+	schedule.Due = genericschedule.AbsoluteDue(arm.FireAt)
+	if !bytes.Equal(encodeArm(arm), encodeArm(stored)) || !reflect.DeepEqual(schedule.Canonical(), seeded.Lifecycle.GenericScheduleActivations[0].Command) {
+		t.Fatalf("seed changed more than entry time: arm=%#v schedule=%#v", stored, seeded.Lifecycle.GenericScheduleActivations[0])
 	}
 	route := events.DeliveryRoute{Recipient: events.MustNodeDeliveryRecipient(node), Target: events.MustExistingEntityTarget(events.RouteIdentity{FlowID: flowID, FlowInstance: path, EntityID: entityID})}
 	event := eventtest.ExistingRunRootIngress(uuid.NewString(), "item.completed", "fixture", "", []byte(`{"member":"two","value":2}`), 0, runID,
@@ -306,7 +329,9 @@ func seedA2NativeJoinFixture(t *testing.T, ctx context.Context, backend string, 
 	record.Accumulator = encodeArm(arm)
 	return a2NativeJoinFixture{arm: arm, scheduleID: seeded.Lifecycle.GenericScheduleActivations[0].ID,
 		command: pipeline.WorkflowEngineMutationCommand{State: record,
-			Lifecycle: pipeline.WorkflowLifecycleMutationPlan{StageEntry: &entry, Schedules: []pipeline.WorkflowScheduleMutation{
+			// Closing a join does not enter the stage again. Keep its exact entry
+			// in the state bookkeeping, but do not request another arm.
+			Lifecycle: pipeline.WorkflowLifecycleMutationPlan{Schedules: []pipeline.WorkflowScheduleMutation{
 				{Kind: pipeline.WorkflowScheduleMutationCancel, Command: schedule, CancelCause: "join_complete", CancelledAt: record.UpdatedAt},
 				{Kind: pipeline.WorkflowScheduleMutationUpsert, Command: completion},
 			}},
@@ -376,7 +401,7 @@ func readA2NativeJoinEvidence(t *testing.T, ctx context.Context, db *sql.DB, own
 func assertA2NativeJoinState(t *testing.T, evidence a2NativeJoinEvidence, fixture a2NativeJoinFixture, closed bool) {
 	t.Helper()
 	entry, found, err := workflowlifecycle.LoadStageEntry(evidence.Instance.Bookkeeping)
-	if err != nil || !found || entry != *fixture.command.Lifecycle.StageEntry || evidence.Instance.EntityID != fixture.command.State.EntityID || evidence.Instance.CurrentState != "awaiting" {
+	if err != nil || !found || entry != fixture.arm.JoinRef().StageEntry() || evidence.Instance.EntityID != fixture.command.State.EntityID || evidence.Instance.CurrentState != "awaiting" {
 		t.Fatalf("wrong exact stage-entry/entity owner: entry=%#v instance=%#v err=%v", entry, evidence.Instance, err)
 	}
 	carrier, err := engine.StateCarrierFromPersisted(evidence.Instance.Fields, evidence.Instance.Bookkeeping, evidence.Instance.StateBuckets)

@@ -14,6 +14,7 @@ import (
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/timeridentity"
+	"github.com/division-sh/swarm/internal/runtime/genericschedule"
 	"github.com/division-sh/swarm/internal/runtime/joinruntime"
 	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
@@ -29,13 +30,14 @@ type a2SameCommitScheduleWitness struct {
 }
 
 type a2SameCommitMutationWitness struct {
-	state        json.RawMessage
-	entry        timeridentity.StageEntryRef
-	schedules    []a2SameCommitScheduleWitness
-	publications []string
-	deliveryID   string
-	nodeKey      string
-	err          error
+	state           json.RawMessage
+	entry           timeridentity.StageEntryRef
+	schedules       []a2SameCommitScheduleWitness
+	committedHashes []string
+	publications    []string
+	deliveryID      string
+	nodeKey         string
+	err             error
 }
 
 // This observer neither changes nor delays the command. The real selected-store
@@ -68,6 +70,9 @@ func (p *a2SameCommitObservedPersistence) CommitWorkflowEngineMutation(ctx conte
 	}
 	result, err := p.WorkflowPersistenceOwner.CommitWorkflowEngineMutation(ctx, command)
 	if err == nil {
+		for _, activation := range result.Lifecycle.GenericScheduleActivations {
+			witness.committedHashes = append(witness.committedHashes, activation.ImmutableHash)
+		}
 		p.mu.Lock()
 		p.committed = append(p.committed, witness)
 		p.mu.Unlock()
@@ -216,10 +221,23 @@ func TestA2SameBusinessCommitTransitionArmAndPublicationOnBothStores(t *testing.
 				switch witness.deliveryID {
 				case sourceDeliveryID:
 					sourceCommits++
+					// The sealed input uses the trigger clock; the acknowledged
+					// schedule uses the committed arm with the same delay.
+					prepared, err := genericschedule.WorkflowJoinAdmission(witnessArm, deadline.Command.ExecutionMode)
+					if err != nil {
+						t.Fatal(err)
+					}
+					preparedHash, err := prepared.ImmutableHash()
+					if err != nil || !witnessArm.ArmedAt.Equal(trigger.CreatedAt()) ||
+						arm.ArmedAt.Before(witnessArm.ArmedAt) || arm.DeadlineAt.Sub(arm.ArmedAt) != witnessArm.DeadlineAt.Sub(witnessArm.ArmedAt) ||
+						arm.FireAt.Sub(arm.ArmedAt) != witnessArm.FireAt.Sub(witnessArm.ArmedAt) ||
+						!reflect.DeepEqual(witness.committedHashes, []string{deadlineHash}) {
+						t.Fatalf("entry clock changed the original join or schedule: prepared=%#v actual=%#v err=%v", witnessArm, arm, err)
+					}
 					if witness.nodeKey != dispatcher.Key() || record.ExpectedState != "dispatching" || record.ExpectedRevision != initial.Revision ||
 						record.CurrentState != "awaiting" || witness.entry != entry || witnessArm.Completed() != 0 ||
 						!reflect.DeepEqual(witness.publications, []string{outputID}) ||
-						!reflect.DeepEqual(witness.schedules, []a2SameCommitScheduleWitness{{kind: runtimepipeline.WorkflowScheduleMutationUpsert, task: arm.TimerTaskID(), hash: deadlineHash}}) {
+						!reflect.DeepEqual(witness.schedules, []a2SameCommitScheduleWitness{{kind: runtimepipeline.WorkflowScheduleMutationUpsert, task: arm.TimerTaskID(), hash: preparedHash}}) {
 						t.Fatalf("transition, arm, schedule, and publication were not one actual source commit: %#v", witness)
 					}
 				case arrivalDeliveryID:
