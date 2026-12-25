@@ -2,8 +2,16 @@ package serveapp
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -376,6 +384,184 @@ func TestServedConcurrentFirstEventsElectOneReceiverBothStores(t *testing.T) {
 			}
 			if losers, plans := barrier.outcome(); losers != 3 || plans != 4 {
 				t.Fatalf("losers=%d constructor plans=%d, want 3 and 4", losers, plans)
+			}
+		})
+	}
+}
+
+// Messages of new customers that come at the same moment, each through a step
+// of its own: one customer with two messages, at once and 200 ms apart, held
+// until both steps have planned the customer; then eight with five each by
+// webhook and four with three each by command line and chat, not held. Every
+// sender gets its ordinary answer, each message is handled once, none is given
+// up and the server stays up.
+func TestServedNewCustomersAtOnceAreHandledOnceBothStores(t *testing.T) {
+	trigger, err := os.ReadFile(filepath.Join(repoRootForTest(), "packs/providers/telegram/trigger.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			secret := a9SetRawIngressCredential(t)
+			root := filepath.Join(t.TempDir(), "shop")
+			const count = "    data_accumulation:\n      writes: [{target_field: runs, value: state.runs + 1}]\n"
+			for path, source := range map[string]string{
+				"manifest.yaml":          "version: 1.0.0\nplatform_version: '*'\n",
+				"events.yaml":            "job.asked:\n  job: text\n  customer: text\n",
+				"schema.yaml":            "stages: []\ninputs: [job.asked, inbound.partner.raw, inbound.telegram.raw, inbound.telegram.text_message]\noutputs: [job.asked]\nconnect:\n  - {event: job.asked, from: ., to: jobs, resolution: select-or-create}\n  - {event: inbound.partner.raw, from: ., to: jobs, resolution: select-or-create, key_from: payload.provider_event_id}\n  - {event: inbound.telegram.text_message, from: ., to: jobs, resolution: select-or-create, key_from: payload.text}\n  - {event: job.done, from: jobs, to: chat, resolution: select-or-create}\n",
+				"partner/manifest.yaml":  "version: 1.0.0\nplatform_version: '*'\n",
+				"partner/trigger.yaml":   "transport: webhook\npayload_object_required: true\nsecret: {required: true}\nsignature: {type: hmac_sha256, header: X-Signature, prefix: 'sha256=', signed_payload: raw_body}\ndelivery_id: {json_path: $.delivery_id, required: true}\nevent_type: {json_path: $.sender, required: true}\nevent_name: {literal: raw}\n",
+				"telegram/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
+				"telegram/trigger.yaml":  string(trigger),
+				"jobs/manifest.yaml":     "version: 1.0.0\nplatform_version: '*'\n",
+				"jobs/schema.yaml":       "instance: job\nstages: []\ninputs: [job.asked, inbound.partner.raw, inbound.telegram.text_message]\noutputs: [job.done]\n",
+				"jobs/state.yaml":        "job: text\nruns: 0\n",
+				"jobs/events.yaml":       "job.done:\n  customer: text\n",
+				"jobs/nodes.yaml":        "worker:\n  job.asked:\n" + count + "    emit: {event: job.done, fields: {customer: payload.customer}}\n  inbound.partner.raw:\n" + count + "    emit: {event: job.done, fields: {customer: payload.provider_event_type}}\n  inbound.telegram.text_message:\n" + count + "    emit: {event: job.done, fields: {customer: payload.conversation_reference}}\n",
+				"chat/manifest.yaml":     "version: 1.0.0\nplatform_version: '*'\n",
+				"chat/schema.yaml":       "instance: customer\nstages: []\ninputs: [job.done]\n",
+				"chat/state.yaml":        "customer: text\nruns: 0\n",
+				"chat/nodes.yaml":        "keeper:\n  job.done:\n" + count,
+			} {
+				writeWorkflowValidationFixtureFile(t, filepath.Join(root, path), source)
+			}
+			_, start := clockDeploymentHarness(t, backend, root)
+			barrier := &firstEventsBarrier{}
+			barrier.install(t)
+			process, served := start()
+			t.Cleanup(func() {
+				if code := process.stop(); code != 0 {
+					t.Errorf("server shutdown=%d", code)
+				}
+			})
+			rt := servedTestProcessRuntime(t, process)
+			runs, err := readServedLandingRuns(t.Context(), rt)
+			if err != nil || len(runs) != 1 {
+				t.Fatalf("landing run=%+v err=%v", runs, err)
+			}
+			// handled reads how often each wanted receiver of one flow ran.
+			handled := func(t *testing.T, flow, key string, want map[any]any) map[any]any {
+				t.Helper()
+				instances, err := rt.Pipeline.ListWorkflowInstances(t.Context(), runs[0].RunID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := map[any]any{}
+				for _, instance := range instances {
+					if instance.WorkflowName != flow {
+						continue
+					}
+					var entity operatorread.OperatorEntityFull
+					requireServedJSONRPCResult(t, served.Endpoint, "entity.get", map[string]any{"run_id": runs[0].RunID, "entity_id": instance.EntityID}, &entity)
+					name := entity.Fields[key]
+					if want[name] == nil {
+						continue
+					}
+					if found[name] != nil {
+						t.Fatalf("%s has two %s receivers", name, flow)
+					}
+					found[name] = entity.Fields["runs"]
+				}
+				return found
+			}
+			post := func(provider, header, signature, body string) (string, error) {
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, strings.TrimSuffix(served.Endpoint, "/v1/rpc")+"/webhooks/shop/"+provider, strings.NewReader(body))
+				if err != nil {
+					return "", err
+				}
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set(header, signature)
+				response, err := http.DefaultClient.Do(request)
+				if err != nil {
+					return "", err
+				}
+				defer response.Body.Close()
+				answer, err := io.ReadAll(response.Body)
+				return fmt.Sprintf("%d %s", response.StatusCode, answer), err
+			}
+			webhook := func(t *testing.T, job string, customer, step int) (string, error) {
+				body := fmt.Sprintf(`{"delivery_id":%q,"sender":"%d"}`, job, customer)
+				mac := hmac.New(sha256.New, []byte(secret))
+				mac.Write([]byte(body))
+				return post("partner", "X-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)), body)
+			}
+			for round, way := range []struct {
+				name             string
+				customers, steps int
+				apart            time.Duration
+				answer           string
+				send             func(t *testing.T, job string, customer, step int) (string, error)
+			}{
+				{"one customer at once", 1, 2, 0, "202 ", webhook},
+				{"one customer 200 ms apart", 1, 2, 200 * time.Millisecond, "202 ", webhook},
+				{"webhook", 8, 5, 0, "202 ", webhook},
+				{"command line", 4, 3, 0, "exit 0 ", func(t *testing.T, job string, customer, step int) (string, error) {
+					_, errOut, code := runServedCLICommand(t, served.Endpoint, []string{"event", "publish", "job.asked", "--payload-json", fmt.Sprintf(`{"job":%q,"customer":"%d"}`, job, customer)})
+					return fmt.Sprintf("exit %d %s", code, errOut), nil
+				}},
+				{"chat", 4, 3, 0, "202 ", func(t *testing.T, job string, customer, step int) (string, error) {
+					message := customer*10 + step
+					return post("telegram", "X-Telegram-Bot-Api-Secret-Token", secret, fmt.Sprintf(`{"update_id":%d,"message":{"message_id":%d,"from":{"id":%d},"chat":{"id":%d,"type":"private"},"text":%q}}`, message, message, customer, customer, job))
+				}},
+			} {
+				t.Run(way.name, func(t *testing.T) {
+					wantChats, wantJobs := map[any]any{}, map[any]any{}
+					together := make(chan struct{})
+					var senders sync.WaitGroup
+					for number := range way.customers {
+						customer := 100*(round+1) + number
+						wantChats[fmt.Sprint(customer)] = float64(way.steps)
+						for step := range way.steps {
+							job := fmt.Sprintf("%d-%d", customer, step)
+							wantJobs[job] = float64(1)
+							senders.Go(func() {
+								<-together
+								time.Sleep(time.Duration(step) * way.apart)
+								answer, err := way.send(t, job, customer, step)
+								// SQLite can store a webhook and still answer 503. The
+								// provider repeats it. Goes with the repair of that
+								// 503, which #3320 keeps apart.
+								if backend == "sqlite" && strings.HasPrefix(answer, "503 ") {
+									t.Logf("%s was answered %s", job, answer)
+									if answer, err = way.send(t, job, customer, step); strings.HasPrefix(answer, "200 ") {
+										return
+									}
+								}
+								if err != nil || !strings.HasPrefix(answer, way.answer) {
+									t.Errorf("%s was refused: %s %v", job, answer, err)
+								}
+							})
+						}
+					}
+					held := 0
+					if way.customers == 1 {
+						held = way.steps
+					}
+					barrier.expect(held)
+					close(together)
+					if held > 0 {
+						barrier.between(t, func() {})
+					}
+					senders.Wait()
+					if t.Failed() {
+						return
+					}
+					var chats map[any]any
+					var diagnosis struct {
+						GivenUp []operatorread.RunDebugFailureDelivery `json:"failed_deliveries"`
+					}
+					for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(250 * time.Millisecond) {
+						requireServedJSONRPCResult(t, served.Endpoint, "run.diagnose", map[string]any{"run_id": runs[0].RunID}, &diagnosis)
+						diagnosis.GivenUp = slices.DeleteFunc(diagnosis.GivenUp, func(d operatorread.RunDebugFailureDelivery) bool { return d.Status != "dead_letter" })
+						if chats = handled(t, "chat", "customer", wantChats); len(diagnosis.GivenUp) > 0 || reflect.DeepEqual(chats, wantChats) || time.Now().After(deadline) {
+							break
+						}
+					}
+					if jobs := handled(t, "jobs", "job", wantJobs); len(diagnosis.GivenUp) > 0 || !reflect.DeepEqual(chats, wantChats) || !reflect.DeepEqual(jobs, wantJobs) {
+						t.Fatalf("customers=%v jobs=%v given up=%+v", chats, jobs, diagnosis.GivenUp)
+					}
+					requireServedRunStatus(t, served.Endpoint, runs[0].RunID, "live")
+				})
 			}
 		})
 	}
