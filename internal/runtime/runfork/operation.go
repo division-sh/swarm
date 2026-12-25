@@ -17,6 +17,12 @@ func OutcomeReadback(ctx context.Context) (context.Context, context.CancelFunc) 
 	return context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 }
 
+type ForkMemoryNotice struct {
+	Named       string
+	Parent      ForkOperationRequest
+	Preparation SelectedForkPreparationBinding
+}
+
 // ForkOperationRequest is the durable request-to-child identity. The transport
 // hash permits lookup before mutable source aliases are resolved. The request
 // hash binds caller-selected inputs; ResolvedPoint binds the selected revision

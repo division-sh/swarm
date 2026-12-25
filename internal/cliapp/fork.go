@@ -41,19 +41,20 @@ type forkCommandOptions struct {
 }
 
 type runForkResult struct {
-	MemoryNotice    string            `json:"memory_notice,omitempty"`
-	SourceLabel     string            `json:"source_label"`
-	Owner           string            `json:"owner"`
-	SourceRunID     string            `json:"source_run_id"`
-	SourceRunStatus string            `json:"source_run_status"`
-	SourceFrozen    *bool             `json:"source_frozen"`
-	ForkRunID       string            `json:"fork_run_id"`
-	ForkPointKind   string            `json:"fork_point_kind"`
-	ForkRevision    int64             `json:"fork_revision"`
-	ForkEventID     string            `json:"fork_event_id,omitempty"`
-	ForkRunStatus   string            `json:"fork_run_status"`
-	BundleHash      string            `json:"bundle_hash"`
-	DataPins        []durabledata.Pin `json:"data_pins"`
+	MemoryNotice          string            `json:"memory_notice,omitempty"`
+	InheritedMemoryNotice string            `json:"inherited_memory_notice,omitempty"`
+	SourceLabel           string            `json:"source_label"`
+	Owner                 string            `json:"owner"`
+	SourceRunID           string            `json:"source_run_id"`
+	SourceRunStatus       string            `json:"source_run_status"`
+	SourceFrozen          *bool             `json:"source_frozen"`
+	ForkRunID             string            `json:"fork_run_id"`
+	ForkPointKind         string            `json:"fork_point_kind"`
+	ForkRevision          int64             `json:"fork_revision"`
+	ForkEventID           string            `json:"fork_event_id,omitempty"`
+	ForkRunStatus         string            `json:"fork_run_status"`
+	BundleHash            string            `json:"bundle_hash"`
+	DataPins              []durabledata.Pin `json:"data_pins"`
 }
 
 func newForkCommand(opts rootCommandOptions) *cobra.Command {
@@ -362,6 +363,9 @@ func writeRunForkHuman(w io.Writer, result runForkResult, opts forkCommandOption
 	fmt.Fprintf(w, "status=%s source=%s\n", formatCLIHumanCode(cliHumanCodeRunStatus, result.ForkRunStatus), humanSourceIdentity(result.BundleHash, result.SourceLabel))
 	fmt.Fprintf(w, "data_pins=%d\n", len(result.DataPins))
 	fmt.Fprintf(w, "owner=%s\n", result.Owner)
+	if result.InheritedMemoryNotice != "" {
+		fmt.Fprintln(w, result.InheritedMemoryNotice)
+	}
 	point := runfork.RunForkPointKind(result.ForkPointKind)
 	if point == runfork.RunForkPointRunStart {
 		return

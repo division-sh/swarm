@@ -13,10 +13,12 @@ import (
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/diaglog"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/llm/selection"
 	"github.com/division-sh/swarm/internal/runtime/runbundle"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	runtimerunforkexecution "github.com/division-sh/swarm/internal/runtime/runforkexecution"
 	runtimerunlifecycle "github.com/division-sh/swarm/internal/runtime/runlifecycle"
+	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/sourceartifact"
 	"github.com/google/uuid"
 )
@@ -26,7 +28,7 @@ type RunForkAvailabilityStore interface {
 }
 
 type RunForkOperationReader interface {
-	ReadForkMemoryNotice(context.Context, runfork.ForkOperationRequest) (string, error)
+	ReadForkMemoryNotice(context.Context, runfork.ForkOperationRequest) (runfork.ForkMemoryNotice, error)
 	LoadForkOperation(context.Context, string, string, string) (runfork.ForkOperationRecord, bool, error)
 	LoadForkOperationByID(context.Context, string) (runfork.ForkOperationRecord, bool, error)
 }
@@ -48,6 +50,7 @@ type RunForkExecutionRequest struct {
 
 type RunForkExecutionResult struct {
 	MemoryNotice           string            `json:"memory_notice,omitempty"`
+	InheritedMemoryNotice  string            `json:"inherited_memory_notice,omitempty"`
 	SourceLabel            string            `json:"source_label"`
 	Owner                  string            `json:"owner"`
 	SourceRunID            string            `json:"source_run_id"`
@@ -427,14 +430,40 @@ func projectForkOperationResult(ctx context.Context, opts RunForkHandlerOptions,
 		}
 		result.SourceLabel = label
 	}
-	if !record.Request.AtStart {
-		notice, err := opts.Operations.ReadForkMemoryNotice(ctx, record.Request)
-		if err != nil {
-			return RunForkExecutionResult{}, err
-		}
-		result.MemoryNotice = notice
+	notice, err := opts.Operations.ReadForkMemoryNotice(ctx, record.Request)
+	if err != nil {
+		return RunForkExecutionResult{}, err
+	}
+	result.MemoryNotice = notice.Named
+	if inheritedMemory(ctx, opts.Executor, notice) {
+		result.InheritedMemoryNotice = r.SourceRunID + " is a fork itself. Agents that hadn't spoken in it by that point also start without the conversation they brought along."
 	}
 	return result, nil
+}
+
+func inheritedMemory(ctx context.Context, executor RunForkExecutor, notice runfork.ForkMemoryNotice) bool {
+	parent := notice.Parent
+	if parent.TargetBundleHash == "" || parent.AtStart || parent.PublicationID != "" || parent.ForkEventID != "" {
+		return false
+	}
+	loaded, err := executor.InspectRunForkSelectedContractSourceForRequest(ctx, runtimerunforkexecution.SelectedContractSourceLoadRequest{
+		Responsibility: runtimerunforkexecution.RecordedSelectedSource(parent.TargetRootReference), BundleHash: parent.TargetBundleHash, Selection: parent.ContractSelection,
+	})
+	if err != nil || loaded.RootedSource.Admission().Reference() != parent.TargetRootReference {
+		return true
+	}
+	for _, decl := range semanticview.AgentDeclarations(loaded.Source) {
+		name, err := decl.NamePlan()
+		if !decl.Entry.Memory || err != nil {
+			continue
+		}
+		for _, actor := range notice.Preparation.Actors {
+			if actor.Backend != selection.BackendClaudeCLI && actor.Plan.Name.Owner == name.OwnerURI && actor.Plan.Name.AgentID == name.AgentID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validateRunForkExecutionResult(result RunForkExecutionResult) error {

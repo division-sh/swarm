@@ -6,11 +6,11 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 )
 
-func (s *PostgresStore) ReadForkMemoryNotice(ctx context.Context, request runfork.ForkOperationRequest) (string, error) {
+func (s *PostgresStore) ReadForkMemoryNotice(ctx context.Context, request runfork.ForkOperationRequest) (runfork.ForkMemoryNotice, error) {
 	return s.runForkPostgresOwner.ReadForkMemoryNotice(ctx, request)
 }
 
-func (s *SQLiteRuntimeStore) ReadForkMemoryNotice(ctx context.Context, request runfork.ForkOperationRequest) (string, error) {
+func (s *SQLiteRuntimeStore) ReadForkMemoryNotice(ctx context.Context, request runfork.ForkOperationRequest) (runfork.ForkMemoryNotice, error) {
 	return s.runForkSQLiteOwner.ReadForkMemoryNotice(ctx, request)
 }
 
