@@ -219,6 +219,12 @@ func (am *AgentManager) CanonicalizeDynamicFlowRuntimeStartupReadiness(ctx conte
 func (am *AgentManager) renewedDynamicFlowReadinessPlans(ctx context.Context, projection runtimepipeline.DynamicFlowRuntimeReadinessProjection, source dynamicFlowRuntimeReadinessSource, startup DynamicFlowRuntimeStartupReadiness) ([]runtimepipeline.DynamicFlowRuntimeReadinessPlanReconciliation, error) {
 	var renewals []runtimepipeline.DynamicFlowRuntimeReadinessPlanReconciliation
 	for _, item := range slices.Concat(projection.SourceTransitionRequired, projection.CurrentCompleted, projection.CurrentPending) {
+		if item.Plan.BundleHash == source.fact.BundleHash() {
+			// The config doesn't change the version, so such a plan isn't renewed but refused.
+			if err := validateDynamicFlowRuntimeReadinessCallbackSource(item.Plan, source); err != nil {
+				return nil, &dynamicFlowRuntimeReadinessFinalizationError{cause: err}
+			}
+		}
 		expected, err := am.deriveCurrentDynamicFlowRuntimeReadinessPlan(ctx, item, source)
 		if err != nil {
 			return nil, &dynamicFlowRuntimeReadinessFinalizationError{cause: fmt.Errorf("derive current-source dynamic flow readiness %s: %w", item.InstancePath, err)}
