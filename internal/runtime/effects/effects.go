@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -594,7 +595,18 @@ type RecoverySummary struct {
 type RecoveryRequest struct {
 	now              time.Time
 	executionPosture executionposture.Posture
+	left             []string
 }
+
+// EndedRunRecoveryError is a call that a start can't settle, of a run that has
+// ended. The start names the run and goes on without that call.
+type EndedRunRecoveryError struct {
+	RunID, AttemptID string
+	Err              error
+}
+
+func (e *EndedRunRecoveryError) Error() string { return e.Err.Error() }
+func (e *EndedRunRecoveryError) Unwrap() error { return e.Err }
 
 func NewRecoveryRequest(now time.Time, posture executionposture.Posture) RecoveryRequest {
 	return RecoveryRequest{now: now.UTC(), executionPosture: posture}
@@ -611,6 +623,13 @@ func (r RecoveryRequest) Validate() error {
 }
 
 func (r RecoveryRequest) Now() time.Time { return r.now }
+
+func (r RecoveryRequest) Leaving(attemptIDs ...string) RecoveryRequest {
+	r.left = append(slices.Clone(r.left), attemptIDs...)
+	return r
+}
+
+func (r RecoveryRequest) Leaves(attemptID string) bool { return slices.Contains(r.left, attemptID) }
 
 func (r RecoveryRequest) Admit(mode ExecutionMode) error {
 	return r.executionPosture.Admit(mode, "external effect startup recovery")

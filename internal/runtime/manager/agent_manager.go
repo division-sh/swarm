@@ -69,6 +69,7 @@ type AgentManager struct {
 	startupAgentsHydrated           bool
 	startupEffectsMu                sync.Mutex
 	startupEffectsReconciled        bool
+	startupLeftCalls                []string
 
 	runMu              sync.Mutex
 	authBreakerTripped bool

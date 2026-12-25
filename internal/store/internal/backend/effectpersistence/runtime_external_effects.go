@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -132,6 +133,7 @@ func (s *EffectPostgresOwner) ReconcileExternalEffectAttempts(ctx context.Contex
 			if err != nil {
 				return err
 			}
+			candidates = slices.DeleteFunc(candidates, func(c externalEffectRecoveryCandidate) bool { return request.Leaves(c.AttemptID) })
 			if err := admitExternalEffectRecoveryCandidates(request, candidates); err != nil {
 				return err
 			}
@@ -178,6 +180,7 @@ func (s *EffectSQLiteOwner) ReconcileExternalEffectAttempts(ctx context.Context,
 			if err != nil {
 				return err
 			}
+			candidates = slices.DeleteFunc(candidates, func(c externalEffectRecoveryCandidate) bool { return request.Leaves(c.AttemptID) })
 			if err := admitExternalEffectRecoveryCandidates(request, candidates); err != nil {
 				return err
 			}

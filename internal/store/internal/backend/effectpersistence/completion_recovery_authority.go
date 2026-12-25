@@ -3,6 +3,7 @@ package effectpersistence
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -23,7 +24,13 @@ func selectAbandonedCompletionAttempts(ctx context.Context, tx *sql.Tx, delivery
 	for _, row := range attempts {
 		observation, err := observations.readAuthority(ctx, tx, row, now, sqlite)
 		if err != nil {
-			return nil, err
+			ended, endedErr := recoveryRunNeedsNoSuccessor(ctx, tx, !sqlite, row.AgentRunID)
+			if endedErr != nil || !ended {
+				return nil, errors.Join(err, endedErr)
+			}
+			// Its settlement meets the same error and names the run.
+			selected = append(selected, row)
+			continue
 		}
 		// Only native state from this transaction enters actual selection.
 		abandoned, err := observations.recoveryDecision(ctx, tx, delivery, observation, observation.actor.State.Generation, now, sqlite)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/agenttopology"
 	runtimeagentidentity "github.com/division-sh/swarm/internal/runtime/core/agentidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
+	"github.com/division-sh/swarm/internal/runtime/diaglog"
+	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	runtimesessions "github.com/division-sh/swarm/internal/runtime/sessions"
 	"github.com/google/uuid"
 )
@@ -87,7 +90,7 @@ func (am *AgentManager) RebindLifecycleExecutionForStartup(ctx context.Context) 
 		if deferToReadiness {
 			continue
 		}
-		if err := am.lifecycle.commitProcessTakeover(ctx, store, identity, state, target); err != nil {
+		if err := am.takeOverForStartup(ctx, store, identity, state, target); err != nil {
 			return err
 		}
 	}
@@ -124,6 +127,32 @@ func (am *AgentManager) deferStartupTakeoverToReadiness(ctx context.Context, sta
 		return false, errors.New("stored readiness does not own the lifecycle identity")
 	}
 	return item.Plan.BundleHash != target.BundleHash, nil
+}
+
+// takeOverForStartup takes a cell over. An open call of an ended run that can't
+// be settled is named and left, and is no reason to refuse the start.
+func (am *AgentManager) takeOverForStartup(ctx context.Context, store AgentLifecyclePersistence, identity runtimeagentidentity.Identity, state AgentLifecycleState, target ProcessExecutionBinding) error {
+	err := am.lifecycle.commitProcessTakeover(ctx, store, identity, state, target)
+	if am.leaveEndedRunCall(err) {
+		return nil
+	}
+	return err
+}
+
+// leaveEndedRunCall names a run that has ended and whose open call the start
+// can't settle, and leaves that call. The other runs aren't kept out by it.
+func (am *AgentManager) leaveEndedRunCall(err error) bool {
+	var ended *runtimeeffects.EndedRunRecoveryError
+	if !errors.As(err, &ended) {
+		return false
+	}
+	if !slices.Contains(am.startupLeftCalls, ended.AttemptID) {
+		am.startupLeftCalls = append(am.startupLeftCalls, ended.AttemptID)
+		diaglog.ProcessLog(diaglog.LevelError, "startup-recovery",
+			fmt.Sprintf("Run %s has ended, but its open call %s can't be settled: %v. The start goes on without it", ended.RunID, ended.AttemptID, ended.Err),
+			"run_id", ended.RunID, "attempt_id", ended.AttemptID)
+	}
+	return true
 }
 
 func (c *agentLifecycleCoordinator) commitProcessTakeover(

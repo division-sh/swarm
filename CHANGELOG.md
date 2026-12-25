@@ -35,6 +35,13 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   off and only then takes up the next message. Until now that message could go
   first, and the message whose call was cut off was given up.
 
+### Fixed
+
+- After `swarm control stop` of a run whose agent was still waiting for the
+  model, the server starts again. The start settles the open calls of a run that
+  has ended as uncertain and doesn't make them again. A store that no longer
+  started because of this starts with this version. (#3336)
+
 ## [Unreleased]
 
 Release target: v0.7.0 on November 7, 2026, without a second release candidate.
