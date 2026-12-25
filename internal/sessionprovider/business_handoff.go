@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/division-sh/swarm/internal/channelonboarding"
@@ -30,6 +31,12 @@ type sessionBusinessHandoff struct {
 }
 
 func (h *sessionBusinessHandoff) drain(ctx context.Context) error {
+	return h.drainFrom(ctx, "")
+}
+
+// drainFrom takes this conversation's messages first, so that a new message
+// doesn't wait for older ones of others.
+func (h *sessionBusinessHandoff) drainFrom(ctx context.Context, conversation string) error {
 	if h == nil || h.input == nil || h.input.native == nil || h.bus == nil || h.store == nil || h.alias == "" || ctx == nil {
 		return fmt.Errorf("native handoff requires its capture, input, runtime and selected publication owners")
 	}
@@ -40,7 +47,9 @@ func (h *sessionBusinessHandoff) drain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, row := range rows {
+	others := slices.DeleteFunc(slices.Clone(rows), func(row pendingCapture) bool { return row.event.Conversation == conversation })
+	own := slices.DeleteFunc(rows, func(row pendingCapture) bool { return row.event.Conversation != conversation })
+	for _, row := range append(own, others...) {
 		// Setup capture has a separate exact claim-receipt consumer. Never turn it
 		// into business authority or discard it while draining business work.
 		if row.event.Scope.Kind != channelonboarding.SessionInputBusiness {
@@ -66,6 +75,23 @@ func (h *sessionBusinessHandoff) publish(ctx context.Context, event capturedEven
 	}
 	if err != nil || settled {
 		return err
+	}
+	// An older message of the conversation can still be with another handoff. This
+	// one waits until it is handed on, without holding up other conversations.
+	turn, _ := spool.answering.LoadOrStore(event.Conversation, make(chan struct{}, 1))
+	answering := turn.(chan struct{})
+	select {
+	case answering <- struct{}{}:
+		defer func() { <-answering }()
+	default:
+		stored()
+		select {
+		case answering <- struct{}{}:
+			<-answering
+			return h.publish(ctx, event)
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
 	}
 	admitted, err := h.input.recoverBusiness(ctx, SessionInputReference{ConnectionID: event.Scope.Session.ConnectionID,
 		OccurrenceID: event.OccurrenceID, Conversation: event.Conversation, EventID: event.EventID, Kind: event.Kind})

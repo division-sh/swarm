@@ -10,9 +10,9 @@ import (
 	"github.com/division-sh/swarm/internal/channelonboarding"
 )
 
-func (i *runtimeIncoming) drain(ctx context.Context) error {
+func (i *runtimeIncoming) drain(ctx context.Context, conversation string) error {
 	if i.registered != nil {
-		return i.handoff.drain(ctx) // The operator's messages belong to the connection's own runtimeIncoming.
+		return i.handoff.drainFrom(ctx, conversation) // The operator's messages belong to the connection's own runtimeIncoming.
 	}
 	rows, err := i.connection.captures.pendingPublications(ctx)
 	if err != nil {
@@ -35,7 +35,7 @@ func (i *runtimeIncoming) drain(ctx context.Context) error {
 		}
 		return nil
 	}
-	return i.handoff.drain(ctx)
+	return i.handoff.drainFrom(ctx, conversation)
 }
 
 // settleOnboarding shares the lock of the customers' messages. All of these

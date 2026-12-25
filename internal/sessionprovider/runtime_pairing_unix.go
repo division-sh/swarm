@@ -248,7 +248,7 @@ func (c *RuntimeConnection) PrepareSourceRollover(ctx context.Context) (err erro
 		}
 	}
 	if c.incoming != nil {
-		if err := c.incoming.drain(c.ctx); err != nil {
+		if err := c.incoming.drain(c.ctx, ""); err != nil {
 			return err
 		}
 	}

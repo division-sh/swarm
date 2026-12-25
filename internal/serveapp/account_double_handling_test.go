@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -290,14 +291,14 @@ func (p *serveNativeProtocolPeer) withholdWhatsAppReply(prefix string) func(what
 }
 
 // The clean-up of the start is held right after it stored a message that was
-// left over, and the handling of a new message finishes it meanwhile.
+// left over, and the handling of another customer's message finishes it meanwhile.
 func proveStartCleansUp(t *testing.T, backend string) {
 	opts, location, peer := prepareHeldWhatsAppServer(t, backend)
 	issue3011RegisterForSend(t, opts, peer)
 	process := launchHeldWhatsAppServer(t, opts, peer, "", "")
 	process.endpoint(t)
 	peer.awaitPostLogin()
-	customer := newWhatsAppCustomer(t, peer, whatsAppAccount, 1)
+	customer, other := newWhatsAppCustomer(t, peer, whatsAppAccount, 1), newWhatsAppCustomer(t, peer, whatsAppAccount, 2)
 	customer.write("before")
 	customer.requireAnswers(process, "before")
 	restart := func(fault bool, hold, release string) *channelOnboardingCrashServeProcess {
@@ -317,16 +318,14 @@ func proveStartCleansUp(t *testing.T, backend string) {
 	customer.write("left over")
 	awaitWhatsAppServerOutput(t, process, "incoming callback failed", 1)
 	release := filepath.Join(t.TempDir(), "release")
-	process = restart(false, "event_persisted inbound.whatsapp.message", release)
+	process = restart(false, "first_event_persisted inbound.whatsapp.message", release)
 	awaitWhatsAppServerOutput(t, process, heldWhatsAppServer, 1)
-	customer.write("new")
-	awaitWhatsAppServerOutput(t, process, heldWhatsAppServer, 2) // The new message's handling finished the one left over.
+	other.write("new")
+	other.requireAnswers(process, "new")
+	other.awaitConfirmed(process, "new") // Its handling finished the one left over.
 	writeWorkflowValidationFixtureFile(t, release, "")
 	process.endpoint(t)
-	// Which of the two is answered first is not settled here, #3290.
-	if answers := customer.awaitAnswers(process, 2); !slices.Contains(answers, "left over") || !slices.Contains(answers, "new") {
-		t.Fatalf("answers %q: %s", answers, process.output.String())
-	}
+	customer.requireAnswers(process, "left over")
 	if err := process.stop(); err != nil {
 		t.Fatal(err, process.output.String())
 	}
@@ -617,11 +616,15 @@ const (
 )
 
 // heldServer holds a served process at one kind of runtime signal until the
-// named file exists: "<kind> <event type> <file>".
-type heldServer struct{ kind, event, release string }
+// named file exists: "<kind> <event type> <file>". The kind "first_<kind>" holds
+// the first signal only.
+type heldServer struct {
+	kind, event, release string
+	taken                *atomic.Bool
+}
 
 func newHeldServer(t *testing.T) lifecycleprobe.Observer {
-	held := heldServer{}
+	held := heldServer{taken: new(atomic.Bool)}
 	if setting := os.Getenv(heldWhatsAppServerEnv); setting == "" {
 		return nil
 	} else if _, err := fmt.Sscan(setting, &held.kind, &held.event, &held.release); err != nil {
@@ -631,10 +634,14 @@ func newHeldServer(t *testing.T) lifecycleprobe.Observer {
 }
 
 func (h heldServer) NotifyLifecycle(ctx context.Context, signal lifecycleprobe.Signal) {
-	if string(signal.Kind) != h.kind || signal.EventType != h.event {
+	kind, first := strings.CutPrefix(h.kind, "first_")
+	if string(signal.Kind) != kind || signal.EventType != h.event {
 		return
 	}
 	fmt.Println(whatsAppServerReached, h.kind)
+	if first && h.taken.Swap(true) {
+		return
+	}
 	if _, err := os.Stat(h.release); err == nil {
 		return
 	}
