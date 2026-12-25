@@ -36,6 +36,7 @@ type firstEventsBarrier struct {
 	senders, attempts int
 	rolledBack        int
 	planned, release  chan struct{}
+	begun             func() // runs when a publication has stored its receiver, before the server goes on with it
 }
 
 func (b *firstEventsBarrier) expect(senders int) {
@@ -121,6 +122,12 @@ func (b *firstEventsBarrier) publish(ctx context.Context, owner runtimebus.APIEv
 	}
 	result, err := owner.CommitAPIEventPublication(ctx, command)
 	b.lost(result.Publication.RolledBackConstruction != nil)
+	b.mu.Lock()
+	begun := b.begun
+	b.mu.Unlock()
+	if begun != nil && err == nil && len(result.Publication.Activations) != 0 {
+		begun()
+	}
 	return result, err
 }
 

@@ -3,10 +3,14 @@ package serveapp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,17 +18,93 @@ import (
 
 	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/packartifact"
+	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
+	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
 )
 
+// earlierAgent holds the moment at which a new life has begun in the store and
+// the server still runs the agent of the earlier one: the message that began it
+// waits until that agent has got the other message and given it back.
+type earlierAgent struct {
+	runtimebus.DeliveryContinuationOwner
+	mu       sync.Mutex
+	gaveBack chan struct{} // nil while nothing is watched
+}
+
+func (e *earlierAgent) Acquire(id string) (worklifetime.DeliveryAcquisition, error) {
+	result, err := e.DeliveryContinuationOwner.Acquire(id)
+	if carrier, acquired := result.Acquired(); acquired && err == nil {
+		return worklifetime.AcquiredDelivery(earlierAgentCarrier{carrier, e}), nil
+	}
+	return result, err
+}
+
+type earlierAgentCarrier struct {
+	worklifetime.DeliveryContinuation
+	owner *earlierAgent
+}
+
+func (c earlierAgentCarrier) Resolve(ctx context.Context, intent worklifetime.DeliveryContinuationIntent) (worklifetime.DeliveryContinuationResolution, error) {
+	result, err := c.DeliveryContinuation.Resolve(ctx, intent)
+	c.owner.mu.Lock()
+	defer c.owner.mu.Unlock()
+	// Only a receiver that didn't take a queued message up returns it like this.
+	if intent == worklifetime.DeliveryContinuationReturn && c.owner.gaveBack != nil {
+		close(c.owner.gaveBack)
+		c.owner.gaveBack = nil
+	}
+	return result, err
+}
+
+// watch returns what holds the message that began the new life.
+func (e *earlierAgent) watch(t *testing.T) func() {
+	gaveBack := make(chan struct{})
+	e.mu.Lock()
+	e.gaveBack = gaveBack
+	e.mu.Unlock()
+	return func() {
+		select {
+		case <-gaveBack:
+		case <-time.After(30 * time.Second):
+			t.Errorf("the earlier life's agent never got the other message")
+		}
+	}
+}
+
+var letterWords = regexp.MustCompile(`letter-\d+-[a-z]+`)
+
+// lettersTold names the letters in a model request, the newest last. It is
+// empty for the request that only brings a tool's result.
+func lettersTold(request llmapi.Request) ([]string, error) {
+	var body struct {
+		Messages []struct{ Role, Content string }
+	}
+	if err := json.Unmarshal(request.Body, &body); err != nil {
+		return nil, err
+	}
+	if len(body.Messages) == 0 || body.Messages[len(body.Messages)-1].Role == "tool" {
+		return nil, nil
+	}
+	var told []string
+	for _, message := range body.Messages {
+		if message.Role == "user" {
+			told = append(told, letterWords.FindAllString(message.Content, -1)...)
+		}
+	}
+	return told, nil
+}
+
 // A customer whose flow has ended comes back with two messages at the same
 // moment. Both are held until they have planned the next life, so one of them
 // must lose it. The flow starts over once and handles both in that life. A card
 // of the earlier life is refused at that very moment too, and a message stored
-// for the earlier life is refused once the next one has begun.
+// for the earlier life is refused once the next one has begun. If an agent
+// receives the two, the new life's agent answers each of them once, although
+// one was handed to the earlier life's agent first.
 func TestServedReturningCustomersMessagesAtOnceBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
@@ -43,8 +123,8 @@ func TestServedReturningCustomersMessagesAtOnceBothStores(t *testing.T) {
 			const count = "    data_accumulation:\n      writes: [{target_field: runs, value: state.runs + 1}]\n"
 			for path, source := range map[string]string{
 				"manifest.yaml":          "version: 1.0.0\nplatform_version: '*'\n",
-				"events.yaml":            "note.asked:\n  customer: text\nvisit.asked:\n  customer: text\nvisit.ended:\n  customer: text\naccount.opened:\n  account: text\naccount.ended:\n  account: text\n",
-				"schema.yaml":            "stages: []\ninputs: [note.asked, visit.asked, visit.ended, account.opened, account.ended, inbound.partner.raw, inbound.desk.raw]\noutputs: [note.asked, visit.asked, visit.ended, account.opened, account.ended]\nconnect:\n  - {event: note.asked, from: ., to: chat, resolution: select-or-create}\n  - {event: visit.asked, from: ., to: chat, resolution: select-or-create}\n  - {event: visit.ended, from: ., to: chat, resolution: select-or-create}\n  - {event: account.opened, from: ., to: accounts, resolution: create}\n  - {event: account.ended, from: ., to: accounts, resolution: select-or-create}\n  - {event: inbound.partner.raw, from: ., to: jobs, resolution: select-or-create, key_from: payload.provider_event_id}\n  - {event: inbound.desk.raw, from: ., to: chat, resolution: select-or-create, key_from: payload.provider_event_type}\n  - {event: job.done, from: jobs, to: chat, resolution: select-or-create}\n",
+				"events.yaml":            "note.asked:\n  customer: text\nletter.asked:\n  customer: text\n  letter: text\nvisit.asked:\n  customer: text\nvisit.ended:\n  customer: text\naccount.opened:\n  account: text\naccount.ended:\n  account: text\n",
+				"schema.yaml":            "stages: []\ninputs: [note.asked, letter.asked, visit.asked, visit.ended, account.opened, account.ended, inbound.partner.raw, inbound.desk.raw]\noutputs: [note.asked, letter.asked, visit.asked, visit.ended, account.opened, account.ended]\nconnect:\n  - {event: note.asked, from: ., to: chat, resolution: select-or-create}\n  - {event: letter.asked, from: ., to: chat, resolution: select-or-create}\n  - {event: visit.asked, from: ., to: chat, resolution: select-or-create}\n  - {event: visit.ended, from: ., to: chat, resolution: select-or-create}\n  - {event: account.opened, from: ., to: accounts, resolution: create}\n  - {event: account.ended, from: ., to: accounts, resolution: select-or-create}\n  - {event: inbound.partner.raw, from: ., to: jobs, resolution: select-or-create, key_from: payload.provider_event_id}\n  - {event: inbound.desk.raw, from: ., to: chat, resolution: select-or-create, key_from: payload.provider_event_type}\n  - {event: job.done, from: jobs, to: chat, resolution: select-or-create}\n",
 				"policy.yaml":            "operator_account: '4242'\n",
 				"partner/manifest.yaml":  "version: 1.0.0\nplatform_version: '*'\n",
 				"desk/manifest.yaml":     "version: 1.0.0\nplatform_version: '*'\n",
@@ -56,10 +136,11 @@ func TestServedReturningCustomersMessagesAtOnceBothStores(t *testing.T) {
 				"jobs/events.yaml":       "job.done:\n  customer: text\n",
 				"jobs/nodes.yaml":        "worker:\n  inbound.partner.raw:\n    emit: {event: job.done, fields: {customer: payload.provider_event_type}}\n",
 				"chat/manifest.yaml":     "version: 1.0.0\nplatform_version: '*'\n",
-				"chat/schema.yaml":       "instance: customer\nstages:\n  open: {}\n  asking:\n    gate:\n      decision: keep\n      outcomes:\n        approve: {advances_to: closed}\n  closed: {final: true}\ninputs: [note.asked, visit.asked, visit.ended, job.done, inbound.desk.raw]\n",
+				"chat/schema.yaml":       "instance: customer\nstages:\n  open: {}\n  asking:\n    gate:\n      decision: keep\n      outcomes:\n        approve: {advances_to: closed}\n  closed: {final: true}\ninputs: [note.asked, letter.asked, visit.asked, visit.ended, job.done, inbound.desk.raw]\n",
 				"chat/state.yaml":        "customer: text\nruns: 0\n",
-				"chat/agents.yaml":       "reader:\n  role: reader\n  model: regular\n  subscriptions: [note.asked]\n  intent: {inline: 'Read the note.'}\n",
-				"chat/nodes.yaml":        "keeper:\n  note.asked:\n    advances_to: asking\n  visit.ended:\n    advances_to: closed\n  visit.asked:\n" + count + "  job.done:\n" + count + "  inbound.desk.raw:\n" + count,
+				"chat/agents.yaml":       "reader:\n  role: reader\n  model: regular\n  subscriptions: [note.asked]\n  intent: {inline: 'Read the note.'}\nwriter:\n  role: writer\n  model: regular\n  memory: true\n  subscriptions: [letter.asked]\n  emit_events: [letter.answered]\n  intent: {inline: 'Answer the letter.'}\n",
+				"chat/events.yaml":       "letter.answered:\n  answer: text\n",
+				"chat/nodes.yaml":        "keeper:\n  note.asked:\n    advances_to: asking\n  visit.ended:\n    advances_to: closed\n  visit.asked:\n" + count + "  letter.answered:\n" + count + "  job.done:\n" + count + "  inbound.desk.raw:\n" + count,
 				"accounts/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
 				"accounts/schema.yaml":   "instance: account\nstages:\n  open: {}\n  closed: {final: true}\ninputs: [account.opened, account.ended]\n",
 				"accounts/state.yaml":    "account: text\nruns: 0\n",
@@ -73,13 +154,19 @@ func TestServedReturningCustomersMessagesAtOnceBothStores(t *testing.T) {
 			}
 			denyProviderJourneyExternalNetwork(t)
 			model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", secret, func(request llmapi.Request) (llmapi.Reply, error) {
-				return llmapi.Reply{ID: fmt.Sprint(request.Number), Model: "fixture-model", Text: "Noted.", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}, nil
+				reply := llmapi.Reply{ID: fmt.Sprint(request.Number), Model: "fixture-model", Text: "Noted.", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}
+				told, err := lettersTold(request)
+				if len(told) != 0 {
+					reply.Tools = []llmapi.ToolCall{{ID: "answer-" + reply.ID, Name: "emit_letter_answered", Arguments: json.RawMessage(fmt.Sprintf(`{"answer":%q}`, told[len(told)-1]))}}
+				}
+				return reply, err
 			})
 			opts, start := clockDeploymentHarness(t, backend, root)
 			configureProviderJourneyLLM(t, opts.ConfigPath, "openai_compatible", model.URL)
 			barrier := &firstEventsBarrier{}
 			barrier.expect(0)
 			barrier.install(t)
+			earlier := &earlierAgent{}
 			process, served := start()
 			t.Cleanup(func() {
 				if code := process.stop(); code != 0 {
@@ -87,6 +174,10 @@ func TestServedReturningCustomersMessagesAtOnceBothStores(t *testing.T) {
 				}
 			})
 			rt := servedTestProcessRuntime(t, process)
+			earlier.DeliveryContinuationOwner = rt.Bus.DeliveryContinuationOwner()
+			if err := rt.Bus.SetDeliveryContinuationOwner(earlier); err != nil {
+				t.Fatal(err)
+			}
 			runs, err := readServedLandingRuns(t.Context(), rt)
 			if err != nil || len(runs) != 1 {
 				t.Fatalf("landing run=%+v err=%v", runs, err)
@@ -226,6 +317,73 @@ func TestServedReturningCustomersMessagesAtOnceBothStores(t *testing.T) {
 					}
 				})
 			}
+			t.Run("an agent receives them", func(t *testing.T) {
+				givenUpBefore = len(servedGivenUpDeliveries(t, served.Endpoint, runID))
+				const customer = "9101"
+				write := func(letter string) (string, error) {
+					response := requestServedJSONRPCWithTimeout(t, served.Endpoint, "event.publish", map[string]any{"run_id": runID, "bundle_hash": served.BundleHash, "event_name": "letter.asked", "payload": map[string]any{"customer": customer, "letter": letter}}, time.Minute)
+					if response.Error != nil {
+						return "", fmt.Errorf("%s was refused: %+v", letter, response.Error)
+					}
+					var published struct {
+						EventID string `json:"event_id"`
+					}
+					return published.EventID, json.Unmarshal(response.Result, &published)
+				}
+				first, err := write("letter-1-old")
+				if err != nil {
+					t.Fatal(err)
+				}
+				settled(t, first, 1)
+				receiver(t, "chat", "customer", customer, "open", 1, 1)
+				settled(t, publish(t, "visit.ended", "customer", customer), 1)
+				receiver(t, "chat", "customer", customer, "closed", 1, 1)
+				turns := len(model.Requests())
+
+				barrier.expect(2)
+				barrier.mu.Lock()
+				barrier.begun = earlier.watch(t)
+				barrier.mu.Unlock()
+				defer func() {
+					barrier.mu.Lock()
+					defer barrier.mu.Unlock()
+					barrier.begun = nil
+				}()
+				letters := []string{"letter-2-new", "letter-3-new"}
+				ids, refusals := make([]string, 2), make([]error, 2)
+				var senders sync.WaitGroup
+				for index, letter := range letters {
+					senders.Go(func() { ids[index], refusals[index] = write(letter) })
+				}
+				barrier.between(t, func() {})
+				senders.Wait()
+				if err := errors.Join(refusals...); err != nil {
+					t.Fatal(err)
+				}
+				for _, id := range ids {
+					settled(t, id, 1)
+				}
+				receiver(t, "chat", "customer", customer, "open", 2, 2)
+				if losers, plans := barrier.outcome(); losers != 1 || plans != 2 {
+					t.Errorf("losers=%d plans of a new life=%d, want 1 and 2", losers, plans)
+				}
+				asked := map[string]int{}
+				for _, request := range model.Requests()[turns:] {
+					told, err := lettersTold(request)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(told) != 0 {
+						asked[told[len(told)-1]]++
+					}
+					if slices.Contains(told, "letter-1-old") {
+						t.Errorf("the new life's agent was told %v", told)
+					}
+				}
+				if asked[letters[0]] != 1 || asked[letters[1]] != 1 || len(asked) != 2 {
+					t.Errorf("the model was asked %v, want each letter once", asked)
+				}
+			})
 			t.Run("create", func(t *testing.T) {
 				givenUpBefore = len(servedGivenUpDeliveries(t, served.Endpoint, runID))
 				publish(t, "account.opened", "account", "ann")

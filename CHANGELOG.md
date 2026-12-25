@@ -36,7 +36,7 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   first, and the message whose call was cut off was given up.
 - A WhatsApp account stays connected when one of its messages is handled while
   another account reconnects. Until now it could be closed until the next start,
-  and a start could end with an error.
+  and a start could end with an error. (#3358)
 
 ### Fixed
 
@@ -57,6 +57,22 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   the server runs. (#3304)
 - A message an agent has just taken up when the server is stopped is handled once
   instead of being lost. (#3304)
+- The first `swarm serve` of a project with sub-flows no longer ends now and then
+  with "readiness observation is stale". (#3364)
+- A customer who writes again after their flow has ended is answered. Until now
+  the agent's first message of the new round was given up unless the server had
+  been restarted in between. (#3365)
+- A customer's message no longer stays unanswered now and then until another
+  message or a restart. (#3368)
+- Two messages that a customer sends at the same moment after their flow has
+  ended are both handled. Until now one of them was refused or given up with
+  `instance_restarted`. (#3366)
+- A webhook message for a customer who has only just written for the first time
+  is answered with 202 instead of now and then with 503, although it was stored.
+  (#3320)
+- `swarm control pause --all` and `swarm control continue --all` work after a run
+  was forked onto other files. Until now both were refused with
+  `BUNDLE_SCOPE_REQUIRED`. (#3372)
 
 ## [Unreleased]
 
