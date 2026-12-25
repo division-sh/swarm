@@ -529,7 +529,7 @@ func TestForkMemoryBothStores(t *testing.T) {
 							t.Fatalf("revised prompt: %v", err)
 						}
 						rt.BundleHash = fact.BundleHash()
-						revised := requireSelectedForkExecutionRPCResult(t, rt.Endpoint, map[string]any{"source_run_id": empty, "bundle_hash": rt.BundleHash, "idempotency_key": "changed-prompt"}).ForkRunID
+						revised := requireSelectedForkExecutionRPCResult(t, rt.Endpoint, map[string]any{"source_run_id": empty.ForkRunID, "bundle_hash": rt.BundleHash, "idempotency_key": "changed-prompt"}).ForkRunID
 						turn(revised, "a", "fact-changed", "fact-empty fact-changed")
 						if !strings.Contains(string(standIn.Requests()[7].Body), "Use the revised instructions.") {
 							t.Fatal("fork did not use the target prompt")
