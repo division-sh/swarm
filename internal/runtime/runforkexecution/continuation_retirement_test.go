@@ -2,12 +2,36 @@ package runforkexecution
 
 import (
 	"context"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/runtime/deliverycontinuation"
 )
+
+func TestFailedRecoveryReleasesTheReadinessLoopBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			fixture := newActivityForkFixture(t, backend)
+			ctx, request, _ := q1GateComponentSource(t, fixture.owner, false, true, true)
+			attachment := q1StageBranchPointComponent(t, ctx, request)
+			runtime, container := attachment.prepared.retainedRuntime, attachment.container
+			if err := runtime.startExecution(container.attachment.ctx, container.attachment.pipeline, container.diagnostics, false); err != nil {
+				t.Fatal(err)
+			}
+			// The manager runs already, so the recovery fails after it has held the loop.
+			err := runtime.startExecution(container.attachment.ctx, container.attachment.pipeline, container.diagnostics, true)
+			if err == nil || !strings.Contains(err.Error(), "already running") {
+				t.Fatalf("recovery on a running manager: %v", err)
+			}
+			if reflect.ValueOf(runtime.manager).Elem().FieldByName("dynamicFlowStartupTopologyPending").Bool() {
+				t.Fatal("the readiness loop is still held")
+			}
+		})
+	}
+}
 
 func TestSelectedContinuationRetirementSealsQuietCutBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
