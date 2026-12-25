@@ -447,8 +447,12 @@ func provePausedForkChangedFiles(t *testing.T, binary, root, backend string, kil
 	if !killed {
 		requireRestartMessageParked(t, ctx, p, first, kept)
 		pause(child)
+		revised := modelRequests(prompts[0])
 		continueFullLifecycleRun(t, p.rpc, first)
 		requireRestartAgentAnswer(t, ctx, p, modelRequests, first, kept, "", "kept-by-the-first-fork", 1)
+		if original, now := modelRequests("Finish the test task."), modelRequests(prompts[0]); original != 1 || now != revised {
+			t.Errorf("the first fork didn't keep its files: %d requests with its prompt, %d more with the changed one", original, now-revised)
+		}
 	}
 	stop()
 }

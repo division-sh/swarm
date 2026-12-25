@@ -58,6 +58,10 @@ stages:
       writes: [{target_field: done, value: state.done + 1}]
 `,
 			})
+			// Only a chat linked by `swarm channel connect` outlives changed files.
+			if !h.registration.DeploymentRegistration {
+				t.Fatal("the chat isn't linked as `swarm channel connect` links it")
+			}
 			s := &changingShop{t: t, endpoint: h.rpcEndpoint()}
 			fork := s.fork(requireServedLiveLandingRunID(t, s.endpoint, hash, "."))
 			done := func(key string) (stage string, count float64) {
