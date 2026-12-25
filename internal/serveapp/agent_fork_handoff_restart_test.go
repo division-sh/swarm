@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/division-sh/swarm/internal/cliapp"
+	"github.com/division-sh/swarm/internal/operatorread"
 	runtimepkg "github.com/division-sh/swarm/internal/runtime"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
@@ -262,6 +263,12 @@ func (h *agentMoveFixture) cutFork(p *channelOnboardingCrashServeProcess, endpoi
 			original := h.run
 			h.run = h.handoffChild(false, "selected_fork_declaration_plan")
 			waiting = h.send(endpoint, "waiting-at-handoff")
+			var event operatorread.OperatorEventFull
+			requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": waiting}, &event)
+			if len(event.Deliveries) != 1 || event.Deliveries[0].SubscriberType != "agent" ||
+				event.Deliveries[0].SubscriberID != "worker" || event.Deliveries[0].Status != "pending" || event.Deliveries[0].Terminal {
+				t.Fatalf("expected one pending fork worker before kill: %+v", event.Deliveries)
+			}
 			h.run = original
 		}
 		if err := p.kill(); err != nil {
