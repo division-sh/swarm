@@ -423,8 +423,10 @@ func selectedEmptyDeploymentStart(source runtimerunlifecycle.Snapshot, plan runf
 	if len(plan.WorkflowTimers)+len(plan.JoinSchedules)+len(plan.OneShotSchedules)+len(plan.ReplyContexts) != 0 {
 		return false
 	}
-	return source.Origin.Kind() == runtimerunlifecycle.OriginDeployment &&
-		plan.SourceRunID == source.RunID && plan.ForkPoint.Kind == runfork.RunForkPointRunStart &&
+	// A fork from the start begins as empty as the deployment it was made from.
+	fromStart := source.Origin.Kind() == runtimerunlifecycle.OriginDeployment ||
+		source.Origin.Kind() == runtimerunlifecycle.OriginForkMaterialization && source.Origin.ForkPointKind() == runtimerunlifecycle.ForkOriginPointRunStart
+	return fromStart && plan.SourceRunID == source.RunID && plan.ForkPoint.Kind == runfork.RunForkPointRunStart &&
 		plan.StartFirstTurn == nil && plan.EventCountAtFork == 0 &&
 		plan.ReconstructedEntityCount == 0 && len(plan.Entities) == 0 &&
 		plan.PendingWorkCount == 0 && len(plan.PendingWork) == 0 &&

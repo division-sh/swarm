@@ -40,6 +40,20 @@ func TestSelectedForkExecutedCountUsesDurableOriginsBothStores(t *testing.T) {
 					t.Fatal("nonempty or non-start cut was accepted as an empty deployment start", invalid)
 				}
 			}
+			for _, fromStart := range []bool{true, false} {
+				kind := runlifecycle.ForkOriginPointStateRevision
+				if fromStart {
+					kind = runlifecycle.ForkOriginPointRunStart
+				}
+				fork, err := runlifecycle.ForkMaterializationRunOrigin(uuid.NewString(), kind, 1, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				source.Origin = fork
+				if selectedEmptyDeploymentStart(source, empty) != fromStart {
+					t.Fatalf("empty start of a fork: from the start=%t", fromStart)
+				}
+			}
 			source.Origin = runlifecycle.ScenarioSetupRunOrigin()
 			if selectedEmptyDeploymentStart(source, empty) {
 				t.Fatal("another origin was accepted as an empty deployment start")
