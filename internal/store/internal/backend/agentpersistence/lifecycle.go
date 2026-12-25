@@ -653,17 +653,7 @@ func validateLifecycleExpectation(req runtimemanager.AgentLifecycleTransition, p
 			return lifecycleConflict(req, previous, true)
 		}
 		if readinessRetirementAcrossProcesses(req) {
-			old := previous.Topology.Authority.Readiness
-			next := req.Topology.Authority.Readiness
-			selected := previous.Topology.Authority.Selected
-			if next == nil || previous.Topology.Validate() != nil ||
-				(old == nil && selected == nil) || (old != nil && (old.RunID != next.RunID || old.InstancePath != next.InstancePath)) ||
-				(selected != nil && selected.RunID != next.RunID) ||
-				previous.Identity.Normalize() != req.Identity.Normalize() || previous.ConfigRevision != req.ConfigRevision ||
-				previous.ProcessBinding.SameProcessLease(req.ProcessBinding) ||
-				(previous.Phase != runtimemanager.AgentLifecycleRegistered && previous.Phase != runtimemanager.AgentLifecycleRunning) {
-				return lifecycleConflict(req, previous, true)
-			}
+			return validateCrossProcessReadinessRetirement(req, previous)
 		}
 	case "source_set_rebind", "source_set_retire":
 		if !previous.ProcessBinding.SameProcessLease(req.ProcessBinding) {
@@ -682,6 +672,21 @@ func validateLifecycleExpectation(req runtimemanager.AgentLifecycleTransition, p
 			}
 			return lifecycleConflict(req, previous, true)
 		}
+	}
+	return nil
+}
+
+func validateCrossProcessReadinessRetirement(req runtimemanager.AgentLifecycleTransition, previous runtimemanager.AgentLifecycleState) error {
+	old := previous.Topology.Authority.Readiness
+	next := req.Topology.Authority.Readiness
+	selected := previous.Topology.Authority.Selected
+	if next == nil || previous.Topology.Validate() != nil ||
+		(old == nil && selected == nil) || (old != nil && (old.RunID != next.RunID || old.InstancePath != next.InstancePath)) ||
+		(selected != nil && selected.RunID != next.RunID) ||
+		previous.Identity.Normalize() != req.Identity.Normalize() || previous.ConfigRevision != req.ConfigRevision ||
+		previous.ProcessBinding.SameProcessLease(req.ProcessBinding) ||
+		(previous.Phase != runtimemanager.AgentLifecycleRegistered && previous.Phase != runtimemanager.AgentLifecycleRunning) {
+		return lifecycleConflict(req, previous, true)
 	}
 	return nil
 }
