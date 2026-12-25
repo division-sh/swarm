@@ -123,7 +123,16 @@ func TestMailboxCompletionServeProcessHelper(t *testing.T) {
 			}
 		}
 	}
-	if request.Barrier && (request.SelectionCut == "retry_decision" || request.SelectionCut == "retry_activity") {
+	if request.Barrier && request.SelectionCut == "customer_stored" {
+		configureHostWorkspaceProofLifecycle(t)
+		opts.TestLLMRuntime = servedNoopLLMRuntime{}
+		stored, hold := os.NewFile(3, "customer-stored"), holdNewCustomersAttachment(t)
+		defer stored.Close()
+		go func() {
+			<-hold.committed
+			_, _ = stored.Write([]byte{1})
+		}()
+	} else if request.Barrier && (request.SelectionCut == "retry_decision" || request.SelectionCut == "retry_activity") {
 		installDecisionNodeMissingPin(t, &opts, request.SelectionCut)
 	} else if request.Barrier && (request.SelectionCut == "mailbox.card_decided" || request.SelectionCut == "t/compute.rejected" || request.SelectionCut == "agent_begun") {
 		ready, release := os.NewFile(3, "mailbox-committed"), os.NewFile(4, "mailbox-release")

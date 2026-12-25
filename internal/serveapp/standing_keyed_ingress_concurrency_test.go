@@ -298,6 +298,13 @@ connect:
 	if wantStatus == http.StatusServiceUnavailable && strings.TrimSpace(string(first.body)) != "committed inbound publication evidence is invalid" {
 		t.Fatalf("wrong HTTP refusal: %s", first.body)
 	}
+	if order == "invalid_evidence" {
+		var logs operatorread.OperatorRuntimeLogListResult
+		requireServedJSONRPCResult(t, served.Endpoint, "runtime.logs", map[string]any{"limit": 100}, &logs)
+		if raw, err := json.Marshal(logs); err != nil || !strings.Contains(string(raw), `"reason":"`) || strings.Contains(string(raw), "unclassified_runtime_error") {
+			t.Fatalf("the operator does not read what contradicts: %v %s", err, raw)
+		}
+	}
 	if order == "pause_with_independent_error" && !mixedPause.Load() {
 		t.Fatal("HTTP refusal did not join the independent error to the real pause result")
 	}
