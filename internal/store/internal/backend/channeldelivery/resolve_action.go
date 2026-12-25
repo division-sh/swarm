@@ -182,11 +182,12 @@ func resolveActionFactTx(ctx context.Context, tx interface {
 		plan.delivery_id, render.render_id, render.render_hash, render.render_input, receipt.effect_operation_id,
 		plan.source_kind, plan.source_id, plan.principal_id, binding.binding_revision,
 		activation.activation_id, activation.activation_revision,
-		plan.current_render_id=render.render_id, receipt.provider_reference
+		plan.current_render_id=render.render_id, ` + supersededVerdict + `, receipt.provider_reference
 		FROM channel_delivery_actions action
 		JOIN channel_delivery_renders render ON render.render_id=action.render_id
 		JOIN channel_delivery_plans plan ON plan.delivery_id=render.delivery_id
-		JOIN channel_delivery_receipts receipt ON receipt.effect_operation_id=plan.current_receipt_operation_id
+		JOIN channel_delivery_receipts receipt ON receipt.render_id=action.render_id
+		    AND (receipt.effect_operation_id=plan.current_receipt_operation_id OR ` + supersededVerdict + `)
 		JOIN channel_delivery_defaults selected ON selected.singleton_id=1
 		JOIN operator_channel_bindings binding ON binding.interface_key=plan.interface_key
 		JOIN channel_onboarding_operations onboarding ON onboarding.identity_operation_id=binding.operation_id
@@ -218,11 +219,12 @@ func resolveActionFactTx(ctx context.Context, tx interface {
 			plan.delivery_id::text, render.render_id::text, render.render_hash, render.render_input, receipt.effect_operation_id::text,
 			plan.source_kind, plan.source_id::text, plan.principal_id::text, binding.binding_revision,
 			activation.activation_id::text, activation.activation_revision,
-			plan.current_render_id=render.render_id, receipt.provider_reference
+			plan.current_render_id=render.render_id, ` + supersededVerdict + `, receipt.provider_reference
 			FROM channel_delivery_actions action
 			JOIN channel_delivery_renders render ON render.render_id=action.render_id
 			JOIN channel_delivery_plans plan ON plan.delivery_id=render.delivery_id
-			JOIN channel_delivery_receipts receipt ON receipt.effect_operation_id=plan.current_receipt_operation_id
+			JOIN channel_delivery_receipts receipt ON receipt.render_id=action.render_id
+			    AND (receipt.effect_operation_id=plan.current_receipt_operation_id OR ` + supersededVerdict + `)
 			JOIN channel_delivery_defaults selected ON selected.singleton_id=1
 			JOIN operator_channel_bindings binding ON binding.interface_key=plan.interface_key
 			JOIN channel_onboarding_operations onboarding ON onboarding.identity_operation_id=binding.operation_id
@@ -261,6 +263,11 @@ func resolveActionFactTx(ctx context.Context, tx interface {
 	return scanResolvedAction(ctx, tx, query, args, fact, postgres, mutation, channelnative.TransportParent{})
 }
 
+// A historical receipt can prove which superseded card was answered, never
+// authorize an action. Keep the same sender, parent and sent-message checks.
+const supersededVerdict = `(action.action_kind='verdict' AND plan.source_kind='card'
+	AND EXISTS (SELECT 1 FROM decision_cards card WHERE card.card_id=plan.source_id AND card.status='superseded'))`
+
 type actionQueryer interface {
 	intentQueryer
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
@@ -286,7 +293,7 @@ func scanResolvedAction(ctx context.Context, tx actionQueryer, query string, arg
 	if err := rows.Scan(&resolved.Action.Token, &resolved.Action.Kind, &verdict, &resolved.Action.Label, &position,
 		&resolved.DeliveryID, &resolved.RenderID, &resolved.RenderHash, &renderRaw, &resolved.ReceiptOperationID,
 		&resolved.SourceKind, &resolved.SourceID, &resolved.PrincipalID, &resolved.BindingRevision,
-		&parentID, &parentRevision, &resolved.CurrentRender, &referenceRaw); err != nil {
+		&parentID, &parentRevision, &resolved.CurrentRender, &resolved.SupersededVerdict, &referenceRaw); err != nil {
 		return render.ResolvedAction{}, false, err
 	}
 	if rows.Next() {

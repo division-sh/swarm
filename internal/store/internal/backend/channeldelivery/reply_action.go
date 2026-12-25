@@ -115,7 +115,7 @@ func findReplyControlTx(ctx context.Context, tx *sql.Tx, text operatorchannel.In
 			if err != nil {
 				return operatorchannel.ActionFact{}, err
 			}
-			if !found || !resolved.CurrentRender {
+			if !found || (!resolved.CurrentRender && !resolved.SupersededVerdict) {
 				continue
 			}
 			if selected.Token != "" {
@@ -137,21 +137,23 @@ func loadReplyControlPageTx(ctx context.Context, tx *sql.Tx, text operatorchanne
 	query := `SELECT action.action_token, action.label FROM channel_delivery_actions action
 			JOIN channel_delivery_renders render ON render.render_id=action.render_id
 			JOIN channel_delivery_plans plan ON plan.delivery_id=render.delivery_id
-			JOIN channel_delivery_receipts receipt ON receipt.effect_operation_id=plan.current_receipt_operation_id
+			JOIN channel_delivery_receipts receipt ON receipt.render_id=action.render_id
+			    AND (receipt.effect_operation_id=plan.current_receipt_operation_id OR ` + supersededVerdict + `)
 			WHERE plan.interface_key=? AND plan.external_account=?
 			AND plan.conversation_reference=? AND plan.conversation_scope=?
 			AND receipt.state='sent' AND receipt.render_id=render.render_id
-			AND plan.current_render_id=render.render_id AND action.action_token>?
+			AND (plan.current_render_id=render.render_id OR ` + supersededVerdict + `) AND action.action_token>?
 			ORDER BY action.action_token LIMIT 200`
 	if postgres {
 		query = `SELECT action.action_token::text, action.label FROM channel_delivery_actions action
 				JOIN channel_delivery_renders render ON render.render_id=action.render_id
 				JOIN channel_delivery_plans plan ON plan.delivery_id=render.delivery_id
-				JOIN channel_delivery_receipts receipt ON receipt.effect_operation_id=plan.current_receipt_operation_id
+				JOIN channel_delivery_receipts receipt ON receipt.render_id=action.render_id
+				    AND (receipt.effect_operation_id=plan.current_receipt_operation_id OR ` + supersededVerdict + `)
 				WHERE plan.interface_key=$1 AND plan.external_account=$2
 				AND plan.conversation_reference=$3 AND plan.conversation_scope=$4
 				AND receipt.state='sent' AND receipt.render_id=render.render_id
-				AND plan.current_render_id=render.render_id AND action.action_token>$5::uuid
+				AND (plan.current_render_id=render.render_id OR ` + supersededVerdict + `) AND action.action_token>$5::uuid
 				ORDER BY action.action_token LIMIT 200`
 	}
 	rows, err := tx.QueryContext(ctx, query, text.Interface.Key(), text.ExternalAccountRef,

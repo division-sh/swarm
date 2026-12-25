@@ -9,6 +9,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/operatorchannel"
 	render "github.com/division-sh/swarm/internal/runtime/channeldelivery"
+	"github.com/division-sh/swarm/internal/runtime/decisioncard"
 	"github.com/google/uuid"
 )
 
@@ -50,7 +51,7 @@ func ResponseSourceCurrent(ctx context.Context, q intentQueryer, frozen render.F
 	err := q.QueryRowContext(ctx, query, publicationID).Scan(&action.Provider, &action.ProviderEventID,
 		&key, &raw, &action.ProviderAuthorization, &state, &disposition)
 	if err == nil {
-		current, err := responseActionRowCurrent(ctx, q, action, raw, key, state, disposition, frozen.InputCard != nil, postgres, lock)
+		current, err := responseActionRowCurrent(ctx, q, action, raw, key, state, disposition, frozen, postgres, lock)
 		if err != nil || !current {
 			return false, err
 		}
@@ -135,7 +136,7 @@ func requireObsoleteInputPromptEvidence(ctx context.Context, q intentQueryer, fr
 }
 
 func responseActionRowCurrent(ctx context.Context, q intentQueryer, action operatorchannel.InboundAction,
-	raw []byte, key, state, disposition string, inputPrompt, postgres, lock bool) (bool, error) {
+	raw []byte, key, state, disposition string, frozen render.Frozen, postgres, lock bool) (bool, error) {
 	if err := json.Unmarshal(raw, &action.ActionFact); err != nil {
 		return false, err
 	}
@@ -143,11 +144,15 @@ func responseActionRowCurrent(ctx context.Context, q intentQueryer, action opera
 		return false, err
 	}
 	if key != action.Interface.Key() || state != "settled" ||
-		(disposition != "navigation" && !(inputPrompt && (disposition == "input_started" || disposition == "applied"))) {
+		(disposition != "navigation" && disposition != string(render.ActionStale) &&
+			!(frozen.InputCard != nil && (disposition == "input_started" || disposition == "applied"))) {
 		return false, nil
 	}
 	if _, err := RequireActionIntentTx(ctx, q, action, postgres, lock); err != nil {
 		return false, err
+	}
+	if disposition == string(render.ActionStale) {
+		return staleVerdictResponseCurrent(ctx, q, action, frozen, postgres)
 	}
 	if action.Kind == operatorchannel.ActionSourceReply {
 		return true, nil
@@ -161,4 +166,30 @@ func responseActionRowCurrent(ctx context.Context, q intentQueryer, action opera
 		return false, err
 	}
 	return count == 0, nil
+}
+
+func staleVerdictResponseCurrent(ctx context.Context, q intentQueryer, action operatorchannel.InboundAction, frozen render.Frozen, postgres bool) (bool, error) {
+	reader, ok := q.(actionQueryer)
+	if !ok {
+		return false, fmt.Errorf("stale verdict requires its exact receipt reader")
+	}
+	resolved, found, err := resolveActionFactTx(ctx, reader, action.ActionFact, postgres, false, nil)
+	if err != nil || !found || !resolved.SupersededVerdict || resolved.PrincipalID != frozen.Audience.PrincipalID ||
+		action.Interface.Key() != frozen.Audience.InterfaceKey || action.ExternalAccountRef != frozen.Audience.ExternalAccountRef ||
+		action.ConversationRef != frozen.Audience.ConversationRef || action.ConversationScope != frozen.Audience.ConversationScope {
+		return false, err
+	}
+	query := `SELECT superseded_reason FROM decision_cards WHERE card_id=? AND status='superseded'`
+	if postgres {
+		query = `SELECT superseded_reason FROM decision_cards WHERE card_id=$1::uuid AND status='superseded'`
+	}
+	var reason string
+	if err := q.QueryRowContext(ctx, query, resolved.TargetCardID()).Scan(&reason); err != nil {
+		return false, err
+	}
+	want, err := render.FreezeResponse(action.PublicationID, decisioncard.SupersededMessage(reason), frozen.Audience)
+	if err == nil && frozen.ActionPage != nil {
+		want, err = render.WithPresentation(want, frozen.Bounds, frozen.ActionPage.Index)
+	}
+	return err == nil && want.Hash == frozen.Hash, err
 }
