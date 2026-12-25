@@ -149,7 +149,13 @@ func proveForkHumanTaskChangedSource(t *testing.T, backend servedparity.Backend,
 				ID string `json:"event_id"`
 			}
 		}
-		requireServedJSONRPCResult(t, endpoint, "event.list", map[string]any{"filter": map[string]any{"run_id": run, "event_name": name}}, &page)
+		// The server writes the event of a row after it has accepted the rows.
+		for deadline := time.Now().Add(standingMemoryAsyncProofTimeout); ; time.Sleep(10 * time.Millisecond) {
+			requireServedJSONRPCResult(t, endpoint, "event.list", map[string]any{"filter": map[string]any{"run_id": run, "event_name": name}}, &page)
+			if len(page.Events) != 0 || !time.Now().Before(deadline) {
+				break
+			}
+		}
 		if len(page.Events) != 1 {
 			t.Fatalf("want exactly one %s in %s: %+v", name, run, page)
 		}
