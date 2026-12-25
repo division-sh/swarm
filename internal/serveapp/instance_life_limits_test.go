@@ -19,8 +19,8 @@ func proveInstanceLifeLimitsAndDecisions(t *testing.T, backend servedparity.Back
 	h, hash := startChannelAnchorPublicJourney(t, backend, "life-token", false, 0, func(opts *cliapp.ServeOptions) {
 		for path, content := range map[string]string{
 			"schema.yaml": `stages: []
-inputs: [order.review, order.emit, order.join, order.arrived, order.node, order.call, work.requested, observer.requested, effect.requested]
-outputs: [order.review, order.emit, order.join, order.arrived, order.node, order.call, work.requested, observer.requested, effect.requested]
+inputs: [order.review, order.emit, order.join, order.arrived, order.node, order.call, order.observer.requested, order.close, work.requested, observer.requested, effect.requested]
+outputs: [order.review, order.emit, order.join, order.arrived, order.node, order.call, order.observer.requested, order.close, work.requested, observer.requested, effect.requested]
 connect:
   - {event: work.requested, from: ., to: chat/reviews}
   - {event: effect.requested, from: ., to: chat/reviews}
@@ -31,6 +31,8 @@ connect:
   - {event: order.arrived, from: ., to: chat/worker, resolution: select}
   - {event: order.node, from: ., to: chat/worker, resolution: select-or-create}
   - {event: order.call, from: ., to: chat/worker, resolution: select-or-create}
+  - {event: order.observer.requested, from: ., to: chat/worker, resolution: select-or-create}
+  - {event: order.close, from: ., to: chat/worker, resolution: select}
 `,
 			"events.yaml": `order.review: {_key: key, key: text}
 order.emit: {_key: key, key: text}
@@ -38,12 +40,23 @@ order.join: {_key: key, key: text, members: [text]}
 order.arrived: {_key: key, key: text, member: text, value: text}
 order.node: {_key: key, key: text}
 order.call: {_key: key, key: text}
+order.observer.requested: {_key: key, key: text, deadline_at: 'text?'}
+order.close: {_key: key, key: text}
 `,
 			"chat/worker/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
 			"chat/worker/state.yaml":    "key: text\nmembers: [text]\n",
 			"chat/worker/events.yaml":   "expired:\nnode.elapsed:\nbatch.finished:\n",
+			"chat/worker/agents.yaml": `observer:
+  role: observer
+  intent: {inline: 'Observe the completed human operation.'}
+  model: regular
+  permissions: [ask_human]
+  subscriptions: [order.observer.requested, human_task.approved, human_task.rejected, human_task.deferred, human_task.expired]
+  content: |-
+    {"task": (event.type).endsWith("observer.requested") ? "request" : "outcome", "payload": payload}
+`,
 			"chat/worker/schema.yaml": `instance: key
-inputs: [order.review, order.emit, order.join, order.arrived, order.node, order.call]
+inputs: [order.review, order.emit, order.join, order.arrived, order.node, order.call, order.observer.requested, order.close]
 stages:
   waiting: {}
   review:
@@ -57,6 +70,7 @@ stages:
     timers: [{after: 1s, emit: expired}]
   joining: {}
   sending: {}
+  observing: {}
   approved: {final: true}
   refused: {final: true}
   timedout: {final: true}
@@ -82,6 +96,8 @@ stages:
   worker_send_message.succeeded: {advances_to: approved}
   worker_send_message.revision_requested: {}
   batch.finished: {guard: true}
+  order.observer.requested: {advances_to: observing}
+  order.close: {advances_to: approved}
   order.join:
     data_accumulation:
       writes: [{source_field: members, target_field: members}]
@@ -165,8 +181,30 @@ stages:
 		postChannelTelegramOperatorUpdate(t, callback, signing, payload)
 	}
 	var stale string
-	for life, method := range []string{"expire", "button", "text", "cli", "reject", "emit", "node", "complete", "join", "call", "expire", "reject", "expire", "cli"} {
+	for life, method := range []string{"expire", "button", "text", "cli", "reject", "emit", "node", "complete", "join", "call", "expire", "reject", "expire", "cli", "human", "defer", "human_text"} {
 		n := int64(life + 1)
+		if method == "human" || method == "defer" || method == "human_text" {
+			payload := map[string]any{"key": "same"}
+			if method == "defer" {
+				payload["deadline_at"] = time.Now().UTC().Add(8 * time.Second).Format(time.RFC3339Nano)
+			}
+			requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
+				"run_id": run, "bundle_hash": hash, "event_name": "order.observer.requested",
+				"payload": payload, "idempotency_key": fmt.Sprintf("human-%d", n),
+			})
+			card := waitChannelPublicCard(t, h, run, decisioncard.AnchorKindHumanTask, stage(n, "observing"))
+			if method == "defer" {
+				registeredChannelMailboxCLI(t, h, true, "defer", card, "--until", time.Now().UTC().Add(3*time.Second).Format(time.RFC3339Nano))
+				waitLifeHumanOutcome(t, h, run, card, "deferred")
+				waitLifeHumanOutcome(t, h, run, card, "expired")
+			} else {
+				reply(card, 3311000+life, method == "human_text")
+				waitLifeHumanOutcome(t, h, run, card, "approved")
+			}
+			publish(n, "order.close")
+			stage(n, "approved")
+			continue
+		}
 		if method == "complete" {
 			publish(n, "order.join")
 			stage(n, "joining")
@@ -222,7 +260,7 @@ stages:
 				_, end := h.provider.Counts()
 				answers := 0
 				for i := start; i < end; i++ {
-					if h.provider.Delivery(i)["text"] == decisioncard.SupersededMessage("") {
+					if strings.Contains(fmt.Sprint(h.provider.Delivery(i)["text"]), decisioncard.SupersededMessage("")) {
 						answers++
 					}
 				}
@@ -230,6 +268,9 @@ stages:
 					break
 				}
 				if answers > 2 || time.Now().After(deadline) {
+					for i := start; i < end; i++ {
+						t.Logf("response %d: %q", i, h.provider.Delivery(i)["text"])
+					}
 					t.Fatalf("old button and quoted answer: %d explanations", answers)
 				}
 				time.Sleep(20 * time.Millisecond)
@@ -254,5 +295,31 @@ stages:
 	})
 	if fork.ForkRunID == "" || fork.ForkRunID == run {
 		t.Fatalf("fork after later-life expiry: %+v", fork)
+	}
+}
+
+func waitLifeHumanOutcome(t *testing.T, h *channelOnboardingE2EHarness, run, card, status string) {
+	t.Helper()
+	until := time.Now().Add(20 * time.Second)
+	for {
+		var page operatorread.OperatorEventListResult
+		requireServedJSONRPCResult(t, h.rpcEndpoint(), "event.list", map[string]any{"filter": map[string]any{"run_id": run}, "limit": 200}, &page)
+		count := 0
+		for _, event := range page.Events {
+			if filepath.Base(event.EventName) != "human_task."+status || event.Payload["card_id"] != card {
+				continue
+			}
+			count++
+			if len(event.DeadLetters) != 0 {
+				t.Fatalf("human %s dead letter: %+v", status, event)
+			}
+			if len(event.Deliveries) == 1 && event.Deliveries[0].FinishedAt != nil && event.Deliveries[0].Failure == nil {
+				return
+			}
+		}
+		if count > 1 || time.Now().After(until) {
+			t.Fatalf("human %s: %d outcomes without one successful delivery", status, count)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
