@@ -4,37 +4,33 @@ import (
 	"bytes"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/identity"
 	"github.com/division-sh/swarm/internal/servedparity"
+	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
-func TestServedConnectedReceiverForwardsTypedRecordBothStores(t *testing.T) {
-	for _, backend := range servedparity.RequiredBackends {
-		t.Run(string(backend), func(t *testing.T) {
-			for _, extra := range []bool{false, true} {
-				name, detailType := "equal", "{total: integer}"
-				if extra {
-					name, detailType = "extra", "{total: integer, internal_note: text}"
-				}
-				t.Run(name, func(t *testing.T) {
-					isolateCLIAPIConfigEnv(t)
-					root := t.TempDir()
-					const manifest = "version: 1.0.0\nplatform_version: '*'\n"
-					for file, body := range map[string]string{
-						"manifest.yaml":          manifest,
-						"schema.yaml":            "inputs: [order.placed]\noutputs: [order.placed]\nconnect:\n  - {event: order.placed, from: ., to: receiver}\n",
-						"events.yaml":            "order.placed:\n  order_id: text\n  detail: FullDetail\n",
-						"types.yaml":             "FullDetail: " + detailType + "\n",
-						"receiver/manifest.yaml": manifest,
-						"receiver/schema.yaml":   "stages:\n  collecting: {}\ninputs: [order.placed]\n",
-						"receiver/events.yaml":   "order.placed:\n  order_id: text\n  detail: Detail\norder.forwarded:\n  detail: Detail\n  raw: json\n",
-						"receiver/types.yaml":    "Detail:\n  total: integer\n",
-						"receiver/state.yaml":    "part: Detail?\n",
-						"receiver/nodes.yaml": `collector:
+// A nil value leaves the fixture's file out.
+func writeForwardedRecordProject(t *testing.T, change map[string]*string) string {
+	t.Helper()
+	root := t.TempDir()
+	const manifest = "version: 1.0.0\nplatform_version: '*'\n"
+	files := map[string]string{
+		"manifest.yaml":          manifest,
+		"schema.yaml":            "inputs: [order.placed]\noutputs: [order.placed]\nconnect:\n  - {event: order.placed, from: ., to: receiver}\n",
+		"events.yaml":            "order.placed:\n  order_id: text\n  detail: FullDetail\n",
+		"types.yaml":             "FullDetail: {total: integer}\n",
+		"receiver/manifest.yaml": manifest,
+		"receiver/schema.yaml":   "stages:\n  collecting: {}\ninputs: [order.placed]\n",
+		"receiver/events.yaml":   "order.placed:\n  order_id: text\n  detail: Detail\norder.forwarded:\n  detail: Detail\n  raw: json\n",
+		"receiver/types.yaml":    "Detail:\n  total: integer\n",
+		"receiver/state.yaml":    "part: Detail?\n",
+		"receiver/nodes.yaml": `collector:
   order.placed:
     emit:
       event: order.forwarded
@@ -47,9 +43,33 @@ sink:
       writes:
         - {target_field: part, value: payload.detail}
 `,
-					} {
-						writeWorkflowValidationFixtureFile(t, filepath.Join(root, file), body)
-					}
+	}
+	for file, body := range change {
+		if delete(files, file); body != nil {
+			files[file] = *body
+		}
+	}
+	for file, body := range files {
+		writeWorkflowValidationFixtureFile(t, filepath.Join(root, file), body)
+	}
+	return root
+}
+
+func TestServedConnectedReceiverForwardsTypedRecordBothStores(t *testing.T) {
+	for _, backend := range servedparity.RequiredBackends {
+		t.Run(string(backend), func(t *testing.T) {
+			extraType := "FullDetail: {total: integer, internal_note: text}\n"
+			for _, row := range []struct {
+				name   string
+				change map[string]*string
+			}{
+				{"equal", nil},
+				{"extra", map[string]*string{"types.yaml": &extraType}},
+				{"silent_sender", map[string]*string{"events.yaml": nil, "types.yaml": nil}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					isolateCLIAPIConfigEnv(t)
+					root := writeForwardedRecordProject(t, row.change)
 					config := filepath.Join(t.TempDir(), "swarm.yaml")
 					writeWorkflowValidationFixtureFile(t, config, "llm: {backend: anthropic}\n")
 					var out, diagnostics bytes.Buffer
@@ -62,7 +82,7 @@ sink:
 					captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { deliveries = p.deps.DeliveryStore.SummarizeRun })
 					rt := startWorkspaceLiveGatewayProofRuntime(t, backend, root, "", nil, "127.0.0.1:0")
 					detail := map[string]any{"total": float64(12)}
-					if extra {
+					if row.name == "extra" {
 						detail["internal_note"] = "producer-only"
 					}
 					payload := map[string]any{"order_id": "a", "detail": detail}
@@ -107,6 +127,64 @@ sink:
 						t.Fatalf("forwarded consumer part = %#v, want %#v", entity.Fields["part"], want)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestPortableVerifyRefusesUnfitConnectedEvent(t *testing.T) {
+	isolateCLIAPIConfigEnv(t)
+	wrongType, optional := "FullDetail: {total: text}\n", "FullDetail: {total: 'integer?'}\n"
+	undescribed := "order.forwarded:\n  detail: Detail\n  raw: json\n"
+	const mismatch = "connected event field payload.detail.total from order.placed (events.yaml) does not satisfy receiver receiver/order.placed (receiver/events.yaml)"
+	for name, row := range map[string]struct {
+		change map[string]*string
+		want   string
+	}{
+		"wrong_type":                {map[string]*string{"types.yaml": &wrongType}, mismatch},
+		"optional_sender":           {map[string]*string{"types.yaml": &optional}, mismatch},
+		"neither_side_describes_it": {map[string]*string{"events.yaml": nil, "types.yaml": nil, "receiver/events.yaml": &undescribed}, "refers to an undeclared event; declare the event in this flow"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			code := executeCLIFrom(t.Context(), writeForwardedRecordProject(t, row.change), []string{"verify", "--portable"}, &out, &out, nil)
+			if code != 2 || !strings.Contains(out.String(), row.want) {
+				t.Fatalf("verify exit=%d, want 2 with %q:\n%s", code, row.want, &out)
+			}
+		})
+	}
+}
+
+func TestServedConnectedAgentReceivesWholeMessageBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			isolateCLIAPIConfigEnv(t)
+			types := "FullDetail: {total: integer, internal_note: text}\n"
+			agents := "reader:\n  role: reader\n  model: regular\n  subscriptions: [order.placed]\n  intent: {inline: 'Read the order.'}\n"
+			root := writeForwardedRecordProject(t, map[string]*string{"types.yaml": &types, "receiver/agents.yaml": &agents})
+			shown := make(chan string, 1)
+			model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "synthetic-reader-key", func(request llmapi.Request) (llmapi.Reply, error) {
+				select {
+				case shown <- string(request.Body):
+				default:
+				}
+				return llmapi.Reply{ID: "read", Model: "deepseek-flash", Text: "Read.", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}, nil
+			})
+			setDoctorProviderSecret(t, "OPENAI_COMPATIBLE_API_KEY", "synthetic-reader-key")
+			opts, start := clockDeploymentHarness(t, backend, root)
+			configureProviderJourneyLLM(t, opts.ConfigPath, "openai_compatible", model.URL, "deepseek-flash")
+			_, served := start()
+			requireServedEventPublishRPCResult(t, served.Endpoint, map[string]any{
+				"event_name": "order.placed", "bundle_hash": served.BundleHash, "idempotency_key": "whole",
+				"payload": map[string]any{"order_id": "a", "detail": map[string]any{"total": 12, "internal_note": "producer-only"}},
+			})
+			select {
+			case request := <-shown:
+				if !strings.Contains(request, "internal_note") || !strings.Contains(request, "producer-only") {
+					t.Fatalf("the agent did not get the undescribed field: %s", request)
+				}
+			case <-time.After(servedProofPollDeadline):
+				t.Fatal("the connected agent was never called")
 			}
 		})
 	}
