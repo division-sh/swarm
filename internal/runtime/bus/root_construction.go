@@ -19,7 +19,7 @@ import (
 type rootConstructorKeyConflict struct{ key string }
 
 func (e *rootConstructorKeyConflict) Error() string {
-	return fmt.Sprintf("root input key %s contradicts its immutable constructor key", e.key)
+	return fmt.Sprintf("This run already has its customer (`%s`), and its main flow takes only one. `swarm verify` shows how to set up a flow for many customers.", e.key)
 }
 
 // IsRootConstructorKeyConflict preserves this exact refusal through wrapping,

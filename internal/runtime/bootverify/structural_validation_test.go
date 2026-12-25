@@ -118,6 +118,7 @@ func TestStructuralCheckPurposeCensus(t *testing.T) {
 		"primary_entity_validation":               "structural",
 		"template_instance_validation":            "structural",
 		"flow_constructor_validation":             "structural",
+		"main_flow_key":                           "structural",
 		"singleton_coordinator_validation":        "structural",
 		"cross_surface_named_type_use":            "structural",
 		"event_runtime_wiring_validation":         "structural",
