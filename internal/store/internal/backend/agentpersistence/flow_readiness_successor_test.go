@@ -43,6 +43,15 @@ func TestSelectedReadinessSuccessorRequiresReplacementAcrossBoots(t *testing.T) 
 	if !retiredSelectedReadinessSuccessorShape(req, previous) {
 		t.Fatal("valid replacement refused")
 	}
+	req.ConfigRevision = "other-model"
+	if !retiredSelectedReadinessSuccessorShape(req, previous) {
+		t.Fatal("valid replacement with another model refused")
+	}
+	req.OperationKind = "source_set_rebind"
+	if retiredSelectedReadinessSuccessorShape(req, previous) {
+		t.Fatal("accepted another model within the same start")
+	}
+	req.OperationKind, req.ConfigRevision = "process_takeover", "config"
 	req.ProcessBinding.BundleHash = "bundle-v2:sha256:" + strings.Repeat("b", 64)
 	if !retiredSelectedReadinessSuccessorShape(req, previous) {
 		t.Fatal("valid changed-source replacement refused")

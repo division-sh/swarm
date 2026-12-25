@@ -41,6 +41,11 @@ func startReleaseModel(t *testing.T, key string, respond func(releaseModelReques
 	return llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", key, respond)
 }
 
+func startReleaseResponsesModel(t *testing.T, key string, respond func(releaseModelRequest) (releaseModelReply, error)) *llmapi.Server {
+	t.Helper()
+	return llmapi.New(t, llmapi.OpenAIResponses, "/v1/responses", key, respond)
+}
+
 type releaseTurnDetail struct {
 	Turn struct {
 		AssistantVisibleOutput string `json:"assistant_visible_output"`

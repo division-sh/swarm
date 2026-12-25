@@ -83,7 +83,7 @@ func (p handoffCommitProbe) NotifyLifecycle(_ context.Context, signal lifecyclep
 
 func TestAgentForkHandoffRestartBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		cells := []string{"stop", "webhook", "pause_during", "two", "kill_gap", "at_start", "source", "comment", "prompt", "removed", "continue", "failure", "finished", "paused", "kill_turn"}
+		cells := []string{"stop", "webhook", "pause_during", "two", "kill_gap", "at_start", "source", "comment", "prompt", "removed", "continue", "failure", "finished", "model", "paused", "kill_turn"}
 		if os.Getenv("SWARM_TEST_3233_MASTER_BINARY") != "" {
 			cells = append(cells, "locked", "locked_comment", "halfway")
 		}
@@ -131,7 +131,7 @@ event_name: {literal: raw}
 	if cell == "failure" {
 		h.cut = "failure"
 	}
-	if cell == "source" || cell == "at_start" || cell == "kill_gap" {
+	if cell == "source" || cell == "at_start" || cell == "model" || cell == "kill_gap" {
 		h.cut = "handoff"
 	}
 	p, endpoint := h.start()
@@ -197,6 +197,16 @@ event_name: {literal: raw}
 		if i == 1 && cell != "removed" {
 			h.put("agents.yaml", files)
 		}
+		if cell == "model" {
+			// The first start still finds the agent under the fork's declaration.
+			if i == 0 {
+				h.useModel("other-model")
+				h.verified()
+			}
+			h.switchProvider()
+			calls = len(h.provider.Requests())
+			h.verified()
+		}
 		p, endpoint = h.start()
 		if i == 0 && cell == "continue" {
 			h.control(endpoint, "pause")
@@ -212,6 +222,9 @@ event_name: {literal: raw}
 			}
 		}
 		h.send(endpoint, fmt.Sprintf("next-%d", i), "worker")
+		if cell == "model" {
+			h.askedModel([]string{"other-model", "resume-model"}[i])
+		}
 		if len(agents) == 2 {
 			h.sendEvent(endpoint, "other.requested", fmt.Sprintf("helper-%d", i), "helper")
 		}

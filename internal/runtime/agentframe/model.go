@@ -355,6 +355,14 @@ func Complete(seed SessionSeed, draft TurnDraft, completion Completion) (Frame, 
 	return frame, frame.Validate()
 }
 
+// ProviderSelection is the provider and model a frame completed from this seed records.
+func (s SessionSeed) ProviderSelection() Provider {
+	return Provider{
+		RuntimeMode: strings.TrimSpace(s.RuntimeMode), Provider: strings.TrimSpace(s.Provider),
+		Transport: strings.TrimSpace(s.Transport), ModelAlias: s.ModelAlias, Model: s.Model,
+	}
+}
+
 func completeSession(seed SessionSeed, bundleHash string) (SessionContract, error) {
 	if err := runtimeidentity.ValidateCanonicalBundleHash(strings.TrimSpace(bundleHash)); err != nil {
 		return SessionContract{}, fmt.Errorf("bundle hash: %w", err)
@@ -372,10 +380,7 @@ func completeSession(seed SessionSeed, bundleHash string) (SessionContract, erro
 			Kind: string(seed.Intent.Kind), Coordinate: seed.Intent.Coordinate, Provenance: seed.Intent.Provenance,
 			Content: seed.Intent.Content, ContentHash: seed.Intent.ContentHash, Identity: seed.Intent.Identity,
 		},
-		Provider: Provider{
-			RuntimeMode: strings.TrimSpace(seed.RuntimeMode), Provider: strings.TrimSpace(seed.Provider),
-			Transport: strings.TrimSpace(seed.Transport), ModelAlias: seed.ModelAlias, Model: seed.Model,
-		},
+		Provider:       seed.ProviderSelection(),
 		ProviderPrompt: prompt,
 	}, nil
 }

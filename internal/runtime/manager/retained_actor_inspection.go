@@ -8,6 +8,8 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/agenttopology"
 	models "github.com/division-sh/swarm/internal/runtime/core/actors"
 	"github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/llm/selection"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
 
@@ -69,7 +71,7 @@ func InspectRetainedActors(ctx context.Context, reader RetainedActorInspectionRe
 			inspection.Foreign++
 			continue
 		}
-		projected, changed, err := projectRetainedActorDeclaration(actor, byKey, admission, fact)
+		projected, changed, err := projectRetainedActorDeclaration(options, actor, byKey, admission, fact)
 		if err != nil {
 			return inspection, err
 		}
@@ -121,7 +123,27 @@ func retainedActorDeclarationAdmission(options AgentManagerOptions, source seman
 	return byKey, admission, nil
 }
 
-func projectRetainedActorDeclaration(actor PersistedAgent, byKey map[string]staticAgentBlueprint, admission agenttopology.Admission, fact correlation.SourceArtifactFact) (*PersistedAgent, bool, error) {
+func projectRetainedActorDeclaration(options AgentManagerOptions, actor PersistedAgent, byKey map[string]staticAgentBlueprint, admission agenttopology.Admission, fact correlation.SourceArtifactFact) (*PersistedAgent, bool, error) {
+	renewed := actor.Topology.Authority.Kind == agenttopology.AuthorityFlowReadinessPlan ||
+		actor.Topology.Authority.Kind == agenttopology.AuthoritySelectedForkDeclarationPlan
+	if renewed && actor.Config.ExecutionMode == effects.ExecutionModeLive {
+		// The start renews an instance's agents from the config, so the stored
+		// selection is resolved again here instead of being compared with it. An
+		// agent still under the declaration of a fork that has gone live gets its
+		// successor from the same files, so for it too only the selection is new.
+		// It still has to be a selection that a start can have stored.
+		config := actor.Config
+		if _, err := selection.ResolvePersistedBackend(config.ResolvedLLMBackend); err != nil {
+			return nil, false, fmt.Errorf("agent %s stored backend: %w", config.ID, err)
+		}
+		config.ResolvedLLMBackend, config.ResolvedModel = "", ""
+		if err := resolveAgentModel(&config, options.ExecutionPosture, options.LLMBackend, options.ModelAliases, options.RequireModelResolution); err != nil {
+			return nil, false, err
+		}
+		changed := config.ResolvedLLMBackend != actor.Config.ResolvedLLMBackend || config.ResolvedModel != actor.Config.ResolvedModel
+		actor.Config = config
+		return &actor, changed, nil
+	}
 	if actor.Topology.Authority.Kind != agenttopology.AuthorityStaticDeclarationPlan {
 		return &actor, false, nil
 	}
