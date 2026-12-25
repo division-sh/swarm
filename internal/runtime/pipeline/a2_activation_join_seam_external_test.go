@@ -168,7 +168,9 @@ func TestA2ActivationCarriesInitialJoinAtomicallyOnBothStores(t *testing.T) {
 					}
 					drop()
 				}
+				commitStart := time.Now().UTC().Truncate(time.Microsecond)
 				committed, err := bus.CommitFlowInstanceActivation(ctx, plan)
+				commitEnd := time.Now().UTC()
 				if err != nil || !committed.Acknowledged || !committed.Created {
 					t.Fatalf("activation commit: result=%#v err=%v", committed, err)
 				}
@@ -225,8 +227,18 @@ func TestA2ActivationCarriesInitialJoinAtomicallyOnBothStores(t *testing.T) {
 				if scenario.descendant != "" {
 					assertA2ConstructedGateSources(t, ctx, selected, plan)
 				}
-				if arm := exactJoinPersistedArmForOwner(t, persisted, owner); !reflect.DeepEqual(arm, plannedArm) {
-					t.Fatalf("activation changed prepared membership/entry: actual=%#v planned=%#v", arm, plannedArm)
+				arm := exactJoinPersistedArmForOwner(t, persisted, owner)
+				if arm.ArmedAt.Before(commitStart) || arm.ArmedAt.After(commitEnd) {
+					t.Fatalf("join armed at %s outside activation commit [%s, %s]", arm.ArmedAt, commitStart, commitEnd)
+				}
+				// Only the winning entry supplies the clock. Preserve both planned
+				// offsets, including immediate completion for an empty join.
+				expected := plannedArm
+				expected.ArmedAt = arm.ArmedAt
+				expected.DeadlineAt = arm.ArmedAt.Add(plannedArm.DeadlineAt.Sub(plannedArm.ArmedAt))
+				expected.FireAt = arm.ArmedAt.Add(plannedArm.FireAt.Sub(plannedArm.ArmedAt))
+				if !reflect.DeepEqual(arm, expected) {
+					t.Fatalf("activation changed prepared membership/entry: actual=%#v expected=%#v", arm, expected)
 				}
 				readiness, found, err := pc.LoadDynamicFlowRuntimeReadiness(ctx, runID, identity.Route())
 				if err != nil || !found || readiness.AttemptOrdinal != committed.ReadinessAttemptOrdinal || readiness.Phase != pipeline.FlowAttachmentPlanned {

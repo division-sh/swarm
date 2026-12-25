@@ -1606,7 +1606,8 @@ func VerifyNativeWorkflowTimerLifecycleRejectsMissingAndMismatchedCallbacksOnBot
 func VerifyNativeWorkflowTimerLifecycleIsolatesStaleActivationAcrossCancelAndReentryOnBothStoresForTest(t *testing.T, open pipelineDeliveryNativeOpenerForTest) {
 	for _, tc := range workflowJoinStoreCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture, pc, ctx, bus, entityID, first := nativeWorkflowTimerOwnerActivationForTest(t, tc.name, false, "1h", time.Now().Add(-2*time.Hour), false, executionmode.Live, open)
+			// The replacement arms at reentry, not at the backdated work.reopened event.
+			fixture, pc, ctx, bus, entityID, first := nativeWorkflowTimerOwnerActivationForTest(t, tc.name, false, "1us", time.Now().Add(-2*time.Hour), false, executionmode.Live, open)
 			store := pc.workflowStore
 			cancelAt := canonicalWorkflowTimerTime(first.CreatedAt.Add(time.Minute))
 			cancelEvent := nativeWorkflowJoinEventForTest(ctx, ".", workflowTimerRootRoute(ctx).InstancePath, entityID, "work.completed", []byte(`{}`), cancelAt)

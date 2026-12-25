@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptrace"
 	"os"
@@ -413,6 +414,12 @@ func issue2564H2DeclarationKeys(t *testing.T, root string) map[string]string {
 	return keys
 }
 
+func issue2564H2SuccessorID(run string, hub issue2564H2Hub, record pipeline.WorkflowTransitionRecord, timer issue2564H2Timer) string {
+	return timeridentity.WorkflowTimerActivationID(run, hub.Entity, hub.Instance, timer.Ref.DeclarationKey, timer.Ref.DeclarationRevision,
+		string(timeridentity.WorkflowTimerActivationCauseTransition), timer.Ref.Generation.KeySuffix(), record.TriggerEventID,
+		"platform.stage_timer", record.TransitionID, record.From, record.To, strconv.FormatInt(hub.Life, 10))
+}
+
 func issue2564H2Accounting(run string, snapshot issue2564H2Snapshot, closed bool, keys map[string]string, expectedHubs int) error {
 	if len(snapshot.Hubs) != expectedHubs {
 		return fmt.Errorf("H2 hub inventory=%d, want %d", len(snapshot.Hubs), expectedHubs)
@@ -488,7 +495,7 @@ func issue2564H2Accounting(run string, snapshot issue2564H2Snapshot, closed bool
 			if stage == "s2" {
 				next = "s1"
 			}
-			if !found || seen[event.ID] || event.Instance != hub.Instance || event.Outcome != "success" || timer.Entity != hub.Entity || timer.Status != "fired" || timer.Ref != event.Occurrence.Activation || !timer.Due.Equal(event.Occurrence.DueAt) || record.From != stage || record.To != next || record.TransitionID != record.Evidence.ID() || timer.Ref.DeclarationKey != keys[stage] || compiled.FlowID() != "hub" {
+			if !found || seen[event.ID] || event.Instance != hub.Instance || event.Outcome != "success" || timer.Entity != hub.Entity || timer.Status != "fired" || timer.Ref != event.Occurrence.Activation || !timer.Due.Equal(event.Occurrence.DueAt) || !record.FiredAt.Equal(timer.Fired) || record.From != stage || record.To != next || record.TransitionID != record.Evidence.ID() || timer.Ref.DeclarationKey != keys[stage] || compiled.FlowID() != "hub" {
 				return fmt.Errorf("H2 accepted-occurrence/transition accounting failed: hub=%s record=%+v event=%+v timer=%+v", hub.ID, record, event, timer)
 			}
 			seen[event.ID] = true
@@ -498,8 +505,10 @@ func issue2564H2Accounting(run string, snapshot issue2564H2Snapshot, closed bool
 				if successor.Entity != hub.Entity || successor.Ref.DeclarationKey != keys[next] {
 					continue
 				}
-				want := timeridentity.WorkflowTimerActivationID(run, hub.Entity, hub.Instance, successor.Ref.DeclarationKey, successor.Ref.DeclarationRevision, string(timeridentity.WorkflowTimerActivationCauseTransition), successor.Ref.Generation.KeySuffix(), event.ID, "platform.stage_timer", record.TransitionID, stage, next, strconv.FormatInt(hub.Life, 10))
-				if successor.ID == want && successor.Ref.Cause == timeridentity.WorkflowTimerActivationCauseTransition && successor.Created.Equal(record.FiredAt) {
+				// The fixed cut identifies the entry. Its trigger time is not
+				// the clock of the new arm, which is taken by the stage write.
+				want := issue2564H2SuccessorID(run, hub, record, successor)
+				if successor.ID == want && successor.Ref.Cause == timeridentity.WorkflowTimerActivationCauseTransition && !successor.Created.Before(record.FiredAt) {
 					successors++
 					nextTimer = successor
 				}
@@ -518,6 +527,38 @@ func issue2564H2Accounting(run string, snapshot issue2564H2Snapshot, closed bool
 		return fmt.Errorf("H2 accepted occurrences=%d, exactly applied transitions=%d (unadvanced/stale timer forbidden)", len(snapshot.Events), len(seen))
 	}
 	return nil
+}
+
+func requireH2ExactSuccessorCount(t *testing.T, run string, snapshot issue2564H2Snapshot, keys map[string]string) {
+	t.Helper()
+	hub := snapshot.Hubs["h01"]
+	for _, record := range hub.Cuts {
+		for _, timer := range snapshot.Timers {
+			if timer.Status != "fired" || timer.ID != issue2564H2SuccessorID(run, hub, record, timer) {
+				continue
+			}
+			// Keep the real snapshot and its single active arm intact. A
+			// second declaration revision must not hide a second successor.
+			probe := snapshot
+			probe.Timers = maps.Clone(snapshot.Timers)
+			delete(probe.Timers, timer.ID)
+			want := fmt.Sprintf("H2 occurrence %s has 0 exact entry successors", record.TriggerEventID)
+			if err := issue2564H2Accounting(run, probe, false, keys, 1); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("missing successor was not detected: %v", err)
+			}
+			probe.Timers[timer.ID] = timer
+			timer.Ref.DeclarationRevision = "sha256:" + strings.Repeat("a", 64)
+			timer.ID = issue2564H2SuccessorID(run, hub, record, timer)
+			timer.Ref.ActivationID = timer.ID
+			probe.Timers[timer.ID] = timer
+			want = fmt.Sprintf("H2 occurrence %s has 2 exact entry successors", record.TriggerEventID)
+			if err := issue2564H2Accounting(run, probe, false, keys, 1); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("duplicate successor was not detected: %v", err)
+			}
+			return
+		}
+	}
+	t.Fatal("H2 fixed cut lacked a fired successor for the accounting controls")
 }
 
 func issue2564H2CutsPreserved(before, after map[string]pipeline.WorkflowTransitionRecord) bool {
@@ -562,6 +603,7 @@ func TestIssue2564H2FixedCutTimerPrefixBothStores(t *testing.T) {
 				return issue2564H2Snapshot{}
 			}
 			before := waitProgress(1)
+			requireH2ExactSuccessorCount(t, seed.RunID, before, keys)
 			// Reusing admitted bytes must not conceal a changed immutable cut.
 			checked := false
 			for coordinate, witness := range rt.cuts {
