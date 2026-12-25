@@ -3,10 +3,12 @@
 package serveapp
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,10 +16,72 @@ import (
 	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorchannel"
+	"github.com/division-sh/swarm/internal/runtime/effects"
+	"github.com/division-sh/swarm/internal/runtime/inboundpublication"
+	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
+	"github.com/division-sh/swarm/internal/sessionprovider"
+	"github.com/division-sh/swarm/internal/sessionprovider/authority"
+	"github.com/division-sh/swarm/internal/store/sessionstate"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil"
 	"go.mau.fi/whatsmeow/types"
 )
+
+// linkedChatElection lets another publication construct the customer's receiver
+// after the linked message planned it and before the message commits.
+type linkedChatElection struct {
+	mu      sync.Mutex
+	compete func(customer string)
+	lost    int
+}
+
+func (e *linkedChatElection) commit(ctx context.Context, owner inboundpublication.Runner, command inboundpublication.CommitCommand) (inboundpublication.CommitResult, error) {
+	for _, publication := range command.Publications {
+		for _, activation := range publication.Activations {
+			if activation.Identity.TemplateID != "customers" {
+				continue
+			}
+			e.mu.Lock()
+			compete := e.compete
+			e.compete = nil
+			e.mu.Unlock()
+			if compete != nil {
+				compete(activation.Instance.InstanceKey)
+			}
+		}
+	}
+	result, err := owner.CommitInboundPublication(ctx, command)
+	if result.RolledBackConstruction != nil {
+		e.mu.Lock()
+		e.lost++
+		e.mu.Unlock()
+	}
+	return result, err
+}
+
+// linkedChatRoles are the selected-store roles that a linked connection uses.
+type linkedChatRoles interface {
+	channelonboarding.Store
+	inboundpublication.Runner
+	runlifecycle.LandingRunReader
+	effects.OutcomeStore
+	sessionstate.ClaimReceiptReader
+	HasCurrentChannelInputDraft(context.Context, operatorchannel.InboundText, time.Time) (bool, error)
+	ListOperatorChannelBindings(context.Context, string) ([]operatorchannel.Binding, error)
+	ListOperatorChannelOperations(context.Context, string) ([]operatorchannel.Operation, error)
+	SettleSessionChannelClaim(context.Context, authority.Claim) (operatorchannel.ClaimSettlement, error)
+	DeploymentChannelOperations() channelonboarding.OperationStore
+	IsExternalEffectAuthorityCurrent(context.Context, effects.Authority) (bool, error)
+}
+
+type linkedChatStore struct {
+	linkedChatRoles
+	election *linkedChatElection
+}
+
+func (s *linkedChatStore) CommitInboundPublication(ctx context.Context, command inboundpublication.CommitCommand) (inboundpublication.CommitResult, error) {
+	return s.election.commit(ctx, s.linkedChatRoles, command)
+}
 
 // A comms-only connection carries customer traffic, not operator authority.
 func TestRunServeWhatsAppReceptionistWithoutOperatorBothStores(t *testing.T) {
@@ -38,6 +102,27 @@ func TestRunServeWhatsAppReceptionistWithoutOperatorBothStores(t *testing.T) {
 				copyReleaseFixtureTree(t, filepath.Join(repoRootForTest(), "internal/cliapp/archetypes/whatsapp-receptionist"), source)
 				if err := os.WriteFile(filepath.Join(source, "policy.yaml"), []byte("operator_account: '+15551234567'\n"), 0o600); err != nil {
 					t.Fatal(err)
+				}
+				election := &linkedChatElection{}
+				if rollover {
+					for path, body := range map[string]string{
+						"schema.yaml":             "stages: []\ninputs: [inbound.whatsapp.message, visit.booked]\noutputs: [inbound.whatsapp.message, visit.booked]\nconnect:\n  - {event: inbound.whatsapp.message, from: ., to: customers, resolution: select-or-create}\n  - {event: visit.booked, from: ., to: customers, resolution: select-or-create}\n",
+						"events.yaml":             "visit.booked:\n  conversation_reference: text\n",
+						"customers/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
+						"customers/schema.yaml":   "instance: conversation_reference\nstages: []\ninputs: [inbound.whatsapp.message, visit.booked]\n",
+						"customers/state.yaml":    "conversation_reference: text\n",
+						"customers/nodes.yaml":    "desk:\n  inbound.whatsapp.message: {}\n  visit.booked: {}\n",
+					} {
+						writeWorkflowValidationFixtureFile(t, filepath.Join(source, path), body)
+					}
+					prior := newServeSessionBootstrap
+					newServeSessionBootstrap = func(selectRuntime serveSessionBootstrapRuntime, chat channelonboarding.Store,
+						credentials operatorchannel.CredentialCurrentness, directory string, invocation *sessionprovider.InvocationState,
+						enabled channelonboarding.TargetEnablementReader,
+					) (serveSessionBootstrapOwner, error) {
+						return prior(selectRuntime, &linkedChatStore{chat.(linkedChatRoles), election}, credentials, directory, invocation, enabled)
+					}
+					t.Cleanup(func() { newServeSessionBootstrap = prior })
 				}
 				opts := cliapp.ServeOptions{
 					SourceRoot:    source,
@@ -157,7 +242,39 @@ func TestRunServeWhatsAppReceptionistWithoutOperatorBothStores(t *testing.T) {
 				if result.Operation.OperationID != id || result.Readiness == nil || !result.Readiness.Ready {
 					t.Fatal("second connect did not attach to the current connection", result)
 				}
+				var runID string
+				if rollover {
+					statuses, err := readServedLandingRuns(t.Context(), servedTestProcessRuntime(t, process))
+					if err != nil || len(statuses) != 1 {
+						t.Fatalf("landing run=%+v err=%v", statuses, err)
+					}
+					runID = statuses[0].RunID
+					bundleHash := servedEventPublishFixtureBundleHash(t, source)
+					election.mu.Lock()
+					election.compete = func(customer string) {
+						if response := requestServedJSONRPC(t, endpoint, "event.publish", map[string]any{"run_id": runID, "bundle_hash": bundleHash, "event_name": "visit.booked",
+							"payload": map[string]any{"conversation_reference": customer}, "idempotency_key": "competing-visit"}); response.Error != nil {
+							t.Errorf("competing first event was refused: %+v", response.Error)
+						}
+					}
+					election.mu.Unlock()
+				}
 				originalReply := requireServedNativeAuthoredCustomerReply(t, endpoint, peer, false, false)
+				if rollover {
+					instances, err := servedTestProcessRuntime(t, process).Pipeline.ListWorkflowInstances(t.Context(), runID)
+					customers := 0
+					for _, instance := range instances {
+						if instance.WorkflowName == "customers" {
+							customers++
+						}
+					}
+					election.mu.Lock()
+					lost := election.lost
+					election.mu.Unlock()
+					if err != nil || customers != 1 || lost != 1 {
+						t.Fatalf("answered first message lost its election %d times across %d receivers, want one each: %v", lost, customers, err)
+					}
+				}
 				customer, retained := peer.receiver(originalReply.To)
 				if !retained {
 					t.Fatal("original customer sender was not retained")

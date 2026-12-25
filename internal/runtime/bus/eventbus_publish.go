@@ -360,6 +360,43 @@ func (eb *EventBus) publishDeploymentFeedsAcknowledged(ctx context.Context, comm
 	return committed, errors.Join(commitErr, validationErr)
 }
 
+// apiPublicationAttempt is the one plan whose commit was acknowledged, replayed
+// or reported without an error. commitErr is that commit's own error.
+type apiPublicationAttempt struct {
+	ctx       context.Context
+	prepared  PreparedPublish
+	committed CommittedAPIEventPublication
+	commitErr error
+}
+
+// commitAPIEventPublication plans and commits the event. It plans again only
+// after a confirmed rollback for a receiver that another publication constructed.
+func (eb *EventBus) commitAPIEventPublication(ctx context.Context, owner APIEventPublicationCommitOwner, evt events.Event, request APIEventPublicationCommand) (apiPublicationAttempt, error) {
+	var elections runtimepipeline.ConstructionElections
+	for {
+		preparedCtx, prepared, command, err := eb.preparePublishCommand(ctx, eventBusCommitPublishPlan{bus: eb, event: evt})
+		if err != nil {
+			return apiPublicationAttempt{}, err
+		}
+		planned := request
+		planned.Publication = command
+		if request.Idempotency.Method == "event.publish" {
+			planned.Completion, err = withAPIEventPublicationDeliveryCompletion(request.Completion, command)
+		}
+		if err != nil {
+			return apiPublicationAttempt{}, errors.Join(err, prepared.publicationClaim.Release(preparedCtx))
+		}
+		committed, commitErr := owner.CommitAPIEventPublication(preparedCtx, planned)
+		if commitErr == nil || committed.Acknowledged || committed.Replay {
+			return apiPublicationAttempt{ctx: preparedCtx, prepared: prepared, committed: committed, commitErr: commitErr}, nil
+		}
+		again, err := eb.nextConstructionPlan(preparedCtx, &elections, prepared, command, committed.Publication.RolledBackConstruction, commitErr)
+		if !again {
+			return apiPublicationAttempt{}, err
+		}
+	}
+}
+
 // PublishAPIEventWithRunCreationAcknowledged adds the method-neutral durable
 // parent operation required by create-new-run event.publish and run.start.
 func (eb *EventBus) PublishAPIEventWithRunCreationAcknowledged(
@@ -401,38 +438,13 @@ func (eb *EventBus) PublishAPIEventWithRunCreationAcknowledged(
 	if !ok || owner == nil {
 		return apiidempotency.Completion{}, false, errors.New("selected store does not support atomic API event publication")
 	}
-	var preparedCtx context.Context
-	var prepared PreparedPublish
-	var committed CommittedAPIEventPublication
-	var commitErr error
-	var elections runtimepipeline.ConstructionElections
-	for again := true; again; {
-		var command PublicationCommand
-		preparedCtx, prepared, command, err = eb.preparePublishCommand(ctx, eventBusCommitPublishPlan{bus: eb, event: evt})
-		if err != nil {
-			return apiidempotency.Completion{}, false, err
-		}
-		planned := completion
-		if idempotency.Method == "event.publish" {
-			planned, err = withAPIEventPublicationDeliveryCompletion(completion, command)
-		}
-		if err != nil {
-			return apiidempotency.Completion{}, false, errors.Join(err, prepared.publicationClaim.Release(preparedCtx))
-		}
-		committed, commitErr = owner.CommitAPIEventPublication(preparedCtx, APIEventPublicationCommand{
-			Publication: command,
-			Idempotency: idempotency,
-			Completion:  planned,
-			RunCreation: runCreation,
-			LiveRun:     endpoint.liveRun,
-		})
-		again = false
-		if commitErr != nil && !committed.Acknowledged && !committed.Replay {
-			if again, err = eb.nextConstructionPlan(preparedCtx, &elections, prepared, command, committed.Publication.RolledBackConstruction, commitErr); !again {
-				return apiidempotency.Completion{}, false, err
-			}
-		}
+	attempt, err := eb.commitAPIEventPublication(ctx, owner, evt, APIEventPublicationCommand{
+		Idempotency: idempotency, Completion: completion, RunCreation: runCreation, LiveRun: endpoint.liveRun,
+	})
+	if err != nil {
+		return apiidempotency.Completion{}, false, err
 	}
+	preparedCtx, prepared, committed, commitErr := attempt.ctx, attempt.prepared, attempt.committed, attempt.commitErr
 	validationErr := committed.Validate()
 	if validationErr != nil && (!committed.Acknowledged || committed.Replay) {
 		return apiidempotency.Completion{}, false, errors.Join(commitErr, validationErr, prepared.publicationClaim.Release(publicationHandoffContext(preparedCtx, commitErr)))
