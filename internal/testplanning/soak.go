@@ -79,7 +79,7 @@ func isServedReporterSelection(packages []string, run, skip, timeout, count, bud
 
 func isServeappOtherSelection(packages []string, run, skip, timeout, count, budget string) bool {
 	return timeout == ServeappOtherGoTimeout && len(packages) == 1 && packages[0] == ServedReporterPackage &&
-		run == "^Test([ABD-H].*|ContextCompactionPreservesMemoryAcrossRestartBothStores|2376.*)$" &&
+		run == "^Test([ABDEGH].*|ContextCompactionPreservesMemoryAcrossRestartBothStores|2376.*)$" &&
 		skip == "" && count == "count-1" && budget == "full"
 }
 
