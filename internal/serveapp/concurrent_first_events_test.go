@@ -50,7 +50,7 @@ func (b *firstEventsBarrier) between(t *testing.T, run func()) {
 	select {
 	case <-b.planned:
 		run()
-	case <-time.After(15 * time.Second):
+	case <-time.After(time.Minute):
 		t.Errorf("not every sender planned its receiver")
 	}
 }
@@ -390,11 +390,12 @@ func TestServedConcurrentFirstEventsElectOneReceiverBothStores(t *testing.T) {
 }
 
 // Messages of new customers that come at the same moment, each through a step
-// of its own: one customer with two messages, at once and 200 ms apart, held
-// until both steps have planned the customer; then eight with five each by
-// webhook and four with three each by command line and chat, not held. Every
-// sender gets its ordinary answer, each message is handled once, none is given
-// up and the server stays up.
+// of its own: one customer with two messages, at once and 200 ms apart, then
+// eight with five each by webhook and four with three each by command line and
+// chat. Each round holds one step more than it has customers until all of them
+// have planned, so two of them plan the same customer. Every sender gets its
+// ordinary answer, each message is handled once, none is given up and the
+// server stays up.
 func TestServedNewCustomersAtOnceAreHandledOnceBothStores(t *testing.T) {
 	trigger, err := os.ReadFile(filepath.Join(repoRootForTest(), "packs/providers/telegram/trigger.yaml"))
 	if err != nil {
@@ -428,6 +429,7 @@ func TestServedNewCustomersAtOnceAreHandledOnceBothStores(t *testing.T) {
 			_, start := clockDeploymentHarness(t, backend, root)
 			barrier := &firstEventsBarrier{}
 			barrier.install(t)
+			lostBefore := 0
 			process, served := start()
 			t.Cleanup(func() {
 				if code := process.stop(); code != 0 {
@@ -518,10 +520,10 @@ func TestServedNewCustomersAtOnceAreHandledOnceBothStores(t *testing.T) {
 								<-together
 								time.Sleep(time.Duration(step) * way.apart)
 								answer, err := way.send(t, job, customer, step)
-								// SQLite can store a webhook and still answer 503. The
-								// provider repeats it. Goes with the repair of that
-								// 503, which #3320 keeps apart.
-								if backend == "sqlite" && strings.HasPrefix(answer, "503 ") {
+								// Under eight customers SQLite can store a webhook and
+								// still answer 503. The provider repeats it. Goes with
+								// the repair of that 503, which #3320 keeps apart.
+								if way.customers == 8 && backend == "sqlite" && strings.HasPrefix(answer, "503 ") {
 									t.Logf("%s was answered %s", job, answer)
 									if answer, err = way.send(t, job, customer, step); strings.HasPrefix(answer, "200 ") {
 										return
@@ -533,15 +535,9 @@ func TestServedNewCustomersAtOnceAreHandledOnceBothStores(t *testing.T) {
 							})
 						}
 					}
-					held := 0
-					if way.customers == 1 {
-						held = way.steps
-					}
-					barrier.expect(held)
+					barrier.expect(way.customers + 1)
 					close(together)
-					if held > 0 {
-						barrier.between(t, func() {})
-					}
+					barrier.between(t, func() {})
 					senders.Wait()
 					if t.Failed() {
 						return
@@ -550,14 +546,15 @@ func TestServedNewCustomersAtOnceAreHandledOnceBothStores(t *testing.T) {
 					var diagnosis struct {
 						GivenUp []operatorread.RunDebugFailureDelivery `json:"failed_deliveries"`
 					}
+					defer func() { lostBefore = len(diagnosis.GivenUp) }()
 					for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(250 * time.Millisecond) {
 						requireServedJSONRPCResult(t, served.Endpoint, "run.diagnose", map[string]any{"run_id": runs[0].RunID}, &diagnosis)
 						diagnosis.GivenUp = slices.DeleteFunc(diagnosis.GivenUp, func(d operatorread.RunDebugFailureDelivery) bool { return d.Status != "dead_letter" })
-						if chats = handled(t, "chat", "customer", wantChats); len(diagnosis.GivenUp) > 0 || reflect.DeepEqual(chats, wantChats) || time.Now().After(deadline) {
+						if chats = handled(t, "chat", "customer", wantChats); len(diagnosis.GivenUp) > lostBefore || reflect.DeepEqual(chats, wantChats) || time.Now().After(deadline) {
 							break
 						}
 					}
-					if jobs := handled(t, "jobs", "job", wantJobs); len(diagnosis.GivenUp) > 0 || !reflect.DeepEqual(chats, wantChats) || !reflect.DeepEqual(jobs, wantJobs) {
+					if jobs := handled(t, "jobs", "job", wantJobs); len(diagnosis.GivenUp) > lostBefore || !reflect.DeepEqual(chats, wantChats) || !reflect.DeepEqual(jobs, wantJobs) {
 						t.Fatalf("customers=%v jobs=%v given up=%+v", chats, jobs, diagnosis.GivenUp)
 					}
 					requireServedRunStatus(t, served.Endpoint, runs[0].RunID, "live")
