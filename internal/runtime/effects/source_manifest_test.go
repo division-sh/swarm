@@ -150,6 +150,7 @@ var sourcePrimitiveOwners = map[string]primitiveOwner{
 	"internal/runtime/managedcredentials/file_lock_unix.go:lockManagedCredentialFile:filesystem_write:1":    ownerCredentialLifecycle,
 	"internal/runtime/managedcredentials/file_lock_windows.go:lockManagedCredentialFile:filesystem_write:1": ownerCredentialLifecycle,
 	"internal/runtime/managedcredentials/store.go:withWriteLockLocked:filesystem_write:1":                   ownerCredentialLifecycle,
+	"internal/runtime/managedcredentials/store.go:LockRenewal:filesystem_write:1":                           ownerCredentialLifecycle, // Private directory of the renewal lock file.
 	"internal/runtime/managedcredentials/store.go:writeLocked:filesystem_write:3":                           ownerCredentialLifecycle,
 	"internal/runtime/managedcredentials/store.go:writeLocked:filesystem_write:4":                           ownerCredentialLifecycle,
 	"internal/runtime/managedcredentials/store.go:writeLocked:filesystem_write:5":                           ownerCredentialLifecycle,
