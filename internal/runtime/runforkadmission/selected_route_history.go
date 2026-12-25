@@ -109,7 +109,7 @@ func inheritedKeyedConstructorEvidence(source semanticview.Source, routes *runti
 	}
 	e := child.evidence
 	original := e.Original.Identity
-	if e.Original.BundleHash != frontier.ContractSelection.BundleHash || w.CreatingEventID != e.Original.CreatingInput.EventID ||
+	if w.CreatingEventID != e.Original.CreatingInput.EventID ||
 		w.OriginalEntityID != original.EntityID || w.ProjectedEntityID != child.instance.EntityID || len(w.Lineage) != len(e.Lineage) {
 		return absent, false, nil
 	}
