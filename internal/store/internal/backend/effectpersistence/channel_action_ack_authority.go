@@ -66,7 +66,7 @@ func channelActionAckAuthorityCurrent(ctx context.Context, q schemaQueryer, auth
 	if err != nil || !found {
 		return false, err
 	}
-	if !resolved.CurrentRender || resolved.ReceiptOperationID != ack.ReceiptOperationID ||
+	if (!resolved.CurrentRender && !resolved.SupersededVerdict) || resolved.ReceiptOperationID != ack.ReceiptOperationID ||
 		resolved.PrincipalID != ack.PrincipalID || resolved.BindingRevision != ack.BindingRevision ||
 		resolved.ActivationID != ack.ActivationID || resolved.ActivationRevision != ack.ActivationRevision {
 		return false, nil

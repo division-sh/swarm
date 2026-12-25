@@ -188,5 +188,8 @@ func staleVerdictResponseCurrent(ctx context.Context, q intentQueryer, action op
 		return false, err
 	}
 	want, err := render.FreezeResponse(action.PublicationID, decisioncard.SupersededMessage(reason), frozen.Audience)
+	if err == nil && frozen.ActionPage != nil {
+		want, err = render.WithPresentation(want, frozen.Bounds, frozen.ActionPage.Index)
+	}
 	return err == nil && want.Hash == frozen.Hash, err
 }
