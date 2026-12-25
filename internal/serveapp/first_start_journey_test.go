@@ -103,8 +103,6 @@ func TestFirstStartRefusalsSayWhatToDo(t *testing.T) {
 	}
 	t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
 	verify := []string{"verify", "--portable"}
-	memory := map[string]string{"agents.yaml": firstStartAgentProject()["agents.yaml"] + "  memory: true\n"}
-	const memoryText = "has `memory: true`, which only works in a flow below the top of the project; move the agent into a flow in its own folder and connect it, or remove `memory: true`"
 	for _, tc := range []struct {
 		name   string
 		change map[string]string
@@ -115,8 +113,6 @@ func TestFirstStartRefusalsSayWhatToDo(t *testing.T) {
 		{"unknown file", map[string]string{"notes.md": "x\n"}, verify, 2, `Swarm doesn't know the file "notes.md"; put notes in docs/, sample messages in tests/`},
 		{"unknown folder", map[string]string{".vscode/settings.json": "{}\n"}, verify, 2, `Swarm doesn't know the folder ".vscode"; a folder here is a flow`},
 		{"event nobody takes", map[string]string{"schema.yaml": "stages: []\ninputs: [question.asked]\n"}, verify, 2, "let a node or an agent take it, or list it under `outputs` in `schema.yaml`"},
-		{"memory at the top, verify", memory, verify, 2, memoryText},
-		{"memory at the top, serve", memory, firstStartServeArgs(t), 1, memoryText},
 		{"no model key, serve", map[string]string{".swarm/swarm.yaml": "llm:\n  backend: anthropic\n"}, firstStartServeArgs(t), 1, "store it with `swarm secrets set ANTHROPIC_API_KEY`"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

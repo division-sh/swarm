@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/division-sh/swarm/internal/packadmission"
 	"github.com/division-sh/swarm/internal/packs"
+	"github.com/division-sh/swarm/internal/runtime/agentmemory"
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	runtimecredentials "github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/flowdata"
@@ -607,7 +609,7 @@ func (c *checkerContext) invalidFieldDetection() []Finding {
 			continue
 		}
 		c.invalidFindings = c.appendAgentModelAliasFindings(c.invalidFindings, agentLabel, agent.Model, agent.Mock.Configured())
-		c.invalidFindings = appendAgentMemoryFindings(c.invalidFindings, scopeLabel, semanticview.AgentMemoryProofForDeclaration(c.source, declaration), agentID, agent)
+		c.invalidFindings = c.appendAgentMemoryFindings(c.invalidFindings, declaration)
 		if len(agent.Subscriptions) == 0 {
 			c.invalidFindings = append(c.invalidFindings, Finding{
 				CheckID:  "invalid_field_detection",
@@ -670,11 +672,7 @@ func checkMainFlowKey(c *checkerContext) []Finding {
 		}
 		inputs = append(inputs, event)
 		fmt.Fprintf(&connect, "  - event: %s\n    from: .\n    to: orders\n    resolution: %s\n", event, resolution)
-		if described, found, err := c.source.ResolveEffectiveCompiledFlowEventSchema(".", event); err == nil && found {
-			if _, carries := described.StructuralField(key); !carries {
-				fmt.Fprintf(&withoutKey, " Give `%s` the field `%s`, which says whose it is.", event, key)
-			}
-		}
+		withoutKey.WriteString(c.missingKeyField(event, key))
 	}
 	outputs := schema.Pins.Outputs.EventTypes()
 	for _, event := range outputs {
@@ -689,13 +687,6 @@ func checkMainFlowKey(c *checkerContext) []Finding {
 		Message: fmt.Sprintf("The main flow has the key `%s`, so each run takes one customer and refuses the next. To try out this flow by itself, leave it as it is. For many customers, move this flow into a folder of its own, for example `orders`.%s%s Keep a copy of `manifest.yaml` at the top, and write this `schema.yaml` beside it:\n",
 			key, folders.String(), withoutKey.String()) + lines + changeOfAServedProject,
 	}}
-}
-
-func yamlEventList(name string, events []string) string {
-	if len(events) == 0 {
-		return ""
-	}
-	return name + ":\n  - " + strings.Join(events, "\n  - ") + "\n"
 }
 
 // senderFolderAdvice says where the folder that sends this input belongs once
@@ -764,18 +755,78 @@ func keylessAutoEmitFindings(source semanticview.Source) []Finding {
 	return findings
 }
 
-func appendAgentMemoryFindings(findings []Finding, scopeLabel string, proof semanticview.AgentMemoryProof, agentID string, agent runtimecontracts.AgentRegistryEntry) []Finding {
-	agentLabel := scopedObjectLabel(scopeLabel, agentID)
-
-	if owner := strings.TrimSpace(proof.OwningFlowID); agent.MemoryPlan.Enabled && (owner == "" || owner == ".") {
-		return append(findings, Finding{
-			CheckID:  "invalid_field_detection",
-			Severity: "error",
-			Message:  fmt.Sprintf("agent %s has `memory: true`, which only works in a flow below the top of the project; move the agent into a flow in its own folder and connect it, or remove `memory: true` (memory true requires a flow-instance owner)", agentLabel),
-			Location: agentLabel,
-		})
+// appendAgentMemoryFindings applies the rule of the start: memory belongs to
+// the instance of a flow below the top.
+func (c *checkerContext) appendAgentMemoryFindings(findings []Finding, declaration semanticview.AgentDeclaration) []Finding {
+	plan, proof := declaration.Entry.MemoryPlan, semanticview.AgentMemoryProofForDeclaration(c.source, declaration)
+	if !plan.Enabled {
+		return findings
 	}
-	return findings
+	if agentmemory.ValidateFlowOwnership(plan, proof.FlowPath) == nil {
+		if keyless, err := runtimepipeline.StandingConstructionIsKeyless(c.source, proof.OwningFlowID); err == nil && keyless {
+			findings = append(findings, Finding{
+				CheckID: "invalid_field_detection", Severity: SeverityLintEvidence, Location: proof.Location(),
+				Message: fmt.Sprintf("Agent `%s` in `%s` has one memory for everything that reaches it, also from different customers. For a memory of its own for each customer, give the flow a key, for example `instance: customer_id`.", proof.AgentID, proof.FlowPath),
+			})
+		}
+		return findings
+	}
+	message := fmt.Sprintf("Agent `%s` has `memory: true`, but it belongs to the main flow. An agent can remember only in a flow that has a folder of its own. With a key there, it has one memory for each customer. Move it into one", proof.AgentID)
+	remediation := "Copy the lines that `swarm verify` prints under main_flow_key; they move the whole flow."
+	if len(checkMainFlowKey(c)) == 0 {
+		lines, withoutKey := c.mainFlowAgentMove()
+		message += ", for example `helper`:" + withoutKey + "\n" + lines
+		remediation = "Put `agents.yaml` and the files it names into `helper`, and a copy of `manifest.yaml`."
+	} else {
+		message += "."
+	}
+	remediation += " If messages are already waiting, first take out only `memory: true`, start the server and let them finish. Then make this change. " + changeOfAServedProject
+	return append(findings, NewHardInvalidityFinding("invalid_field_detection", proof.Location(), message, remediation))
+}
+
+// mainFlowAgentMove prints the files that give the main flow's agents a flow
+// with a key.
+func (c *checkerContext) mainFlowAgentMove() (lines, withoutKey string) {
+	var takes, sends []string
+	for _, declaration := range semanticview.AgentDeclarations(c.source) {
+		if strings.TrimSpace(declaration.OwnerFlowID) == "." {
+			takes = append(takes, declaration.Entry.Subscriptions...)
+			sends = append(sends, declaration.Entry.EmitEvents...)
+		}
+	}
+	slices.Sort(takes)
+	slices.Sort(sends)
+	takes, sends = slices.Compact(takes), slices.Compact(sends)
+	const key = "customer_id"
+	var connect strings.Builder
+	for _, event := range takes {
+		fmt.Fprintf(&connect, "  - event: %s\n    from: .\n    to: helper\n    resolution: select-or-create\n", event)
+		if c.missingKeyField(event, key) != "" {
+			withoutKey += fmt.Sprintf(" Instead of `%s`, write the field of `%s` that says which customer it is. If it has none, add one.", key, event)
+		}
+	}
+	for _, event := range sends {
+		fmt.Fprintf(&connect, "  - event: %s\n    from: helper\n    to: .\n", event)
+	}
+	return "# schema.yaml at the top\n" + yamlEventList("inputs", c.source.FlowInputEvents(".")) + yamlEventList("outputs", c.source.FlowOutputEvents(".")) + "connect:\n" + connect.String() +
+		"\n# helper/schema.yaml\ninstance: " + key + "\n" + yamlEventList("inputs", takes) + yamlEventList("outputs", sends) +
+		"\n# helper/state.yaml\n" + key + ": text\n", withoutKey
+}
+
+func (c *checkerContext) missingKeyField(event, key string) string {
+	if described, found, err := c.source.ResolveEffectiveCompiledFlowEventSchema(".", event); err == nil && found {
+		if _, carries := described.StructuralField(key); !carries {
+			return fmt.Sprintf(" Give `%s` the field `%s`, which says whose it is.", event, key)
+		}
+	}
+	return ""
+}
+
+func yamlEventList(name string, events []string) string {
+	if len(events) == 0 {
+		return ""
+	}
+	return name + ":\n  - " + strings.Join(events, "\n  - ") + "\n"
 }
 
 func (c *checkerContext) stateMachineCoherence() []Finding {
