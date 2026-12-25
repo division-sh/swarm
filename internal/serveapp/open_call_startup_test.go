@@ -12,13 +12,16 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/config"
 	"github.com/division-sh/swarm/internal/operatorread"
+	"github.com/division-sh/swarm/internal/runtime/core/worklifetime"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
+	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	storebackend "github.com/division-sh/swarm/internal/store/backendselection"
 	storeselected "github.com/division-sh/swarm/internal/store/selected"
 	"github.com/division-sh/swarm/internal/store/storetest"
@@ -26,7 +29,42 @@ import (
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
-const stoppedRunServeEnv = "SWARM_TEST_STOPPED_RUN_SERVE"
+const (
+	stoppedRunServeEnv      = "SWARM_TEST_STOPPED_RUN_SERVE"
+	stoppedRunSettlementEnv = "SWARM_TEST_STOPPED_RUN_SETTLEMENT_HOLD"
+)
+
+// settlementHeldAtStop stops the server when an answer comes in, and holds the
+// settlement of that call until the stop lets no accepted work go on, as it
+// happens by itself when a stop comes at that moment. The store then decides.
+type settlementHeldAtStop struct {
+	runtimeeffects.CompletionStore
+	runtimeeffects.CompletionContinuationStore
+	t *testing.T
+}
+
+func (s settlementHeldAtStop) SettleCompletion(ctx context.Context, attempt runtimeeffects.Attempt, settlement runtimeeffects.CompletionSettlement) (runtimeeffects.CompletionSettlementResult, error) {
+	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
+		s.t.Error(err)
+	}
+	occurrence, _ := worklifetime.OccurrenceFromContext(ctx)
+	accepted, ok := occurrence.(interface {
+		BeginAcceptedDescendant(context.Context) (*worklifetime.Lease, error)
+	})
+	if !ok {
+		return runtimeeffects.CompletionSettlementResult{}, fmt.Errorf("the settlement has no work owner: %T", occurrence)
+	}
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		lease, err := accepted.BeginAcceptedDescendant(ctx)
+		if err != nil {
+			break
+		}
+		if err := lease.Done(); err != nil {
+			s.t.Error(err)
+		}
+	}
+	return s.CompletionStore.SettleCompletion(ctx, attempt, settlement)
+}
 
 // An operator ends runs whose agent still waits for its model or for a tool.
 // However the server goes down after that, the next start works, the calls
@@ -34,6 +72,14 @@ const stoppedRunServeEnv = "SWARM_TEST_STOPPED_RUN_SERVE"
 func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 	if os.Getenv(stoppedRunServeEnv) != "" {
 		configureHostWorkspaceProofLifecycle(t)
+		if os.Getenv(stoppedRunSettlementEnv) != "" {
+			previous := projectRuntimePersistenceForServe
+			projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence {
+				p := previous(owner)
+				p.deps.CompletionStore = settlementHeldAtStop{p.deps.CompletionStore, p.deps.CompletionStore.(runtimeeffects.CompletionContinuationStore), t}
+				return p
+			}
+		}
 		runOwnedMockLifecycleProcessEntry(t, nil)
 		return
 	}
@@ -113,15 +159,15 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 			var p *channelOnboardingCrashServeProcess
 			var endpoint string
 			grace := 5 * time.Second
-			start := func() {
+			start := func(environment ...string) {
 				t.Helper()
 				request, err := json.Marshal(map[string]any{"ConfigPath": config, "Source": source, "Live": true,
 					"Store": backend, "Token": apiv1.DefaultLoopbackAPIToken, "ShutdownGrace": int64(grace)})
 				if err != nil {
 					t.Fatal(err)
 				}
-				p = startServedCrashProcess(t, "TestOpenCallNeverLocksNextStartBothStores", []string{
-					stoppedRunServeEnv + "=1", "SWARM_TEST_INTERNAL_MOCK_LIFECYCLE_REQUEST=" + string(request)})
+				p = startServedCrashProcess(t, "TestOpenCallNeverLocksNextStartBothStores", append(environment,
+					stoppedRunServeEnv+"=1", "SWARM_TEST_INTERNAL_MOCK_LIFECYCLE_REQUEST="+string(request)))
 				endpoint = p.endpoint(t) + "/v1/rpc"
 			}
 			await := func(what string, done func() bool) {
@@ -235,12 +281,13 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = reader.Close() })
-			open := func(run servedEventPublishRPCResult) {
+			open := func(run servedEventPublishRPCResult) servedEventPublishRPCResult {
 				t.Helper()
 				hold()
 				calls := models.Load()
-				send(run, "item.agent_hold", "keep it open")
+				message := send(run, "item.agent_hold", "keep it open")
 				await("the open call", func() bool { return models.Load() == calls+1 })
+				return message
 			}
 			original = begin("original")
 			open(original)
@@ -292,10 +339,56 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 			end(broken)
 			stopAfterFork()
 			damageOpenCall(t, backend, location)
-			serves(servedEventPublishRPCResult{})
+			live = serves(servedEventPublishRPCResult{})
 			if out := p.output.String(); !strings.Contains(out, "Run "+broken.RunID+" has ended, but its open call ") || openAttempts(broken) != 1 {
 				t.Fatalf("the start doesn't name the run it left alone, open calls=%d\n%s", openAttempts(broken), out)
 			}
+			stop()
+
+			// The run goes on, or is only paused, and its agent was released with
+			// the call still open. The kill leaves the agent running instead. All
+			// three times the message is asked for once more and answered.
+			again := func(message servedEventPublishRPCResult, calls int32, paused bool) {
+				t.Helper()
+				start()
+				if paused {
+					if models.Load() != calls {
+						t.Fatalf("the paused run's model was called %d times", models.Load()-calls)
+					}
+					control(live, "continue")
+				}
+				delivered(message.EventID)
+				if models.Load() != calls+1 || openAttempts(live) != 0 {
+					t.Fatalf("model calls after the start=%d want 1, still open=%d", models.Load()-calls, openAttempts(live))
+				}
+			}
+			for _, paused := range []bool{false, true} {
+				grace = time.Second
+				start(stoppedRunSettlementEnv + "=1")
+				message := open(live)
+				if paused {
+					control(live, "pause")
+				}
+				release()
+				select {
+				case <-p.exited:
+				case <-time.After(servedEventPublishLifecycleProbeWaitTimeout):
+					t.Fatalf("server did not stop: %s", p.output.String())
+				}
+				grace = 5 * time.Second
+				if attempts := openAttempts(live); attempts != 1 {
+					t.Fatalf("open model calls after the stop = %d, want 1\n%s", attempts, p.output.String())
+				}
+				again(message, models.Load(), paused)
+				stop()
+			}
+			start()
+			message := open(live)
+			if err := p.kill(); err != nil {
+				t.Fatal(err)
+			}
+			release()
+			again(message, models.Load(), false)
 			stop()
 		})
 	}

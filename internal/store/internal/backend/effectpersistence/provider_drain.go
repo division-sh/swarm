@@ -284,9 +284,13 @@ func decodeCompletionOrigin(kind, deliveryID, runID, routeIdentity, claimToken s
 }
 
 type providerDrainRecoveryResolution struct {
-	Kind    completionSettlementPermitKind
-	Drain   providerDrainPermit
-	Expired bool
+	// Released: nobody holds the agent's session any more. The settlement
+	// leaves the session alone and keeps the recovery's own reason, by which
+	// the message's next attempt recognizes the interrupted call.
+	Released bool
+	Kind     completionSettlementPermitKind
+	Drain    providerDrainPermit
+	Expired  bool
 }
 
 func resolveProviderDrainRecoveryPostgres(ctx context.Context, tx *sql.Tx, attempt runtimeeffects.Attempt, now time.Time) (providerDrainRecoveryResolution, error) {
@@ -334,8 +338,11 @@ func resolveProviderDrainRecovery(ctx context.Context, tx *sql.Tx, attempt runti
 		if err != nil {
 			return providerDrainRecoveryResolution{}, err
 		}
-		if ended {
-			return providerDrainRecoveryResolution{Kind: completionSettlementCurrent}, nil
+		// Taking an agent over keeps the phase it was found in, and writes the
+		// record for a running one. One that was released has no record, and
+		// whoever made its call can't store anything for it any more.
+		if ended || observation.State.Phase != runtimemanager.AgentLifecycleRunning {
+			return providerDrainRecoveryResolution{Kind: completionSettlementCurrent, Released: true}, nil
 		}
 		return providerDrainRecoveryResolution{}, runtimefailures.New(
 			runtimefailures.ClassLifecycleConflict,

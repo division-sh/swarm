@@ -442,7 +442,7 @@ func settleCompletionAttempts(ctx context.Context, tx *sql.Tx, postgresLLM *stor
 				return runtimeeffects.RecoverySummary{}, err
 			}
 		}
-		projectCurrent := resolution.Kind == completionSettlementCurrent
+		projectCurrent := resolution.Kind == completionSettlementCurrent && !resolution.Released
 		if projectCurrent && !prelaunch {
 			projectCurrent, err = completionSessionGrantCurrent(ctx, tx, postgres, attempt, now)
 			if err != nil {
