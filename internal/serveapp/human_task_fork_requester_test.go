@@ -13,6 +13,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/apiv1"
 	"github.com/division-sh/swarm/internal/cliapp"
+	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/servedparity"
 	"github.com/division-sh/swarm/tests/support/testutil"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
@@ -209,6 +210,22 @@ func proveForkHumanTaskChangedSource(t *testing.T, backend servedparity.Backend,
 		requireProviderMemoryDelivery(t, endpoint, []string{publish(parent, "review.requested")})
 		if later := cards(parent, "pending"); len(later) != 1 || later[0] == original[0] {
 			t.Fatalf("missing later task: %v", later)
+		}
+		// A fork at a named point is refused while a step of the original is still working.
+		rowEvent, deadline := onlyEvent(parent, "row.received"), time.Now().Add(standingMemoryAsyncProofTimeout)
+		for settled := false; !settled; {
+			var event operatorread.OperatorEventFull
+			requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": rowEvent}, &event)
+			settled = len(event.Deliveries) > 0
+			for _, delivery := range event.Deliveries {
+				settled = settled && delivery.Status == "delivered"
+			}
+			if !settled && !time.Now().Before(deadline) {
+				t.Fatalf("the row's step did not finish: %+v", event.Deliveries)
+			}
+			if !settled {
+				time.Sleep(10 * time.Millisecond)
+			}
 		}
 	}
 	if scenario == "earlier_absent" || scenario == "earlier_answered" {
