@@ -980,7 +980,7 @@ units:
     run: '^Test(Channel(TextReply.*|OptionalCapabilities.*|CollidingCaption.*|PageOracle.*)|Prov.*|InstanceLifeResetPublicJourneyBothStores)$'
     required_children:
       TestProviderSelectedRootStandingBootBothStores: [default_sqlite, explicit_postgres]
-      TestInstanceLifeResetPublicJourneyBothStores: [default_sqlite/limits_and_decisions, default_sqlite/pending_proposal, explicit_postgres/limits_and_decisions, explicit_postgres/pending_proposal]
+      TestInstanceLifeResetPublicJourneyBothStores: [default_sqlite/card_matrix, default_sqlite/limits_and_decisions, default_sqlite/pending_proposal, explicit_postgres/card_matrix, explicit_postgres/limits_and_decisions, explicit_postgres/pending_proposal]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
