@@ -331,10 +331,14 @@ func freezeActionResponseTx(ctx context.Context, tx *sql.Tx, action operatorchan
 		if err != nil {
 			return render.Frozen{}, err
 		}
-		if card.Status != decisioncard.StatusSuperseded {
-			return render.Frozen{}, fmt.Errorf("stale verdict response requires a superseded card")
+		if card.Status != decisioncard.StatusSuperseded && card.Status != decisioncard.StatusPending {
+			return render.Frozen{}, fmt.Errorf("stale verdict response requires a superseded card or an obsolete proposal")
 		}
-		frozen, err = render.FreezeResponse(action.PublicationID, decisioncard.SupersededMessage(card.SupersededReason), audience)
+		message, err := staleVerdictMessage(ctx, tx, resolved, postgres)
+		if err != nil {
+			return render.Frozen{}, err
+		}
+		frozen, err = render.FreezeResponse(action.PublicationID, message, audience)
 	case "open_inbox":
 		if resolved.SourceKind != PlanSummary || inboxText == "" {
 			return render.Frozen{}, fmt.Errorf("open inbox requires a summary action and canonical list")

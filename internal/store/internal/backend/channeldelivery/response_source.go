@@ -174,22 +174,62 @@ func staleVerdictResponseCurrent(ctx context.Context, q intentQueryer, action op
 		return false, fmt.Errorf("stale verdict requires its exact receipt reader")
 	}
 	resolved, found, err := resolveActionFactTx(ctx, reader, action.ActionFact, postgres, false, nil)
-	if err != nil || !found || !resolved.SupersededVerdict || resolved.PrincipalID != frozen.Audience.PrincipalID ||
+	if err != nil || !found || resolved.PrincipalID != frozen.Audience.PrincipalID ||
 		action.Interface.Key() != frozen.Audience.InterfaceKey || action.ExternalAccountRef != frozen.Audience.ExternalAccountRef ||
 		action.ConversationRef != frozen.Audience.ConversationRef || action.ConversationScope != frozen.Audience.ConversationScope {
 		return false, err
 	}
-	query := `SELECT superseded_reason FROM decision_cards WHERE card_id=? AND status='superseded'`
-	if postgres {
-		query = `SELECT superseded_reason FROM decision_cards WHERE card_id=$1::uuid AND status='superseded'`
-	}
-	var reason string
-	if err := q.QueryRowContext(ctx, query, resolved.TargetCardID()).Scan(&reason); err != nil {
+	message, err := staleVerdictMessage(ctx, q, resolved, postgres)
+	if err != nil {
 		return false, err
 	}
-	want, err := render.FreezeResponse(action.PublicationID, decisioncard.SupersededMessage(reason), frozen.Audience)
+	want, err := render.FreezeResponse(action.PublicationID, message, frozen.Audience)
 	if err == nil && frozen.ActionPage != nil {
 		want, err = render.WithPresentation(want, frozen.Bounds, frozen.ActionPage.Index)
 	}
 	return err == nil && want.Hash == frozen.Hash, err
+}
+
+// Ordinary stage exit can leave a proposal pending. Only the exact earlier
+// life of its captured owner can justify refusing it without a decision.
+func staleVerdictMessage(ctx context.Context, q intentQueryer, resolved render.ResolvedAction, postgres bool) (string, error) {
+	if resolved.Action.Kind != "verdict" || resolved.SourceKind != PlanCard || resolved.TargetCardID() == "" {
+		return "", fmt.Errorf("stale verdict requires its original card")
+	}
+	query := `SELECT run_id, status, anchor_kind, anchor, COALESCE(superseded_reason,'') FROM decision_cards WHERE card_id=?`
+	if postgres {
+		query = `SELECT run_id::text, status, anchor_kind, anchor, COALESCE(superseded_reason,'') FROM decision_cards WHERE card_id=$1::uuid`
+	}
+	var run, status, kind, reason string
+	var raw []byte
+	if err := q.QueryRowContext(ctx, query, resolved.TargetCardID()).Scan(&run, &status, &kind, &raw, &reason); err != nil {
+		return "", err
+	}
+	if status == decisioncard.StatusSuperseded && resolved.SupersededVerdict {
+		return decisioncard.SupersededMessage(reason), nil
+	}
+	if status != decisioncard.StatusPending || kind != string(decisioncard.AnchorKindProposedEffect) || !resolved.CurrentRender {
+		return "", fmt.Errorf("stale verdict is not a pending proposal or a superseded card")
+	}
+	anchor, err := decisioncard.DecodeAnchor(kind, raw)
+	if err != nil {
+		return "", err
+	}
+	source, err := anchor.ExecutionRoutingSource()
+	if err != nil {
+		return "", err
+	}
+	route := source.Route()
+	query = `SELECT life FROM flow_instances WHERE run_id=? AND instance_path=? AND entity_id=? AND flow_template=?`
+	if postgres {
+		query = `SELECT life FROM flow_instances WHERE run_id=$1::uuid AND instance_path=$2 AND entity_id=$3::uuid AND flow_template=$4`
+	}
+	var current int64
+	if err := q.QueryRowContext(ctx, query, run, route.FlowInstance, route.EntityID, route.FlowID).Scan(&current); err != nil {
+		return "", err
+	}
+	if source.Life() <= 0 || current <= source.Life() {
+		return "", fmt.Errorf("proposal is not from an earlier life")
+	}
+	return decisioncard.SupersededMessage(""), nil
 }
