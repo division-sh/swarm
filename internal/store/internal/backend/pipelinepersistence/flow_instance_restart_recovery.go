@@ -24,16 +24,11 @@ func recoverInstanceRestartLifecycleTx(ctx context.Context, tx *sql.Tx, attempt 
 		if err != nil {
 			return result, err
 		}
-		if found && timer.ArmOnEntry {
-			delay := timer.Activation.FireAt.Sub(timer.Activation.CreatedAt)
-			timer.Activation.CreatedAt = actual.CreatedAt
-			timer.Activation.FireAt = actual.CreatedAt.Add(delay)
-			if err := actual.ValidateCauseReplay(timer.Activation); err != nil {
-				return result, err
-			}
-		}
-		if !found || !sameWorkflowEngineTimerCancellationTarget(actual, timer.Activation) {
+		if !found {
 			return result, fmt.Errorf("instance restart lost its exact committed initial timer")
+		}
+		if err := requireCommittedInitialTimer(actual, timer); err != nil {
+			return result, err
 		}
 		if actual.Status == timer.Activation.Status {
 			result.Wakeups = append(result.Wakeups, actual.Ref)
@@ -69,4 +64,19 @@ func recoverInstanceRestartLifecycleTx(ctx context.Context, tx *sql.Tx, attempt 
 		result.ChannelCardsChanged = true
 	}
 	return result, result.Validate()
+}
+
+func requireCommittedInitialTimer(actual pipeline.WorkflowTimerActivation, timer pipeline.WorkflowTimerMutation) error {
+	if timer.ArmOnEntry {
+		delay := timer.Activation.FireAt.Sub(timer.Activation.CreatedAt)
+		timer.Activation.CreatedAt = actual.CreatedAt
+		timer.Activation.FireAt = actual.CreatedAt.Add(delay)
+		if err := actual.ValidateCauseReplay(timer.Activation); err != nil {
+			return err
+		}
+	}
+	if !sameWorkflowEngineTimerCancellationTarget(actual, timer.Activation) {
+		return fmt.Errorf("instance restart lost its exact committed initial timer")
+	}
+	return nil
 }
