@@ -382,16 +382,31 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 			release()
 			broken := serves(servedEventPublishRPCResult{}, killed)
 
-			// One ended run's call can't be settled any more. The start names the
-			// run and serves the other customers.
+			// Two ended runs' calls can't be settled any more: one record can't be
+			// read, and one, of an agent that still counts as running, names another
+			// receiver. The start names the run and serves the other customers.
+			named := func(run servedEventPublishRPCResult) {
+				t.Helper()
+				if out := p.output.String(); !strings.Contains(out, "Run "+run.RunID+" has ended, but its open call ") || openAttempts(run) != 1 {
+					t.Fatalf("the start doesn't name the run it left alone, open calls=%d\n%s", openAttempts(run), out)
+				}
+			}
 			open(broken)
 			end(broken)
 			stopAfterFork()
-			damageOpenCall(t, backend, location)
-			live = serves(servedEventPublishRPCResult{})
-			if out := p.output.String(); !strings.Contains(out, "Run "+broken.RunID+" has ended, but its open call ") || openAttempts(broken) != 1 {
-				t.Fatalf("the start doesn't name the run it left alone, open calls=%d\n%s", openAttempts(broken), out)
+			damageOpenCall(t, backend, location, func(store any) { storetest.CorruptOpenCallFrame(t, t.Context(), store) })
+			foreign := serves(servedEventPublishRPCResult{})
+			named(broken)
+			open(foreign)
+			control(foreign, "pause", "stop")
+			if err := p.kill(); err != nil {
+				t.Fatal(err)
 			}
+			release()
+			damageOpenCall(t, backend, location, func(store any) { storetest.CorruptOpenCallReceiver(t, t.Context(), store, foreign.RunID) })
+			live = serves(servedEventPublishRPCResult{})
+			named(broken)
+			named(foreign)
 			stop()
 
 			// The run goes on, or is only paused, and its agent was released with
@@ -511,8 +526,8 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 	}
 }
 
-// damageOpenCall makes the record of the stopped server's only open call unreadable.
-func damageOpenCall(t *testing.T, backend, location string) {
+// damageOpenCall changes the stopped server's store through its own owner.
+func damageOpenCall(t *testing.T, backend, location string, damage func(store any)) {
 	t.Helper()
 	var stores *selectedStoreOwner
 	if backend == "postgres" {
@@ -527,7 +542,7 @@ func damageOpenCall(t *testing.T, backend, location string) {
 		stores = openSelectedSQLiteOwner(t, location, &config.Config{})
 	}
 	defer closeUnactivatedSelectedStore(t, stores)
-	storetest.CorruptOpenCallFrame(t, t.Context(), stores.RuntimeDeps().EventStore)
+	damage(stores.RuntimeDeps().EventStore)
 }
 
 func writeStoppedRunSource(t *testing.T, toolURL string) string {

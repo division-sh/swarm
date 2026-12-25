@@ -833,26 +833,49 @@ func captureProviderAttemptDrains(
 		return runtimeeffects.ProviderAttemptDrainCaptureResult{}, fmt.Errorf("provider-drain origin owners are not bound")
 	}
 	result := runtimeeffects.ProviderAttemptDrainCaptureResult{}
+	ended := false
+	if capture.Startup && len(candidates) != 0 {
+		var err error
+		// Read before the settlement: a refused statement closes the transaction.
+		if ended, err = recoveryRunNeedsNoSuccessor(ctx, tx, postgres, capture.Predecessor.Identity.RunID); err != nil {
+			return runtimeeffects.ProviderAttemptDrainCaptureResult{}, err
+		}
+	}
 	for _, candidate := range candidates {
-		origin, err := candidate.origin(capture.Predecessor.AgentID)
+		captured, err := captureProviderAttemptDrain(ctx, tx, mutation, capture, candidate, postgres, delivery, directives)
+		if err != nil && ended {
+			err = &runtimeeffects.EndedRunRecoveryError{RunID: capture.Predecessor.Identity.RunID, AttemptID: candidate.AttemptID, Err: err}
+		}
 		if err != nil {
 			return runtimeeffects.ProviderAttemptDrainCaptureResult{}, err
 		}
-		switch candidate.State {
-		case runtimeeffects.StateAuthorized:
-			if err := abandonPrelaunchProviderAttempt(ctx, tx, mutation, candidate, origin, capture, postgres, delivery, directives); err != nil {
-				return runtimeeffects.ProviderAttemptDrainCaptureResult{}, err
-			}
-		case runtimeeffects.StateLaunched, runtimeeffects.StateResponseObserved:
-			if err := insertProviderAttemptDrain(ctx, tx, capture, candidate, origin, postgres); err != nil {
-				return runtimeeffects.ProviderAttemptDrainCaptureResult{}, err
-			}
-			result.Captured++
-		default:
-			return runtimeeffects.ProviderAttemptDrainCaptureResult{}, fmt.Errorf("provider attempt %s has uncaptured state %q", candidate.AttemptID, candidate.State)
-		}
+		result.Captured += captured
 	}
 	return result, nil
+}
+
+func captureProviderAttemptDrain(
+	ctx context.Context,
+	tx *sql.Tx,
+	mutation *mutationprotocol.Attempt,
+	capture runtimeeffects.ProviderAttemptDrainCapture,
+	candidate providerAttemptDrainCandidate,
+	postgres bool,
+	delivery providerDrainDeliveryOwner,
+	directives providerDrainDirectiveOwner,
+) (int, error) {
+	origin, err := candidate.origin(capture.Predecessor.AgentID)
+	if err != nil {
+		return 0, err
+	}
+	switch candidate.State {
+	case runtimeeffects.StateAuthorized:
+		return 0, abandonPrelaunchProviderAttempt(ctx, tx, mutation, candidate, origin, capture, postgres, delivery, directives)
+	case runtimeeffects.StateLaunched, runtimeeffects.StateResponseObserved:
+		return 1, insertProviderAttemptDrain(ctx, tx, capture, candidate, origin, postgres)
+	default:
+		return 0, fmt.Errorf("provider attempt %s has uncaptured state %q", candidate.AttemptID, candidate.State)
+	}
 }
 
 func abandonPrelaunchProviderAttempt(

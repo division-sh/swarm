@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -131,6 +132,25 @@ func TestUnsentCallWithExpiredClaimSettlesOnlyAtStartParity(t *testing.T) {
 				requireOriginDeliveryOutcome(t, fixture, "dead_letter", "provider_attempt_superseded_before_launch")
 			})
 		}
+	})
+}
+
+// The run goes on, and its open call names another receiver. The start refuses
+// it; only the call of a run that has ended may be left aside.
+func TestLiveRunCallOfAnotherReceiverStillRefusesStartParity(t *testing.T) {
+	forEachProviderDrainStore(t, func(t *testing.T, fixture completionSettlementFixture) {
+		ctx := providerDrainContext(t, fixture, "another-receiver")
+		handle := beginObservedCompletionForSettlementTest(t, ctx, "anthropic_api", "another-receiver")
+		if err := CorruptOpenCallReceiverForTest(ctx, fixture.store, fixture.authority.Target.RunID); err != nil {
+			t.Fatal(err)
+		}
+		takeover, request := providerDrainStartupTakeover(t, fixture)
+		_, err := takeover.CommitAgentLifecycleTransition(providerDrainTakeoverContext(t, fixture), request)
+		var ended *runtimeeffects.EndedRunRecoveryError
+		if err == nil || !strings.Contains(err.Error(), "origin subscriber does not match lifecycle identity") || errors.As(err, &ended) {
+			t.Fatalf("takeover of a live run: %v", err)
+		}
+		requireExternalAttemptState(t, fixture.db, fixture.sqlite, handle.Attempt().AttemptID, runtimeeffects.StateResponseObserved)
 	})
 }
 
