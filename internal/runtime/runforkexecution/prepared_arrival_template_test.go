@@ -129,7 +129,7 @@ func testPreparedTemplateArrivalTimeoutBothStores(t *testing.T, selectedDelay st
 					t.Fatalf("prepared orders history lost its canonical scoped payload/artifact owner: event=%s admission=%+v", input.ID(), admission)
 				}
 			}
-			if !creating.CreatedAt().Equal(originalJoin.ArmedAt) || !initialCut.CreatedAt().After(creating.CreatedAt()) ||
+			if !originalJoin.ArmedAt.After(creating.CreatedAt()) || !initialCut.CreatedAt().After(creating.CreatedAt()) ||
 				!cut.CreatedAt().Equal(source.CurrentEventAdmittedAt) || !cut.CreatedAt().After(initialCut.CreatedAt()) ||
 				!reflect.DeepEqual(creating.Payload(), initialCut.Payload()) || !reflect.DeepEqual(creating.Payload(), cut.Payload()) {
 				t.Fatal("prepared fixed cut replaced or duplicated the genuine orders creating input/history")
@@ -163,7 +163,7 @@ func testPreparedTemplateArrivalTimeoutBothStores(t *testing.T, selectedDelay st
 				if err != nil {
 					t.Fatal(err)
 				}
-				const original = "deadline: {after: 1h, from: stage_entry}"
+				const original = "deadline: {after: 1us, from: stage_entry}"
 				if strings.Count(string(raw), original) != 1 {
 					t.Fatal("selected delay fixture lost its exact source declaration")
 				}
