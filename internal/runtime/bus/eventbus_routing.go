@@ -926,10 +926,14 @@ const openNodeStepRetryDelay = time.Second
 // unclaimed one is taken again after a short delay.
 func (eb *EventBus) openNodeStep(ctx context.Context, guard *worklifetime.DeliveryCarrierGuard) runtimedeliverycontinuation.DispatchResult {
 	owner := eb.DeliveryContinuationOwner()
-	resolution, resolved := guard.Resolution()
+	if owner == nil {
+		return runtimedeliverycontinuation.Fatal(errors.New("exact delivery continuation owner is required"))
+	}
+	// A step that a stop refused before its claim still holds its continuation.
+	resolution, err := guard.Complete(nil)
 	switch {
-	case owner == nil || !resolved:
-		return runtimedeliverycontinuation.Fatal(errors.New("open node step did not resolve its continuation"))
+	case err != nil:
+		return runtimedeliverycontinuation.Fatal(fmt.Errorf("return the continuation of an open node step: %w", err))
 	case resolution == worklifetime.DeliveryContinuationConsumed:
 		owner.Signal()
 		return runtimedeliverycontinuation.Transferred()
