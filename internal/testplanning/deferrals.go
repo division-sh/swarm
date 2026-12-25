@@ -101,7 +101,8 @@ func deferredRootReason(unit ProofUnit, root TestRoot, build BuildContext) (reas
 			if unit.WorkloadProfile != ProfileFull {
 				return "N=10 race bursts require full tier", true
 			}
-		case "TestCompiledProcessFullLifecycleRetainedStateBothStores":
+		case "TestCompiledProcessFullLifecycleRetainedStateSQLite", "TestCompiledProcessFullLifecycleRetainedStatePostgres",
+			"TestCompiledProcessFullLifecycleRetainedStatePostgresChangedFiles":
 			if unit.WorkloadProfile != ProfileFull {
 				return "joined three-arm retained-state comparison requires full tier", true
 			}
