@@ -63,8 +63,10 @@ func VerifySystemNodePredecessorCannotCommitAfterGenerationAdvanceForTest(t *tes
 				release = advance(t, claimCtx, fixture.Store)
 				return nil
 			})
-			if _, err := pc.dispatchWorkflowNodeEventResult(withWorkflowNodeDeliveryRoute(ctx, route), event); err == nil || (!strings.Contains(err.Error(), "mutation original process generation is no longer current") && !strings.Contains(err.Error(), "process startup/topology capability is terminal")) {
-				t.Fatalf("predecessor authored node did not reach native generation refusal: %v", err)
+			serverLog := captureServerLog(t)
+			if _, err := pc.dispatchWorkflowNodeEventResult(withWorkflowNodeDeliveryRoute(ctx, route), event); err == nil || !strings.Contains(err.Error(), nodeDeliveryUnsettled) ||
+				(!strings.Contains(serverLog(), "mutation original process generation is no longer current") && !strings.Contains(serverLog(), "process startup/topology capability is terminal")) {
+				t.Fatalf("predecessor authored node did not reach native generation refusal: %v\n%s", err, serverLog())
 			}
 			if release == nil {
 				t.Fatal("generation comparison did not reach the claimed authored handler")

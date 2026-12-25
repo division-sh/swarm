@@ -46,15 +46,14 @@ func (s *failingPreclaimDeliveryStore) ClaimDelivery(context.Context, runtimedel
 func VerifyPipelinePreclaimFailurePreservesErrorAndReturnsExactCarrierForTest(t *testing.T, open func(*testing.T, semanticview.Source) WorkflowHandlerNativeFixtureForTest) {
 	independent := errors.New("independent claim-store failure")
 	for _, tc := range []struct {
-		name         string
-		failure      error
-		cancel       bool
-		wantCanceled bool
-		wantStore    bool
+		name    string
+		failure error
+		cancel  bool
+		want    []string
 	}{
-		{name: "cancellation", failure: context.Canceled, cancel: true, wantCanceled: true},
-		{name: "store_failure", failure: independent, wantStore: true},
-		{name: "joined_failure", failure: errors.Join(context.Canceled, independent), cancel: true, wantCanceled: true, wantStore: true},
+		{name: "cancellation", failure: context.Canceled, cancel: true, want: []string{context.Canceled.Error()}},
+		{name: "store_failure", failure: independent, want: []string{independent.Error()}},
+		{name: "joined_failure", failure: errors.Join(context.Canceled, independent), cancel: true, want: []string{context.Canceled.Error(), independent.Error()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			source := semanticview.Wrap(deliveryAuthoritySourceForTest(t))
@@ -126,11 +125,18 @@ func VerifyPipelinePreclaimFailurePreservesErrorAndReturnsExactCarrierForTest(t 
 				store.cancel = cancel
 			}
 			pc.deliveryStore = store
+			serverLog := captureServerLog(t)
 			_, _, outcome, err := pc.InterceptDeliveryRoute(ctx, delivery, route)
-			if !store.called || err == nil || errors.Is(err, context.Canceled) != tc.wantCanceled || errors.Is(err, independent) != tc.wantStore {
-				t.Fatalf("claim called=%t error=%v; want cancellation=%t store=%t", store.called, err, tc.wantCanceled, tc.wantStore)
+			released, open := outcome.RetryRelease()
+			if !store.called || err != nil || !open || released.ReasonCode() != nodeDeliveryClaimError || released.Failure() == nil {
+				t.Fatalf("claim called=%t outcome=%+v error=%v; want the open step released", store.called, outcome, err)
 			}
-			if _, settled := outcome.Disposition(); settled || !outcome.ContinueDispatch() {
+			for _, want := range tc.want {
+				if !strings.Contains(serverLog(), want) {
+					t.Fatalf("the server's log lost %q: %s", want, serverLog())
+				}
+			}
+			if _, settled := outcome.Disposition(); settled {
 				t.Fatalf("preclaim failure requested event settlement: %+v", outcome)
 			}
 			if resolution, ok := guard.Resolution(); !ok || resolution != worklifetime.DeliveryContinuationReturned || continuation.returns.Load() != 1 || continuation.consumes.Load() != 0 {

@@ -48,6 +48,14 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   was sent and is started about two minutes later or more. That one message is
   given up, as before with an earlier start. (#3357)
 
+### Fixed
+
+- Stopping the server while a flow's step is running no longer leaves the message
+  "in progress" for good. A step that hasn't begun when the stop comes waits for
+  the next start and runs once. If a step can't be claimed or its end can't be
+  stored, the error is in the server's log and the step is taken up again while
+  the server runs. (#3304)
+
 ## [Unreleased]
 
 Release target: v0.7.0 on November 7, 2026, without a second release candidate.

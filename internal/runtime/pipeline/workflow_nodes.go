@@ -354,6 +354,9 @@ func (pc *PipelineCoordinator) dispatchWorkflowNodeEventResultWithEmissionPlan(c
 		if err != nil {
 			return handledAny || handled, outcome, err
 		}
+		if _, released := execution.RetryRelease(); released && !outcome.Committed {
+			return handledAny || handled, execution.RetainStageReceipts(outcome), nil
+		}
 		if handled {
 			handledAny = true
 		}

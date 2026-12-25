@@ -172,13 +172,13 @@ func TestA2JoinCloseLostOwnerResultRecoversOnBothStores(t *testing.T) {
 			}
 			select {
 			case observed := <-observations:
-				disposition, present := observed.outcome.Disposition()
-				failure := disposition.Failure()
-				if observed.outcome.Committed || !present || disposition.Successful() || failure == nil ||
+				released, open := observed.outcome.RetryRelease()
+				failure := released.Failure()
+				if observed.outcome.Committed || !open || released.ReasonCode() != "node_delivery_unsettled" || failure == nil ||
 					failure.Class != failures.ClassOutcomeUncertain || failure.Detail.Code != a2JoinCloseResultLost || failure.Retryable || failure.Deterministic {
 					t.Errorf("unverified close was fabricated as success or lost typed uncertainty: outcome=%#v failure=%#v err=%v", observed.outcome, failure, observed.err)
 				}
-				t.Logf("unverified close accounting: disposition=%s failure=%#v err=%v", disposition.Kind(), failure, observed.err)
+				t.Logf("unverified close accounting: released=%s failure=%#v err=%v", released.ReasonCode(), failure, observed.err)
 			case <-time.After(10 * time.Second):
 				t.Fatal("no actual coordinator result for lost close acknowledgement")
 			}
