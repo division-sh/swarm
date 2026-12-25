@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
+	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
 // Every order is a chain of three calls, and a stop arrives while the first is
@@ -194,6 +196,159 @@ func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
 				}
 				if err := p.stop(); err != nil {
 					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
+// A stop comes just after a customer's flow has claimed the step that sends the
+// answer: with nothing else open, and with another customer's model call open for
+// longer than the grace. The step may still send its answer within the grace. After
+// the next start every answer has gone out once and nothing is open.
+func TestStopCutsBegunSendingStepBothStores(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		for _, expired := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/grace_expired=%t", backend, expired), func(t *testing.T) {
+				isolateCLIAPIConfigEnv(t)
+				unsetStoreSelectorEnv(t)
+				var mu sync.Mutex
+				sent := map[string]int{}
+				answers := func(customer string) int {
+					mu.Lock()
+					defer mu.Unlock()
+					return sent[customer]
+				}
+				chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var input struct{ To string }
+					if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+						http.Error(w, err.Error(), http.StatusBadRequest)
+						return
+					}
+					mu.Lock()
+					sent[input.To]++
+					mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"ok":true}`)
+				}))
+				t.Cleanup(chat.Close)
+				entered, release := make(chan struct{}, 8), make(chan struct{})
+				answer := sync.OnceFunc(func() { close(release) })
+				provider := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "starter-key", func(req llmapi.Request) (llmapi.Reply, error) {
+					entered <- struct{}{}
+					<-release
+					return llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "resume-model", Text: "received", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}, nil
+				})
+				t.Cleanup(answer) // before the provider closes
+				if !expired {
+					answer()
+				}
+				root := nodeFailureSource(t, "item")
+				writeWorkflowValidationFixtureFile(t, filepath.Join(root, "account/nodes.yaml"), `account-node:
+  account.recorded:
+    data_accumulation:
+      writes: [{target_field: outcome, value: payload.outcome}]
+  account.report:
+    activity: {id: send_reply, tool: send_reply, input: {to: payload.account_id}}
+`)
+				writeWorkflowValidationFixtureFile(t, filepath.Join(root, "account/tools.yaml"), fmt.Sprintf(`send_reply:
+  description: Send a chat message
+  handler_type: http
+  input_schema:
+    type: object
+    properties: {to: {type: string}}
+    required: [to]
+  output_schema:
+    type: object
+    properties: {ok: {type: boolean}}
+  response_success: {kind: http_status_2xx}
+  http:
+    method: POST
+    url: %q
+    body: {to: "{{input.to}}"}
+`, chat.URL))
+				config := writeProviderResumeConfig(t, backend, "openai_compatible", t.TempDir(), provider.URL)
+				t.Setenv("SWARM_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials.json"))
+				secrets, err := credentials.NewFileStore(os.Getenv("SWARM_CREDENTIALS_FILE"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := secrets.Set(t.Context(), "OPENAI_COMPATIBLE_API_KEY", "starter-key"); err != nil {
+					t.Fatal(err)
+				}
+				grace, armed := "20s", filepath.Join(t.TempDir(), "armed")
+				if expired {
+					grace = "1s"
+				}
+				start := func(cut string) (*channelOnboardingCrashServeProcess, string) {
+					p := startServedCrashProcess(t, "TestNodeFailureServeProcessHelper", []string{
+						"SWARM_TEST_NODE_FAILURE_CONFIG=" + config, "SWARM_TEST_NODE_FAILURE_SOURCE=" + root,
+						"SWARM_TEST_NODE_FAILURE_STORE=" + backend, "SWARM_TEST_NODE_FAILURE_CUT=" + cut,
+						"SWARM_TEST_NODE_FAILURE_CUT_FILE=" + armed, "SWARM_TEST_NODE_FAILURE_GRACE=" + grace,
+					})
+					return p, p.endpoint(t) + "/v1/rpc"
+				}
+				p, endpoint := start("begun")
+				ask := func(customer string) servedEventPublishRPCResult {
+					t.Helper()
+					return requireServedEventPublishRPCResult(t, endpoint, map[string]any{"bundle_hash": channelAnchorBundleHash(t, endpoint),
+						"event_name": "account.asked", "payload": map[string]any{"account_id": customer}, "idempotency_key": customer})
+				}
+				asked := []servedEventPublishRPCResult{ask("first")}
+				for deadline := time.Now().Add(servedProofPollDeadline); answers("first") == 0 || len(entered) == 0; time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatalf("the first customer got no answer: %s", p.output.String())
+					}
+				}
+				if err := os.WriteFile(armed, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				asked = append(asked, ask("second"))
+				select {
+				case <-p.exited:
+				case <-time.After(servedEventPublishLifecycleProbeWaitTimeout):
+					t.Fatalf("server did not stop: %s", p.output.String())
+				}
+				if complete := p.waitError() == nil && strings.Contains(p.output.String(), "shutdown · complete"); complete == expired {
+					t.Fatalf("stop: %v\n%s", p.waitError(), p.output.String())
+				}
+				if !strings.Contains(p.output.String(), "stop after the claim of") {
+					t.Fatalf("the stop missed its moment: %s", p.output.String())
+				}
+				answer()
+
+				p, endpoint = start("")
+				open := ""
+				settled := func() bool {
+					steps := 0
+					for _, message := range asked {
+						var list operatorread.OperatorEventListResult
+						requireServedJSONRPCResult(t, endpoint, "event.list", map[string]any{"filter": map[string]any{"run_id": message.RunID}, "limit": 100}, &list)
+						for _, row := range list.Events {
+							var event operatorread.OperatorEventFull
+							requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": row.EventID}, &event)
+							for _, d := range event.Deliveries {
+								if d.Status != "delivered" {
+									open = fmt.Sprintf("%s to %s: %s %s", row.EventName, d.SubscriberID, d.Status, d.ReasonCode)
+									return false
+								}
+								steps++
+							}
+						}
+					}
+					open = fmt.Sprintf("%d deliveries, answers sent: first=%d second=%d", steps, answers("first"), answers("second"))
+					return steps != 0 && answers("first") == 1 && answers("second") == 1
+				}
+				for deadline := time.Now().Add(servedProofPollDeadline); !settled(); time.Sleep(100 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatalf("after the next start: %s\n%s", open, p.output.String())
+					}
+				}
+				if err := p.stop(); err != nil {
+					t.Fatal(err)
+				}
+				if answers("first") != 1 || answers("second") != 1 {
+					t.Fatalf("answers sent: first=%d second=%d, want 1 each", answers("first"), answers("second"))
 				}
 			})
 		}

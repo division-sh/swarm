@@ -1574,10 +1574,8 @@ func TestPipelineCoordinatorStandingRecoveryClaimsNewlyEligibleNodeDeliveries(t 
 			if err != nil {
 				t.Fatalf("claim node delivery before lease expiry: %v", err)
 			}
+			// The retry may be taken as soon as the coordinator runs.
 			continuations := startNodeDeliveryContinuation(t, ctx, bus, deliveryOwner, workOwner, eventID, route)
-			if err := storetest.WaitManagerRetryDecision(ctx, selected, event, route); err != nil {
-				t.Fatalf("make exact node retry eligible: %v", err)
-			}
 			if err := storetest.ExpireExactDeliveryClaimFault(ctx, selected, expiringClaim.Claim); err != nil {
 				t.Fatalf("expire exact node delivery claim: %v", err)
 			}
@@ -1591,6 +1589,9 @@ func TestPipelineCoordinatorStandingRecoveryClaimsNewlyEligibleNodeDeliveries(t 
 			}
 			waitForRecoveredNodeDelivery(t, ctx, selected, eventID, route, 2)
 			waitForRecoveredNodeDelivery(t, ctx, selected, expiringEventID, route, 1)
+			if extra := len(handlerStarted); extra != 0 {
+				t.Fatalf("standing recovery started %d more handlers, want exactly one retry each", extra)
+			}
 			attempts, err := storetest.ReadDeliveryAttemptDiagnosticRows(ctx, selected, expiringClaim.Snapshot.DeliveryID)
 			if err != nil {
 				t.Fatalf("load recovered node attempt history: %v", err)

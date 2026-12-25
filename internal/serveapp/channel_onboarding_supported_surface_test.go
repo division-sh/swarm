@@ -516,9 +516,13 @@ func startServedCrashProcessBeforeReadiness(t *testing.T, helper string, environ
 
 func (p *channelOnboardingCrashServeProcess) endpoint(t *testing.T) string {
 	t.Helper()
-	deadline := time.Now().Add(serveRuntimeReadyTimeout)
+	// Counted from the last visible step, because a busy machine starts slowly.
+	deadline, seen := time.Now().Add(serveRuntimeReadyTimeout), 0
 	for time.Now().Before(deadline) {
 		output := p.output.String()
+		if len(output) != seen {
+			deadline, seen = time.Now().Add(serveRuntimeReadyTimeout), len(output)
+		}
 		if serveOutputIsReady(output) {
 			if address := serveRuntimeAPIListenerFromOutputIfPresent(output); address != "" {
 				return "http://" + address

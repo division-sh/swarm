@@ -84,6 +84,7 @@ func runOwnedMockLifecycleProcessEntry(t *testing.T, observer lifecycleprobe.Obs
 		APIPort              int
 		Token                string
 		ShutdownGrace        time.Duration
+		Verbose              bool
 		PublicWebhookBaseURL string
 		PublicWebhookListen  string
 		PublicWebhookFD      int
@@ -109,7 +110,7 @@ func runOwnedMockLifecycleProcessEntry(t *testing.T, observer lifecycleprobe.Obs
 	opts.Dev, opts.NoFeed = request.Dev, request.Dev
 	opts.APIListenAddr, opts.MCPListenAddr = fmt.Sprintf("127.0.0.1:%d", request.APIPort), "127.0.0.1:0"
 	opts.Output, opts.ErrorOutput = os.Stdout, os.Stderr
-	opts.NoColor, opts.SelfCheck = true, true
+	opts.NoColor, opts.SelfCheck, opts.Verbose = true, true, request.Verbose
 	opts.ShutdownGrace = request.ShutdownGrace
 	opts.TestLifecycleProbe = observer
 	if os.Getenv(startupAdoptionCutEnv) != "" {
