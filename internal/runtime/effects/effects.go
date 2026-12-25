@@ -912,11 +912,11 @@ func Begin(ctx context.Context, adapter string, request []byte, lineage map[stri
 			return nil, runtimefailures.New(runtimefailures.ClassLifecycleConflict, "external_effect_authority_kind_rejected", "external-effects", "authorize_attempt", map[string]any{"adapter": strings.TrimSpace(adapter), "authority_kind": existingAuthority.Kind})
 		}
 		ctx = WithAuthority(ctx, existingAuthority)
-		operationID, err := canonicalOperationID(ctx, existingAuthority, strings.TrimSpace(adapter), lineage)
+		surface, err := managedEffectCapabilitySurface(ctx, existingAuthority)
 		if err != nil {
 			return nil, err
 		}
-		surface, err := managedEffectCapabilitySurface(ctx, existingAuthority)
+		operationID, err := canonicalOperationID(ctx, existingAuthority, strings.TrimSpace(adapter), lineage)
 		if err != nil {
 			return nil, err
 		}
@@ -1273,6 +1273,14 @@ func canonicalOperationID(ctx context.Context, authority Authority, adapter stri
 			return "", runtimefailures.Wrap(runtimefailures.ClassLifecycleConflict, "external_effect_authority_identity_invalid", "external-effects", "authorize_attempt", map[string]any{"adapter": adapter, "authority_kind": authority.Kind}, err)
 		}
 		operationIdentityVersion = "runtime-effect-v3"
+	} else if authority.Kind == AuthoritySelectedContractFork {
+		// The execution owns the whole fork, not an individual agent's calls.
+		actor, err := authority.Target.AgentIdentity.Fingerprint()
+		if err != nil {
+			return "", runtimefailures.Wrap(runtimefailures.ClassLifecycleConflict, "external_effect_authority_identity_invalid", "external-effects", "authorize_attempt", map[string]any{"adapter": adapter, "authority_kind": authority.Kind}, err)
+		}
+		authorityPrincipal += "\x00" + actor
+		operationIdentityVersion = "runtime-effect-v4"
 	}
 	seed := strings.Join([]string{
 		operationIdentityVersion, string(authority.Kind), authorityPrincipal, identity, adapter, string(lineageJSON),
