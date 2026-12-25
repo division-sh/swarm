@@ -46,7 +46,8 @@ func OperatorRuntimeControlHandlers(opts RuntimeControlHandlerOptions) map[strin
 }
 
 func executeRuntimeIngressControl(ctx context.Context, req Request, opts RuntimeControlHandlerOptions, now time.Time, pause bool) (any, error) {
-	if multiRuntimeContextMode(opts.RuntimeContexts) {
+	// Retained source records are not competing ingress controllers.
+	if len(opts.RuntimeContexts.LoadedContexts()) > 1 {
 		return nil, runtimeContextRequiredError(req.Method, "runtime ingress control is not supported in multi-context DB-loaded mode without an explicit runtime context")
 	}
 	idempotencyKey, _, err := optionalStringParam(req.Params, "idempotency_key")
