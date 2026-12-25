@@ -69,6 +69,7 @@ stages:
   emitting:
     timers: [{after: 1s, emit: expired}]
   joining: {}
+  finishing: {}
   sending: {}
   observing: {}
   approved: {final: true}
@@ -95,7 +96,7 @@ stages:
     advances_to: sending
   worker_send_message.succeeded: {advances_to: approved}
   worker_send_message.revision_requested: {}
-  batch.finished: {guard: true}
+  batch.finished: {advances_to: approved}
   order.observer.requested: {advances_to: observing}
   order.close: {advances_to: approved}
   order.join:
@@ -108,7 +109,7 @@ stages:
       members: {from: state.members, by: payload.member}
       output: payload.value
       deadline: {after: 5s, from: stage_entry}
-      on_complete: {advances_to: approved, emit: {event: batch.finished}}
+      on_complete: {advances_to: finishing, emit: {event: batch.finished}}
       on_deadline: {advances_to: timedout}
 `,
 		} {
