@@ -87,7 +87,7 @@ func TestSelectedGenerationGrantExecutionRequiresExactForkPointBothStores(t *tes
 						t.Fatal(err)
 					}
 					defer tx.Rollback()
-					if _, err := tx.ExecContext(ctx, `INSERT INTO runs VALUES ($1,'bundle',$2)`, source, status); err != nil {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO runs VALUES ($1,$2,$3)`, source, "bundle", status); err != nil {
 						t.Fatal(err)
 					}
 					if _, err := tx.ExecContext(ctx, `INSERT INTO run_fork_operations
