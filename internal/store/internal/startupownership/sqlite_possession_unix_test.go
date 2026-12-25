@@ -179,6 +179,9 @@ func TestSQLiteCreatedDatabaseReplacedDuringAcquisitionIsRefused(t *testing.T) {
 }
 
 func TestSQLiteRefusedDatabaseIdentityReleasesCoordinate(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("mode 0400 refuses nothing to root")
+	}
 	path := filepath.Join(t.TempDir(), "runtime.db")
 	if err := os.WriteFile(path, nil, 0o400); err != nil {
 		t.Fatal(err)

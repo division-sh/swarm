@@ -127,6 +127,7 @@ type joinedRetainedScenario struct {
 	timerDue   time.Time
 	model      *llmapi.Server
 	telegram   *telegramapi.Double
+	sendCode   func(string) error // through the webhook; without one the server fetches it
 	unblock    func()
 	entered    <-chan []byte
 	upgraded   bool

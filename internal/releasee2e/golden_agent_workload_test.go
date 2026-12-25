@@ -87,6 +87,9 @@ func TestGoldenSQLitePossessionServeJourney(t *testing.T) {
 	writeReleaseFile(t, tokenFile, goldenAPIToken+"\n")
 	env := goldenProcessEnv(t, root, "", 0)
 	assertGoldenProcessHasNoExternalExecutables(t, env)
+	// No final stage: the journey sends as many messages as another program takes to look.
+	writeReleaseFile(t, filepath.Join(contracts, "schema.yaml"), "stages: []\ninputs: [item.received]\n")
+	writeReleaseFile(t, filepath.Join(contracts, "nodes.yaml"), "item-handler:\n  item.received:\n    emit:\n      event: item.processed\n      fields: {item_id: payload.item_id}\nitem-observer:\n  item.processed: {}\n")
 
 	// Fresh-store creation belongs to startup, never a read-only verifier.
 	absent := runReleaseCommand(t, goldenStartupTimeout, root, env, "", binaryPath,
@@ -174,7 +177,7 @@ func TestGoldenSQLitePossessionServeJourney(t *testing.T) {
 		{name: "dev", dev: true, possessionPath: filepath.Join(contracts, ".swarm", "stores", "dev-scratch.db.possession")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			process := startReleaseServe(t, releaseProcessSpec{
+			spec := releaseProcessSpec{
 				BinaryPath: binaryPath,
 				WorkingDir: root,
 				ConfigPath: test.configPath,
@@ -185,14 +188,22 @@ func TestGoldenSQLitePossessionServeJourney(t *testing.T) {
 				TokenFile:  tokenFile,
 				Token:      goldenAPIToken,
 				Env:        env,
-			})
+			}
 			readyCtx, cancel := context.WithTimeout(context.Background(), goldenStartupTimeout)
+			if !test.dev {
+				spec.APIPort = freeReleaseTCPPort(t)
+				go askHealthDuringStart(readyCtx, spec.APIPort)
+			}
+			process := startReleaseServe(t, spec)
 			err := process.waitReady(readyCtx)
 			cancel()
 			if err != nil {
 				t.Fatal(err)
 			}
-			goldenServedBundleHash(t, process.rpc, "live")
+			hash := goldenServedBundleHash(t, process.rpc, "live")
+			if !test.dev {
+				process = proveOutsideLooksKeepSQLiteWork(t, process, spec, hash, store.inspectionSQLitePath)
+			}
 			if info, err := os.Stat(test.possessionPath); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
 				t.Fatalf("serve possession coordinate %s: info=%v err=%v", test.possessionPath, info, err)
 			}
