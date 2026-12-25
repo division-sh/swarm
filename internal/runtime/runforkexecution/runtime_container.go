@@ -338,6 +338,7 @@ func (c *selectedContractForkLocalRuntimeContainer) PrepareAttachment(ctx contex
 	if err != nil {
 		c.diagnostics.add(err)
 	}
+	sourceEvents = slices.DeleteFunc(sourceEvents, func(event runfork.RunForkSelectedContractSourceEvent) bool { return event.AskedAgain })
 	root, err := semanticview.AdmitRootExecutionCoordinate(req.LoadedSource.Source, req.ForkRunID)
 	if err != nil {
 		return err

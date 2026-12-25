@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -180,23 +181,21 @@ func (s *RunForkSQLiteOwner) MaterializeRunForkDecisionCardsTx(ctx context.Conte
 type runForkProposedEffectMaterializer func(context.Context, *mutationprotocol.Attempt, runfork.RunForkPlan, string, contracts.BundleIdentity, runfork.EntityProjection, *loopruntime.ForkCorrespondence, time.Time, *privaterunlifecycle.ChannelCardChanges) error
 
 const postgresRunForkProposedEffectCardIDsQuery = `
-	SELECT p.card_id
+	SELECT p.card_id, EXISTS (SELECT 1 FROM activity_attempts a WHERE a.request_event_id = p.request_event_id)
 	FROM proposed_effect_continuations p
 	JOIN decision_cards c ON c.card_id = p.card_id
 	WHERE p.run_id = $1::uuid
 	  AND p.effect->>'entity_id' = $2
-	  AND c.created_at <= $3
 	ORDER BY c.created_at, p.card_id
 	FOR UPDATE OF p, c
 `
 
 const sqliteRunForkProposedEffectCardIDsQuery = `
-	SELECT p.card_id
+	SELECT p.card_id, EXISTS (SELECT 1 FROM activity_attempts a WHERE a.request_event_id = p.request_event_id)
 	FROM proposed_effect_continuations p
 	JOIN decision_cards c ON c.card_id = p.card_id
 	WHERE p.run_id = $1
 	  AND CAST(json_extract(p.effect, '$.entity_id') AS TEXT) = $2
-	  AND c.created_at <= $3
 	ORDER BY c.created_at, p.card_id
 `
 
@@ -204,24 +203,27 @@ func materializeRunForkProposedEffectCards(ctx context.Context, decisions runFor
 	if attempt == nil {
 		return fmt.Errorf("fork proposed-effect materialization requires private story ownership")
 	}
-	cutoff, err := runForkProposedEffectCutoff(plan)
+	cut, err := newRunForkCardCut(plan)
 	if err != nil {
 		return err
 	}
 	var cardIDs []string
+	started := map[string]bool{}
 	var forkActivations []loopruntime.Activation
 	err = attempt.WithSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, cardIDsQuery, plan.SourceRunID, projection.Source.EntityID, cutoff)
+		rows, err := tx.QueryContext(ctx, cardIDsQuery, plan.SourceRunID, projection.Source.EntityID)
 		if err != nil {
 			return fmt.Errorf("load source proposed effects for fork: %w", err)
 		}
 		for rows.Next() {
 			var cardID string
-			if err := rows.Scan(&cardID); err != nil {
+			var callStarted bool
+			if err := rows.Scan(&cardID, &callStarted); err != nil {
 				_ = rows.Close()
 				return err
 			}
 			cardIDs = append(cardIDs, cardID)
+			started[cardID] = callStarted
 		}
 		if err := rows.Close(); err != nil {
 			return err
@@ -248,21 +250,15 @@ func materializeRunForkProposedEffectCards(ctx context.Context, decisions runFor
 		if err != nil {
 			return fmt.Errorf("load source proposed-effect card %s: %w", cardID, err)
 		}
-		pendingAtFork := sourceCard.Status == decisioncard.StatusPending
-		if !sourceCard.DecidedAt.IsZero() {
-			pendingAtFork = sourceCard.DecidedAt.After(cutoff)
-		} else if sourceCard.Status == decisioncard.StatusSuperseded {
-			pendingAtFork = sourceCard.UpdatedAt.After(cutoff)
-		}
-		if !pendingAtFork {
-			continue
-		}
 		sourceContinuation, err := decisions.LoadProposedEffectTx(ctx, attempt, cardID, false)
 		if err != nil {
 			return fmt.Errorf("load source proposed-effect continuation %s: %w", cardID, err)
 		}
 		if sourceCard.RunID != plan.SourceRunID || sourceContinuation.RunID != plan.SourceRunID {
 			return fmt.Errorf("source proposed effect %s belongs to another run", cardID)
+		}
+		if !cut.approvalOpen(sourceCard, sourceContinuation, started[cardID]) {
+			continue
 		}
 		if err := attempt.WithSQL(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			forkActivations, err = loadRunForkEntityActivations(ctx, tx, postgres, forkRunID, projection.Fork.EntityID, projection.Fork.FlowInstance, sourceContinuation.FlowID)
@@ -283,21 +279,6 @@ func materializeRunForkProposedEffectCards(ctx context.Context, decisions runFor
 		}
 	}
 	return nil
-}
-
-func runForkProposedEffectCutoff(plan runfork.RunForkPlan) (time.Time, error) {
-	if plan.ForkPoint.Kind != runfork.RunForkPointRunStart {
-		return plan.ForkPoint.Timestamp.UTC(), nil
-	}
-	// Run-start is a typed creation cut, not an event at the zero timestamp.
-	// Initial projected cards are born with the run; later cards remain outside it.
-	if err := plan.ForkPoint.Validate(); err != nil {
-		return time.Time{}, err
-	}
-	if plan.SourceRunStartedAt == nil || plan.SourceRunStartedAt.IsZero() {
-		return time.Time{}, fmt.Errorf("start-cut proposed effects require source run creation time")
-	}
-	return plan.SourceRunStartedAt.UTC(), nil
 }
 
 func (s *RunForkPostgresOwner) MaterializeRunForkProposedEffectCardsTx(ctx context.Context, attempt *mutationprotocol.Attempt, plan runfork.RunForkPlan, forkRunID string, target contracts.BundleIdentity, projection runfork.EntityProjection, correspondence *loopruntime.ForkCorrespondence, now time.Time, changes *privaterunlifecycle.ChannelCardChanges) error {
@@ -463,19 +444,20 @@ func forkDecisionCardExecutionSource(source events.RoutingSource, flowInstance, 
 	return projected.WithLife(source.Life())
 }
 
-func materializeRunForkHumanTasks(ctx context.Context, attempt *mutationprotocol.Attempt, decisions runForkDecisionMaterializer, plan runfork.RunForkPlan, projection runforkreadiness.Projection, childRunID string, target contracts.BundleIdentity, now time.Time, historical bool, changes *privaterunlifecycle.ChannelCardChanges) error {
+func materializeRunForkHumanTasks(ctx context.Context, attempt *mutationprotocol.Attempt, decisions runForkDecisionMaterializer, plan runfork.RunForkPlan, projection runforkreadiness.Projection, childRunID string, target contracts.BundleIdentity, now time.Time, changes *privaterunlifecycle.ChannelCardChanges) error {
+	historical := !plan.CurrentState()
 	ids, err := decisionpersistence.ForkHumanTaskIDsTx(ctx, attempt, plan.SourceRunID, historical)
 	if err != nil {
 		return err
 	}
-	var cut humanTaskForkCut
+	var cut runForkCardCut
 	type requester struct{ flow, name string }
 	declared := make(map[requester]bool, len(projection.Blueprints))
 	for _, actor := range projection.Blueprints {
 		declared[requester{actor.Config.FlowID, actor.Identity.AgentID()}] = true
 	}
 	if historical && len(ids) != 0 {
-		cut, err = newHumanTaskForkCut(plan)
+		cut, err = newRunForkCardCut(plan)
 		if err != nil {
 			return err
 		}
@@ -513,29 +495,66 @@ func materializeRunForkHumanTasks(ctx context.Context, attempt *mutationprotocol
 	return nil
 }
 
-type humanTaskForkCut struct {
+type runForkCardCut struct {
+	now        bool
 	events     map[string]bool
+	owed       map[string]bool
 	deliveries map[string][]runfork.RunForkPendingWork
 }
 
-func newHumanTaskForkCut(plan runfork.RunForkPlan) (humanTaskForkCut, error) {
+func newRunForkCardCut(plan runfork.RunForkPlan) (runForkCardCut, error) {
 	ids, ok := plan.HistoricalEventIDs(plan.ForkPoint.Revision)
 	if !ok {
-		return humanTaskForkCut{}, fmt.Errorf("human-task selection requires the fixed fork cut")
+		return runForkCardCut{}, fmt.Errorf("card selection requires the fixed fork cut")
 	}
-	cut := humanTaskForkCut{events: make(map[string]bool, len(ids)), deliveries: make(map[string][]runfork.RunForkPendingWork)}
+	cut := runForkCardCut{now: plan.CurrentState(), events: make(map[string]bool, len(ids)), owed: make(map[string]bool), deliveries: make(map[string][]runfork.RunForkPendingWork)}
 	for _, id := range ids {
 		cut.events[id] = true
 	}
 	for _, delivery := range plan.PendingWork {
-		if delivery.DeliveryID != "" && delivery.DeliveryRoute.Recipient.IsAgent() {
+		if delivery.DeliveryID != "" {
 			cut.deliveries[delivery.EventID] = append(cut.deliveries[delivery.EventID], delivery)
+		} else if delivery.Classification == runfork.RunForkPendingClassificationPending {
+			cut.owed[delivery.EventID] = true
 		}
 	}
 	return cut, nil
 }
 
-func (c humanTaskForkCut) certainlyOpen(card decisioncard.Card, continuation decisioncard.HumanTaskContinuation) bool {
+// approvalOpen reads the approval from the cut itself. An answer that hasn't
+// taken effect there leaves it open: its outcome isn't published, or its call is
+// requested and hasn't started. A source answer never authorizes the fork.
+func (c runForkCardCut) approvalOpen(card decisioncard.Card, continuation decisioncard.ProposedEffectContinuation, started bool) bool {
+	if c.now && card.Status == decisioncard.StatusSuperseded {
+		return false
+	}
+	if _, inherited := card.Provenance.Lookup("forked_from_card_id"); !c.now && !inherited && !c.handled(continuation) {
+		return false
+	}
+	switch {
+	case continuation.DecisionEventID == "":
+		// The end of the run follows every cut. No other withdrawal can be placed.
+		return card.Status == decisioncard.StatusPending || strings.HasPrefix(card.SupersededReason, "run_")
+	case continuation.Verdict == "approve":
+		return !c.events[continuation.RequestEventID] || c.owed[continuation.RequestEventID] && !started
+	default:
+		return !c.events[decisioncard.ProposedEffectOutcomeEventID(card.CardID, continuation.DecisionEventID, continuation.Verdict)]
+	}
+}
+
+// handled reports whether the handler that asks for the approval had finished.
+// If it hadn't, the fork handles its event again and asks again.
+func (c runForkCardCut) handled(continuation decisioncard.ProposedEffectContinuation) bool {
+	return c.events[continuation.SourceEventID] && !slices.ContainsFunc(c.deliveries[continuation.SourceEventID], func(delivery runfork.RunForkPendingWork) bool {
+		node, ok := delivery.DeliveryRoute.Recipient.Node()
+		target := delivery.DeliveryRoute.Target
+		return ok && activityidentity.MustNodeOwner(node).Key() == continuation.NodeID &&
+			(target.Empty() || target.Route().FlowInstance == continuation.FlowInstance) &&
+			delivery.Status != string(deliverylifecycle.StatusDelivered)
+	})
+}
+
+func (c runForkCardCut) certainlyOpen(card decisioncard.Card, continuation decisioncard.HumanTaskContinuation) bool {
 	if !c.events[continuation.SourceEventID] || c.events[card.DecisionEventID] || c.events[continuation.OutcomeEventID] ||
 		card.Status == decisioncard.StatusSuperseded || continuation.State == decisioncard.HumanTaskContinuationSuperseded {
 		return false

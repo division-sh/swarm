@@ -408,18 +408,20 @@ func TestRunForkResultRequiresExactPointArm(t *testing.T) {
 				for _, withSource := range []bool{false, true} {
 					var output bytes.Buffer
 					writeRunForkHuman(&output, result, forkCommandOptions{sourceSet: withSource, publicationSet: tc.name == "rows"})
+					const requester = "only if the agent that asked is still in the fork's files"
 					want := ""
 					switch {
 					case tc.name == "start", tc.name == "now" && !withSource:
 					case tc.name == "now":
-						want = "the agent that asked is still in the fork's files"
-					case withSource:
-						want = "Swarm could tell that they were open at that point, and only if the agent that asked is still in the fork's files"
+						want = "Tasks for a person came along " + requester
 					default:
-						want = "Swarm could tell that they were open at that point"
+						want = "Tasks for a person and approvals came along only if Swarm could tell that they were open at that point"
+						if withSource {
+							want += "; tasks also " + requester
+						}
 					}
 					if want != "" {
-						want = "Tasks for a person came along only if " + want + ". To see all tasks of the original: swarm mailbox list --all --run-id " + result.SourceRunID + "\n"
+						want += ". To see all cards of the original: swarm mailbox list --all --run-id " + result.SourceRunID + "\n"
 					}
 					if want == "" && strings.Contains(output.String(), "Tasks for a person") || want != "" && (strings.Count(output.String(), "Tasks for a person") != 1 || !strings.HasSuffix(output.String(), want)) {
 						t.Fatalf("unexpected notice with source=%t: %s", withSource, output.String())

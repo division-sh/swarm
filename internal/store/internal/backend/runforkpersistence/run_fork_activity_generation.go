@@ -27,6 +27,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/runfork"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/internal/store/internal/backend/activityjournal"
+	"github.com/division-sh/swarm/internal/store/internal/backend/decisionpersistence"
 	"github.com/division-sh/swarm/internal/store/internal/workflowheader"
 )
 
@@ -305,8 +306,22 @@ func prepareRunForkSelectedContractSourceEvent(ctx context.Context, tx *sql.Tx, 
 	if err != nil {
 		return event, err
 	}
+	if proposed {
+		fact, err := runForkActivityFact(request)
+		if err != nil {
+			return event, err
+		}
+		// The approval names the event that asked for it, not its request.
+		fact.SourceEventID = activityidentity.ForkLineageEventID(forkRunID, sourceRequest.SourceEventID)
+		_, _, event.AskedAgain, err = decisionpersistence.ReadProposedEffectEvidenceInTx(ctx, tx, activityidentity.RequestEventID(fact), admission.postgres)
+		if err != nil || event.AskedAgain {
+			return event, err
+		}
+	}
 	evidence, err := loadRunForkActivityAttemptEvidence(ctx, tx, requestID)
-	if errors.Is(err, sql.ErrNoRows) &&
+	// Only the fork's own proposal can release an approved call. Without it the
+	// original's request isn't handed on.
+	if errors.Is(err, sql.ErrNoRows) && !proposed &&
 		!slices.ContainsFunc(admission.snapshot.Deliveries, func(delivery runForkRevisionDelivery) bool {
 			return delivery.Snapshot.EventID == event.SourceEventID
 		}) &&

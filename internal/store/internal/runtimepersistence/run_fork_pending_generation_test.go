@@ -160,8 +160,8 @@ func TestForkPendingGenerationCorrespondenceBothStores(t *testing.T) {
 						t.Fatal(err)
 					}
 					before := snapshotForkHistoricalExecutionTables(t, fixture.db, backend.name == "postgres")
-					point := runfork.RunForkPoint{EventID: uuid.NewString(), Timestamp: now.Add(time.Minute)}
-					plan := runfork.RunForkPlan{SourceRunID: sourceRun, ForkPoint: point}
+					point := runfork.RunForkPoint{Kind: runfork.RunForkPointStateRevision, Revision: 1, EventID: uuid.NewString(), Timestamp: now.Add(time.Minute)}
+					plan := (runfork.RunForkPlan{SourceRunID: sourceRun, ForkPoint: point}).WithHistoricalEvents(1, nil)
 					apply := func() error {
 						return runSelectedFixtureMutation(ctx, fixture.store, "test exact pending generation", func(txctx context.Context, attempt *mutationprotocol.Attempt) error {
 							switch s := fixture.store.(type) {

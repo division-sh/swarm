@@ -220,7 +220,7 @@ func proveHumanTaskFork(t *testing.T, binary, backend, base, scenario string) {
 	if len(match) != 2 || !strings.Contains(forked, "Fork created") || !strings.Contains(forked, "fork_point="+point) {
 		t.Fatalf("no completed fork at %s: %s", point, forked)
 	}
-	notice := "Tasks for a person came along only if Swarm could tell that they were open at that point. To see all tasks of the original: swarm mailbox list --all --run-id " + parent
+	notice := approvalForkNotice + parent
 	if strings.Count(forked, notice) != notices {
 		t.Fatalf("wrong historical notice for %s: %s", point, forked)
 	}
