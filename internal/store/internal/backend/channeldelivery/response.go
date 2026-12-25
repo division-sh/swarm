@@ -390,7 +390,7 @@ func PlanActionResponseTx(ctx context.Context, tx *sql.Tx, action operatorchanne
 	if err != nil {
 		return "", false, err
 	}
-	if !found || !resolved.CurrentRender || resolved != expected {
+	if !found || (!resolved.CurrentRender && !resolved.SupersededVerdict) || resolved != expected {
 		return "", false, fmt.Errorf("channel navigation action is no longer current")
 	}
 	selected, found, err := LockDefaultTx(ctx, tx, postgres)

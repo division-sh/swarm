@@ -25,11 +25,12 @@ func resolveDeploymentAction(ctx context.Context, q actionQueryer, fact operator
 	query := `SELECT CAST(action.action_token AS TEXT), action.action_kind, action.verdict, action.label, action.action_position,
 		CAST(plan.delivery_id AS TEXT), CAST(r.render_id AS TEXT), r.render_hash, r.render_input, CAST(receipt.effect_operation_id AS TEXT),
 		plan.source_kind, CAST(plan.source_id AS TEXT), CAST(plan.principal_id AS TEXT), b.binding_revision,
-		CAST(o.operation_id AS TEXT), o.operation_revision, plan.current_render_id=r.render_id, receipt.provider_reference
+		CAST(o.operation_id AS TEXT), o.operation_revision, plan.current_render_id=r.render_id, ` + supersededVerdict + `, receipt.provider_reference
 		FROM channel_delivery_actions action
 		JOIN channel_delivery_renders r ON r.render_id=action.render_id
 		JOIN channel_delivery_plans plan ON plan.delivery_id=r.delivery_id
-		JOIN channel_delivery_receipts receipt ON receipt.effect_operation_id=plan.current_receipt_operation_id
+		JOIN channel_delivery_receipts receipt ON receipt.render_id=action.render_id
+		    AND (receipt.effect_operation_id=plan.current_receipt_operation_id OR ` + supersededVerdict + `)
 		JOIN channel_delivery_defaults selected ON selected.singleton_id=1 AND selected.state='current'
 		JOIN operator_channel_bindings b ON b.interface_key=plan.interface_key
 		JOIN deployment_channel_operations o ON o.identity_operation_id=b.operation_id
