@@ -154,12 +154,8 @@ func q1ExecuteSelectedPhaseComponent(t *testing.T, ctx context.Context, request 
 			SourceEventID: input.sourceEventID, ForkEventID: input.prepared.Event.ID(), EventName: string(input.prepared.Event.Type()),
 		})
 	}
-	if err := continuations.Synchronize(ctx); err != nil {
-		return out, err
-	}
-	wait, cancel := context.WithTimeout(ctx, selectedContractAgentRuntimeDefaultQuiescenceTimeout)
-	defer cancel()
-	if err := c.attachment.runtime.WaitForQuiescence(wait, c.attachment.runtime.bus); err != nil {
+	// As the server does: retirement must not cancel a scan that is still reading.
+	if err := c.joinLiveSelectedWork(continuations); err != nil {
 		return out, err
 	}
 	if len(nativeValidation) != 0 {
