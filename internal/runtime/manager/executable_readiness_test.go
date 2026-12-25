@@ -24,6 +24,7 @@ import (
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/division-sh/swarm/tests/support/testutil/sourceartifactfixture"
+	"github.com/google/uuid"
 )
 
 func TestCommittedReadinessCannotConstructMissingStaticDeclaration(t *testing.T) {
@@ -452,6 +453,78 @@ func TestExecutableAgentPreparationUpgradesExactlyOnceWhenManagerStarts(t *testi
 	after, err := am.lifecycle.executableReadinessByIdentity(identity)
 	if err != nil || after.State.Generation != runnable.State.Generation || len(bus.routeHistory(agentID)) != 1 || factory.builds != 1 {
 		t.Fatalf("upgrade replay = %#v err=%v routes=%d builds=%d", after, err, len(bus.routeHistory(agentID)), factory.builds)
+	}
+}
+
+// An ordinary restart keeps the agent and with it its conversation. Only when
+// the store has replaced the generation, because the agent's flow instance
+// started over, does the next start build the agent anew.
+func TestAgentIsBuiltAnewOnlyAfterItsStoredGenerationWasReplaced(t *testing.T) {
+	factory := &projectionTestFactory{handled: make(chan int, 1)}
+	am := newProjectionTestManager(t, newProjectionTestBus(), factory.Build)
+	const agentID = "returning-agent"
+	cfg := managerTestAgentConfig(models.AgentConfig{
+		ExecutionMode: "live",
+		ID:            agentID,
+		Identity:      runtimeagentidentitytest.RootRuntime(t, agentID, "returning-agent-test"),
+		Subscriptions: []string{"test.old"},
+	})
+	if err := spawnManagerTestAgent(am, cfg); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := cfg.ConcreteIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancelRun := context.WithCancel(testAuthorActivityContext(context.Background()))
+	if err := am.Run(managedExecutionTestContext(t, runCtx)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancelRun()
+		if err := am.ShutdownWithOptions(ShutdownOptions{Grace: time.Second}); err != nil {
+			t.Errorf("shutdown manager: %v", err)
+		}
+	})
+	agent := func() Agent {
+		t.Helper()
+		execution, ok := am.lifecycle.executionSnapshotByIdentity(identity)
+		if !ok {
+			t.Fatal("the agent has no execution")
+		}
+		return execution.Agent
+	}
+	first := agent()
+	if _, err := am.replaceExecutionIdentityConfigWithTopology(runCtx, identity, "restart", "", nil, am.semanticSource, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if agent() != first || factory.builds != 1 {
+		t.Fatalf("an ordinary restart replaced the agent: builds=%d", factory.builds)
+	}
+
+	probe := am.lifecycle.persistence().(*ephemeralLifecyclePersistenceProbe)
+	probe.mu.Lock()
+	view := probe.views[identity]
+	view.RuntimeEpoch, view.Generation, view.LastTransitionID = view.RuntimeEpoch+1, view.Generation+1, uuid.NewString()
+	probe.views[identity] = view
+	probe.mu.Unlock()
+	cell, err := am.lifecycle.lockIdentityOperationMode(identity, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cell.opMu.Unlock()
+	if _, err := am.ensureExecutableAgentLifecycle(runCtx, identity); err != nil {
+		t.Fatal(err)
+	}
+	second := agent()
+	if second == first || factory.builds != 2 {
+		t.Fatalf("the agent outlived its replaced generation: builds=%d", factory.builds)
+	}
+	if _, err := am.ensureExecutableAgentLifecycle(runCtx, identity); err != nil {
+		t.Fatal(err)
+	}
+	if agent() != second || factory.builds != 2 {
+		t.Fatalf("the new agent was replaced again: builds=%d", factory.builds)
 	}
 }
 

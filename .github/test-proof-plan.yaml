@@ -832,8 +832,9 @@ units:
   hitl-releasee2e-paused-start:
     packages:
       - github.com/division-sh/swarm/internal/releasee2e
-    run: '^TestPausedStartup(BreakerDispatch|ClockCatchUp|ForkControls|PartialFeed|RuntimeReplacement)?BothStores$'
+    run: '^Test(PausedStartup(BreakerDispatch|ClockCatchUp|ForkControls|PartialFeed|RuntimeReplacement)?|CustomerReturnsAfterFlowEnded)BothStores$'
     required_children:
+      TestCustomerReturnsAfterFlowEndedBothStores: [sqlite, postgres]
       TestPausedStartupBothStores: [sqlite, postgres]
       TestPausedStartupBreakerDispatchBothStores: [sqlite, postgres]
       TestPausedStartupClockCatchUpBothStores: [sqlite, postgres]

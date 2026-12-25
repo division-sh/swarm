@@ -1591,6 +1591,9 @@ func (am *AgentManager) replaceExecutionTargetConfigWithTopology(
 	currentTopology := cell.view.Topology
 	currentLoopLive := am.lifecycle.executionRunnableCurrentOccurrenceLocked(cell)
 	unacknowledged := cell.unacknowledged != nil
+	// The row has moved on without this execution: the agent's flow instance
+	// started over, and its session with it.
+	startedOver := current.Token != lifecycleToken(identity, cell.view.RuntimeEpoch, cell.view.Generation)
 	am.lifecycle.mu.Unlock()
 	if expected != nil {
 		expectedRevision, revisionErr := lifecycleConfigRevision(PersistedAgent{Config: *expected})
@@ -1701,6 +1704,14 @@ func (am *AgentManager) replaceExecutionTargetConfigWithTopology(
 	if replacement == nil {
 		if err := am.executionPosture.Admit(candidate.Config.ExecutionMode, "agent lifecycle replacement"); err != nil {
 			return replaceExecutionResult{}, err
+		}
+		if startedOver {
+			// The old agent still holds the ended session. A new one takes up
+			// the instance's current session with its first turn.
+			candidate.Agent, err = am.buildAgent(current.Config)
+			if err != nil {
+				return replaceExecutionResult{}, fmt.Errorf("build agent for its restarted instance: %w", err)
+			}
 		}
 	}
 
