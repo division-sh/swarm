@@ -55,7 +55,21 @@ func nativeWorkflowTimerSourceActivationForTest(t *testing.T, backend string, bu
 			t.Error(err)
 		}
 	})
-	if err := reconcileWorkflowTimerForTest(ctx, pc, workflowTimerRootRoute(ctx), entityID, "", "waiting", workflowTimerCause{
+	// These fixtures start with an existing stage, not a delayed message
+	// entering a new stage today. Seed its original arm before replaying entry.
+	owner := testRunScopedWorkflowRoute(ctx, workflowTimerRootRoute(ctx))
+	_, plan, err := pc.PrepareInitialEntryLifecycle(ctx, owner, instance, createdAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, _, release := fixture.AdmitAttachment(ctx, owner.RunID, owner.Route.InstancePath)
+	defer release()
+	if _, err := pc.workflowStore.timerActivations.CommitWorkflowTimerReconciliation(ctx, WorkflowTimerReconciliationCommand{
+		RunID: owner.RunID, Route: owner.Route, EntityID: entityID, ActivationAttempt: &attempt, Plan: plan,
+	}); err != nil {
+		t.Fatalf("seed historical stage timer: %v", err)
+	}
+	if err := reconcileWorkflowTimerForTest(ctx, pc, owner.Route, entityID, "", "waiting", workflowTimerCause{
 		Kind: workflowTimerCauseInitial, Life: 1, OccurredAt: createdAt, ToState: "waiting", ExecutionMode: mode,
 	}); err != nil {
 		t.Fatalf("activate native workflow timer: %v", err)
@@ -63,6 +77,9 @@ func nativeWorkflowTimerSourceActivationForTest(t *testing.T, backend string, bu
 	activations := listWorkflowTimerOwnerActivations(t, pc.workflowStore, ctx, entityID, true)
 	if len(activations) != 1 {
 		t.Fatalf("native active workflow timers = %d, want one: %#v", len(activations), activations)
+	}
+	if got := activations[0].armedAt(); !got.Equal(createdAt) {
+		t.Fatalf("stage timer armed at %s, want retained entry %s", got, createdAt)
 	}
 	return fixture, pc, ctx, bus, entityID, activations[0]
 }
