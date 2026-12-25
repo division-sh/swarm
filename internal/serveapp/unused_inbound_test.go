@@ -1,6 +1,7 @@
 package serveapp
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"github.com/division-sh/swarm/internal/packartifact"
 	"github.com/division-sh/swarm/internal/runtime/credentials"
 	"github.com/division-sh/swarm/internal/runtime/inboundpublication"
+	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
 )
 
@@ -26,9 +28,13 @@ func TestServedUnusedInboundBothStores(t *testing.T) {
 			writeWorkflowValidationFixtureFile(t, filepath.Join(root, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
 			writeWorkflowValidationFixtureFile(t, filepath.Join(root, "schema.yaml"), `stages: []
 inputs: [inbound.github.issue_opened, inbound.github.issue_comment_created, inbound.slack.app_mention, inbound.stripe.raw, inbound.dynamic.taken, inbound.fixed.taken]
+outputs: [issue.received]
 `)
+			writeWorkflowValidationFixtureFile(t, filepath.Join(root, "events.yaml"), "issue.received:\n  title: text\n")
 			writeWorkflowValidationFixtureFile(t, filepath.Join(root, "nodes.yaml"), `receiver:
-  inbound.github.issue_opened: {guard: true}
+  inbound.github.issue_opened:
+    emit: {event: issue.received, fields: {title: payload.title}}
+  issue.received: {guard: true}
   inbound.github.issue_comment_created: {guard: true}
   inbound.slack.app_mention: {guard: true}
   inbound.dynamic.taken: {guard: true}
@@ -70,7 +76,22 @@ event_name: {` + declaration + "}\n"
 					t.Fatal(err)
 				}
 			}
-			_, start := clockDeploymentHarness(t, backend, root)
+			opts, start := clockDeploymentHarness(t, backend, root)
+			// #3333: hold the committed issue at dispatch, not at authentication or storage.
+			dispatchDone := make(chan string, 1)
+			opts.TestLifecycleProbe = issue2564H2CompletionObserver(func(ctx context.Context, signal lifecycleprobe.Signal) {
+				if signal.Kind != lifecycleprobe.PostCommitDispatchStarted || signal.EventType != "inbound.github.issue_opened" {
+					return
+				}
+				timer := time.NewTimer(15 * time.Second)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+					dispatchDone <- signal.EventID
+				case <-ctx.Done():
+					t.Error("acknowledgement canceled the committed issue")
+				}
+			})
 			var inbound inboundpublication.Runner
 			fault := &a9InboundCommitResponseFault{mode: "before_commit"}
 			previous := projectRuntimePersistenceForServe
@@ -155,7 +176,11 @@ event_name: {` + declaration + "}\n"
 						t.Errorf("failed commit status=%d", status)
 					}
 				}
+				started := time.Now()
 				status, body := sendInboundAdmissionSupportedRequest(t, base, "unused", item.provider, []byte(item.body), headers)
+				if elapsed := time.Since(started); item.id == "gh-issue" && elapsed >= 2*time.Second {
+					t.Errorf("GitHub acknowledgement took %s, want under 2s", elapsed)
+				}
 				record, found, err := inbound.LoadInboundPublicationByIdentity(t.Context(), inboundpublication.Identity{RunID: run, Provider: item.provider, ProviderEventID: item.id})
 				if err != nil {
 					t.Fatal(err)
@@ -179,6 +204,16 @@ event_name: {` + declaration + "}\n"
 				}
 				for i, child := range record.Events {
 					name := fmt.Sprintf("inbound.%s.%s", item.provider, want[i])
+					if name == "inbound.github.issue_opened" {
+						select {
+						case held := <-dispatchDone:
+							if held != child.EventID {
+								t.Errorf("held %s, want %s", held, child.EventID)
+							}
+						case <-time.After(20 * time.Second):
+							t.Fatal("missing held GitHub dispatch")
+						}
+					}
 					if want[i] == item.taken {
 						a9RequireRootIngressSettlement(t, served.Endpoint, run, child.EventID)
 					}
@@ -197,6 +232,10 @@ event_name: {` + declaration + "}\n"
 						t.Errorf("%s expected one %s, got %d", item.id, name, matches)
 					}
 				}
+			}
+			results := servedClockEvents(t, served.Endpoint, run, "issue.received")
+			if len(results) != 1 || results[0].Payload["title"] != "hello" {
+				t.Errorf("expected exactly one GitHub outcome: %+v", results)
 			}
 			for _, marker := range servedClockEvents(t, served.Endpoint, run, "platform.inbound_recorded") {
 				if !markers[marker.EventID] {
