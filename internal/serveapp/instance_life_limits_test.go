@@ -147,7 +147,15 @@ stages:
 			}
 			time.Sleep(30 * time.Millisecond)
 		}
-		t.Fatalf("life %d never reached %s", life, want)
+		var page operatorread.OperatorEventListResult
+		requireServedJSONRPCResult(t, h.rpcEndpoint(), "event.list", map[string]any{"filter": map[string]any{"run_id": run}, "limit": 200}, &page)
+		for _, event := range page.Events {
+			t.Logf("%s: %d deliveries, %d dead letters", event.EventName, len(event.Deliveries), len(event.DeadLetters))
+			for _, delivery := range event.Deliveries {
+				t.Logf("delivery: %s %s %+v", delivery.Status, delivery.ReasonCode, delivery.Failure)
+			}
+		}
+		t.Fatalf("life %d never reached %s\n%s", life, want, h.process.outputString())
 		return ""
 	}
 	publish := func(life int64, name string) {
@@ -181,7 +189,8 @@ stages:
 		postChannelTelegramOperatorUpdate(t, callback, signing, payload)
 	}
 	var stale string
-	for life, method := range []string{"expire", "button", "text", "cli", "reject", "emit", "node", "complete", "join", "call", "expire", "reject", "expire", "cli", "human", "defer", "human_text"} {
+	completed := 0
+	for life, method := range []string{"complete", "complete", "join", "expire", "button", "text", "cli", "reject", "emit", "node", "call", "expire", "reject", "expire", "cli", "human", "defer", "human_text"} {
 		n := int64(life + 1)
 		if method == "human" || method == "defer" || method == "human_text" {
 			payload := map[string]any{"key": "same"}
@@ -222,7 +231,8 @@ stages:
 					finished++
 				}
 			}
-			if finished != 1 {
+			completed++
+			if finished != completed {
 				t.Fatalf("batch finished %d times", finished)
 			}
 			continue
