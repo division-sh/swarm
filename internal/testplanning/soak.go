@@ -16,6 +16,7 @@ const (
 	ServedReporterStressRun  = "^TestIssue2394ServedOriginalReporterFiveHundredDelayedBothStores$"
 	ServedReporterGoTimeout  = "15m"
 	ServeappOtherGoTimeout   = "15m"
+	serveappOtherRun         = "^Test(A($|[^29cg].*)|[BDEGH].*)$"
 	ServedPreservationTest   = "TestIssue2394ServedOneSecondCommitPreservesTwoFullChunksBothStores"
 	ServedPreservationRun    = "^" + ServedPreservationTest + "$"
 	PersistenceDebtGoTimeout = "20m"
@@ -79,7 +80,7 @@ func isServedReporterSelection(packages []string, run, skip, timeout, count, bud
 
 func isServeappOtherSelection(packages []string, run, skip, timeout, count, budget string) bool {
 	return timeout == ServeappOtherGoTimeout && len(packages) == 1 && packages[0] == ServedReporterPackage &&
-		run == "^Test([ABDEGH].*|ContextCompactionPreservesMemoryAcrossRestartBothStores|2376.*)$" &&
+		run == serveappOtherRun &&
 		skip == "" && count == "count-1" && budget == "full"
 }
 

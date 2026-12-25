@@ -105,7 +105,10 @@ profiles:
     - conformance-2394-core
     - conformance-2394-pressure
     - serveapp-other
+    - serveapp-other-activity-agent
+    - serveapp-other-ingress
     - serveapp-f
+    - serveapp-f-human-memory
     - serveapp-other-late
     - serveapp-other-late-lifecycle
     - serveapp-2564-h1
@@ -201,7 +204,10 @@ profiles:
     - conformance-soak-sqlite
     - conformance-soak-postgres
     - serveapp-other
+    - serveapp-other-activity-agent
+    - serveapp-other-ingress
     - serveapp-f
+    - serveapp-f-human-memory
     - serveapp-i-reporter
     - serveapp-i-reporter-all-commit
     - serveapp-other-late
@@ -1216,19 +1222,43 @@ units:
   serveapp-other:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^Test([ABDEGH].*|ContextCompactionPreservesMemoryAcrossRestartBothStores|2376.*)$'
+    # A2/A9, Ac/Ag, context compaction and 2376 have separate whole-root owners.
+    run: '^Test(A($|[^29cg].*)|[BDEGH].*)$'
     required_children:
-      TestContextCompactionPreservesMemoryAcrossRestartBothStores: [summary/default_sqlite, summary/explicit_postgres, summary_overflow/default_sqlite, summary_overflow/explicit_postgres, summary_overflow_deepseek/default_sqlite, summary_overflow_deepseek/explicit_postgres, anthropic_native/default_sqlite, anthropic_native/explicit_postgres, openai_native/default_sqlite, openai_native/explicit_postgres]
       TestAudit2277ForkDurableResultBypassesGenericCompletionBothStores: [default_sqlite, explicit_postgres]
       TestExactOriginPublicationWaitHeldDiagnosticBothStores: [default_sqlite, explicit_postgres]
     go_timeout: 15m
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
+  serveapp-other-activity-agent:
+    packages:
+      - github.com/division-sh/swarm/internal/serveapp
+    run: '^TestA[cg].*$'
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
+  serveapp-other-ingress:
+    packages:
+      - github.com/division-sh/swarm/internal/serveapp
+    run: '^Test(A[29].*|ContextCompactionPreservesMemoryAcrossRestartBothStores|2376.*)$'
+    required_children:
+      TestContextCompactionPreservesMemoryAcrossRestartBothStores: [summary/default_sqlite, summary/explicit_postgres, summary_overflow/default_sqlite, summary_overflow/explicit_postgres, summary_overflow_deepseek/default_sqlite, summary_overflow_deepseek/explicit_postgres, anthropic_native/default_sqlite, anthropic_native/explicit_postgres, openai_native/default_sqlite, openai_native/explicit_postgres]
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
   serveapp-f:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^TestF.*$'
+    # ForkH and ForkM have their own whole-root owner.
+    run: '^TestF($|[^o].*|o($|[^r].*|r($|[^k].*|k($|[^HM].*))))$'
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
+  serveapp-f-human-memory:
+    packages:
+      - github.com/division-sh/swarm/internal/serveapp
+    run: '^TestFork[HM].*$'
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
