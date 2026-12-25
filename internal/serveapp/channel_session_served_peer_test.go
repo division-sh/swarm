@@ -64,6 +64,7 @@ type serveNativeProtocolPeer struct {
 	loginHandoff        bool
 	loginHandoffRelease <-chan struct{}
 	nextLogin           *servedNativeLoginGate
+	nextLoginEnd        *servedNativeLoginGate
 	failNextDial        bool
 	permanentLogin      string
 	rejectNextLogin     bool
@@ -482,6 +483,20 @@ func (p *serveNativeProtocolPeer) serve(wire *whatsappfixture.Transport) {
 				count := len(p.prekeys)
 				p.mu.Unlock()
 				response.Content = []waBinary.Node{{Tag: "count", Attrs: waBinary.Attrs{"value": strconv.Itoa(count)}}}
+			}
+		}
+		if node.Attrs["xmlns"] == "passive" {
+			p.mu.Lock()
+			end := p.nextLoginEnd
+			p.nextLoginEnd = nil
+			p.mu.Unlock()
+			if end != nil {
+				close(end.held)
+				select {
+				case <-end.release:
+				case <-p.ctx.Done():
+					return
+				}
 			}
 		}
 		if err := wire.Send(p.ctx, response); err != nil {

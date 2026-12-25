@@ -83,77 +83,104 @@ func registerOtherWhatsAppAccount(t *testing.T, opts cliapp.ServeOptions, peer *
 	return newWhatsAppCustomer(t, peer, otherWhatsAppAccount, 1)
 }
 
-// The message's own handling is held right after it is stored, and the clean-up
-// of the connection finishes it meanwhile.
+// The message's own handling is held right after it is stored, and a clean-up
+// finishes it meanwhile. That clean-up only begins once the message is held.
 func proveOwnHandlingIsSlower(t *testing.T, backend, cleanUp string) {
-	opts, _, peer := prepareHeldWhatsAppServer(t, backend)
+	opts, location, peer := prepareHeldWhatsAppServer(t, backend)
 	accounts := 1
+	var other whatsAppCustomer
 	if cleanUp == "other_account_reconnects" {
-		registerOtherWhatsAppAccount(t, opts, peer, false)
-		accounts = 2
+		other, accounts = registerOtherWhatsAppAccount(t, opts, peer, false), 2
 	}
 	issue3011RegisterForSend(t, opts, peer, accounts-1)
+	customer := newWhatsAppCustomer(t, peer, whatsAppAccount, 1)
+	if cleanUp == "first_look_after_start" {
+		leaveWhatsAppMessage(t, backend, location, opts, peer)
+	}
 
 	release := filepath.Join(t.TempDir(), "release")
-	customer := newWhatsAppCustomer(t, peer, whatsAppAccount, 1)
-	launch := func() *channelOnboardingCrashServeProcess {
-		process := launchHeldWhatsAppServer(t, opts, peer, "event_persisted inbound.whatsapp.message", release)
-		process.endpoint(t)
-		return process
-	}
-	process := launch()
+	process := launchHeldWhatsAppServer(t, opts, peer, "event_persisted inbound.whatsapp.message", release)
 	cleanUps, held := accounts, 1
 	if cleanUp != "first_look_after_start" {
+		process.endpoint(t)
 		awaitWhatsAppServerOutput(t, process, whatsAppReconnected, accounts)
 		cleanUps++
 	}
-	// A clean-up that was over before the message was stored proves nothing: once more.
-	for try := 1; ; try++ {
-		text := fmt.Sprintf("first_%d", try) // also the ID of the message
-		if cleanUp == "own_reconnect" {
-			before := customer.wire()
-			if err := before.Close(); err != nil {
+	var begin func()
+	switch cleanUp {
+	case "other_account_reconnects":
+		begin = func() {
+			if err := other.wire().Close(); err != nil {
 				t.Fatal(err)
 			}
-			customer.awaitNewLogin(process, before)
 		}
-		customer.write(text)
+	case "own_reconnect":
+		// The clean-up follows the end of the login, and messages come before it.
+		begin = peer.holdEndOfNextLogin(func() {
+			if err := customer.wire().Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	case "first_look_after_start":
+		// The start is held at the message left over, before it looks again.
 		awaitWhatsAppServerOutput(t, process, heldWhatsAppServer, held)
-		if cleanUp == "other_account_reconnects" {
-			if err := (whatsAppCustomer{peer: peer, account: otherWhatsAppAccount}).wire().Close(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		met := strings.Count(process.output.String(), whatsAppReconnected) < cleanUps
-		awaitWhatsAppServerOutput(t, process, whatsAppReconnected, cleanUps)
-		writeWorkflowValidationFixtureFile(t, release, "")
-		customer.requireAnswers(process, text)
-		if met {
-			break
-		}
-		if try == 10 {
-			t.Fatal("set-up: no clean-up met the message", process.output.String())
-		}
-		if err := os.Remove(release); err != nil {
-			t.Fatal(err)
-		}
-		if cleanUp == "own_reconnect" {
-			customer.awaitConfirmed(process, text) // A break that cuts off a handling is #3352.
-			cleanUps, held = cleanUps+1, held+1
-			continue
-		}
-		if err := process.stop(); err != nil {
-			t.Fatal(err, process.output.String())
-		}
-		requireServedNativeDisconnect(t, peer)
-		process = launch()
+		held++
+		begin = func() { writeWorkflowValidationFixtureFile(t, release+".1", "") }
 	}
+	customer.write("first")
+	awaitWhatsAppServerOutput(t, process, heldWhatsAppServer, held)
+	if strings.Count(process.output.String(), whatsAppReconnected) >= cleanUps {
+		t.Fatal("set-up: the clean-up was over before the message was held", process.output.String())
+	}
+	begin()
+	awaitWhatsAppServerOutput(t, process, whatsAppReconnected, cleanUps)
+	writeWorkflowValidationFixtureFile(t, release, "")
+	customer.requireAnswers(process, "first")
 	customer.write("second")
 	customer.requireAnswers(process, "second")
 	if err := process.stop(); err != nil {
 		t.Fatal(err, process.output.String())
 	}
 	customer.requireNoMoreAnswers()
+}
+
+// leaveWhatsAppMessage has the store refuse another customer's message once, so
+// that the next start finds it left over.
+func leaveWhatsAppMessage(t *testing.T, backend, location string, opts cliapp.ServeOptions, peer *serveNativeProtocolPeer) {
+	t.Helper()
+	fault := func(enabled bool) {
+		if err := storetest.SetServedSessionPublicationFault(context.Background(), backend, location, false, enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fault(true)
+	process := launchHeldWhatsAppServer(t, opts, peer, "", "")
+	process.endpoint(t)
+	peer.awaitPostLogin()
+	newWhatsAppCustomer(t, peer, whatsAppAccount, 2).write("left over")
+	awaitWhatsAppServerOutput(t, process, "incoming callback failed", 1)
+	if err := process.stop(); err != nil {
+		t.Fatal(err, process.output.String())
+	}
+	requireServedNativeDisconnect(t, peer)
+	fault(false)
+}
+
+// holdEndOfNextLogin breaks the connection and returns once the next login waits
+// for WhatsApp's last answer. The returned function gives that answer.
+func (p *serveNativeProtocolPeer) holdEndOfNextLogin(breakConnection func()) func() {
+	p.t.Helper()
+	gate := &servedNativeLoginGate{held: make(chan struct{}), release: make(chan bool, 1)}
+	p.mu.Lock()
+	p.nextLoginEnd = gate
+	p.mu.Unlock()
+	breakConnection()
+	select {
+	case <-gate.held:
+	case <-time.After(servedProofPollDeadline):
+		p.t.Fatal("the account did not connect again")
+	}
+	return func() { gate.release <- true }
 }
 
 // Guard: the clean-up finished the message, but its stored copy is gone or
@@ -616,15 +643,15 @@ const (
 )
 
 // heldServer holds a served process at one kind of runtime signal until the
-// named file exists: "<kind> <event type> <file>". The kind "first_<kind>" holds
-// the first signal only.
+// named file exists: "<kind> <event type> <file>". The file "<file>.<n>" lets
+// only the nth signal go on. The kind "first_<kind>" holds the first signal only.
 type heldServer struct {
 	kind, event, release string
-	taken                *atomic.Bool
+	count                *atomic.Int32
 }
 
 func newHeldServer(t *testing.T) lifecycleprobe.Observer {
-	held := heldServer{taken: new(atomic.Bool)}
+	held := heldServer{count: new(atomic.Int32)}
 	if setting := os.Getenv(heldWhatsAppServerEnv); setting == "" {
 		return nil
 	} else if _, err := fmt.Sscan(setting, &held.kind, &held.event, &held.release); err != nil {
@@ -639,19 +666,20 @@ func (h heldServer) NotifyLifecycle(ctx context.Context, signal lifecycleprobe.S
 		return
 	}
 	fmt.Println(whatsAppServerReached, h.kind)
-	if first && h.taken.Swap(true) {
-		return
-	}
-	if _, err := os.Stat(h.release); err == nil {
+	number := h.count.Add(1)
+	if first && number > 1 || h.released(number) {
 		return
 	}
 	fmt.Println(heldWhatsAppServer, h.kind)
-	for ctx.Err() == nil {
-		if _, err := os.Stat(h.release); err == nil {
-			return
-		}
+	for ctx.Err() == nil && !h.released(number) {
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func (h heldServer) released(number int32) bool {
+	_, all := os.Stat(h.release)
+	_, one := os.Stat(fmt.Sprintf("%s.%d", h.release, number))
+	return all == nil || one == nil
 }
 
 func launchHeldWhatsAppServer(t *testing.T, opts cliapp.ServeOptions, peer *serveNativeProtocolPeer, hold, release string) *channelOnboardingCrashServeProcess {
