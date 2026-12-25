@@ -242,9 +242,17 @@ func proveA2JoinInputPresence(t *testing.T) {
 					requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{
 						"run_id": started.RunID, "event_name": name, "idempotency_key": "report", "payload": payload,
 					})
-					waitServedRunDeliveryQuiescence(t, deliveries, started.RunID)
+					// An event that a step emits gets its delivery only after that step's
+					// own delivery has ended, so a quiet moment is not the end.
 					var entity operatorread.OperatorEntityFull
-					requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": started.RunID, "entity_id": started.RunID}, &entity)
+					for deadline := time.Now().Add(servedProofPollDeadline); ; time.Sleep(25 * time.Millisecond) {
+						entity = operatorread.OperatorEntityFull{}
+						requireServedJSONRPCResult(t, rt.Endpoint, "entity.get", map[string]any{"run_id": started.RunID, "entity_id": started.RunID}, &entity)
+						state := entity.Entity.CurrentState
+						if state != nil && (*state == "complete" || *state == "failed") || time.Now().After(deadline) {
+							break
+						}
+					}
 					if entity.Entity.CurrentState == nil || *entity.Entity.CurrentState != "complete" || !reflect.DeepEqual(entity.Fields["results"], []any{want}) {
 						t.Fatalf("join did not complete with %q in its results: %+v", want, entity)
 					}
