@@ -38,6 +38,7 @@ func TestMessagesWrittenWhileServerDownBothStores(t *testing.T) {
 			t.Run(backend+"/"+mode, func(t *testing.T) { proveMessagesWrittenWhileServerDown(t, backend, mode) })
 		}
 		t.Run(backend+"/account_of_no_flow", func(t *testing.T) { proveStartCountsForAccountOfNoFlow(t, backend) })
+		t.Run(backend+"/older_message_first", func(t *testing.T) { proveOlderMessageIsAnsweredFirst(t, backend) })
 	}
 }
 
@@ -378,6 +379,69 @@ func (c *writingCustomers) requireAnswers() {
 		}
 		c.mu.Unlock()
 	}
+}
+
+// An older message that wasn't stored yet is handed on before a newer one of the
+// same customer, and doesn't hold up another customer: the start still has it in
+// hand when both write.
+func proveOlderMessageIsAnsweredFirst(t *testing.T, backend string) {
+	opts, location, peer := prepareHeldWhatsAppServer(t, backend)
+	issue3011RegisterForSend(t, opts, peer)
+	first, second := newWhatsAppCustomer(t, peer, whatsAppAccount, 1), newWhatsAppCustomer(t, peer, whatsAppAccount, 2)
+	fault := func(enabled bool) {
+		if err := storetest.SetServedSessionPublicationFault(t.Context(), backend, location, false, enabled); err != nil {
+			t.Fatal(err)
+		}
+	}
+	process := launchHeldWhatsAppServer(t, opts, peer, "", "")
+	process.endpoint(t)
+	if err := process.stop(); err != nil {
+		t.Fatal(err, process.output.String())
+	}
+	requireServedNativeDisconnect(t, peer)
+	fault(true)
+	before := first.wire()
+	process = launchHeldWhatsAppServer(t, opts, peer, "", "")
+	first.awaitNewLogin(process, before)
+	first.write("older")
+	awaitWhatsAppServerOutput(t, process, "incoming callback failed", 1)
+	_ = process.stop() // The refusal can have ended this start before.
+	requireServedNativeDisconnect(t, peer)
+	fault(false)
+
+	release := filepath.Join(t.TempDir(), "release")
+	before = first.wire()
+	process = launchHeldWhatsAppServer(t, opts, peer, "first_event_persisted inbound.whatsapp.message", release)
+	first.awaitNewLogin(process, before)
+	awaitWhatsAppServerOutput(t, process, heldWhatsAppServer, 1)
+	second.write("other")
+	first.write("newer")
+	var answers []string
+	var newer time.Time
+	for deadline := time.Now().Add(servedProofPollDeadline); len(answers) < 3; {
+		select {
+		case sent := <-peer.sent:
+			answers = append(answers, strings.TrimSpace(sent.Body.GetConversation()))
+			if answers[0] == "other" && newer.IsZero() {
+				newer = time.Now().Add(time.Second) // The newer message has this long to overtake.
+			}
+		case <-time.After(10 * time.Millisecond):
+		}
+		if !newer.IsZero() && time.Now().After(newer) || len(answers) == 2 {
+			writeWorkflowValidationFixtureFile(t, release, "")
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("answers %q: %s", answers, process.output.String())
+		}
+	}
+	if !slices.Equal(answers, []string{"other", "older", "newer"}) {
+		t.Fatalf("the answers came as %q: %s", answers, process.output.String())
+	}
+	process.endpoint(t)
+	if err := process.stop(); err != nil {
+		t.Fatal(err, process.output.String())
+	}
+	first.requireNoMoreAnswers()
 }
 
 // addWhatsAppListener gives the project an agent that reads every message; the

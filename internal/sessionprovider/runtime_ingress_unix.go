@@ -185,7 +185,7 @@ func (c *RuntimeConnection) captureIncomingMessage(ctx context.Context, incoming
 	}
 	// Local capture, selected-store publication and the SDK receipt remain
 	// distinct. Failure preserves capture and returns non-success to the SDK.
-	return incoming.drain(ctx)
+	return incoming.drain(ctx, event.Conversation)
 }
 
 func (c *RuntimeConnection) currentApprovedDeploymentOperation(ctx context.Context) (channelonboarding.Operation, error) {
@@ -472,5 +472,5 @@ func (c *RuntimeConnection) ReconcileIncoming(ctx context.Context) (err error) {
 	if _, err := c.currentOperation(work.Context()); err != nil {
 		return err
 	}
-	return c.incoming.drain(work.Context())
+	return c.incoming.drain(work.Context(), "")
 }

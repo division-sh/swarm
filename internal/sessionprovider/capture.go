@@ -28,6 +28,7 @@ type captureStore struct {
 	owner        *sessionstate.Capture
 	connectionID string
 	publishing   sync.Mutex // held until a message is stored, not until it is answered
+	answering    sync.Map   // conversation -> chan struct{}, taken until the message is handed on
 }
 
 func newCaptureStore(ctx context.Context, owner *sessionstate.Owner, connectionID string) (*captureStore, error) {
