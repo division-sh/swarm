@@ -239,6 +239,8 @@ inputs: [task.first]
 func proveStageEntryAfterCrash(t *testing.T, ctx context.Context, p *releaseServeProcess, bundle, run string, start func() *releaseServeProcess) {
 	t.Helper()
 	const count = 25
+	client := *p.rpc
+	client.client = &http.Client{Timeout: 30 * time.Second}
 	var wg sync.WaitGroup
 	for i := range count {
 		wg.Add(1)
@@ -246,7 +248,7 @@ func proveStageEntryAfterCrash(t *testing.T, ctx context.Context, p *releaseServ
 			defer wg.Done()
 			key := fmt.Sprintf("queued-%d", i)
 			var request fullLifecycleEvent
-			if err := p.rpc.call(ctx, "event.publish", map[string]any{
+			if err := client.call(ctx, "event.publish", map[string]any{
 				"bundle_hash": bundle, "run_id": run, "event_name": "task.requested",
 				"payload": map[string]any{"note": key}, "idempotency_key": key,
 			}, &request); err != nil || request.EventID == "" {
@@ -255,6 +257,9 @@ func proveStageEntryAfterCrash(t *testing.T, ctx context.Context, p *releaseServ
 		}()
 	}
 	wg.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
 	if err := p.killAndWait(goldenShutdownGrace); err != nil {
 		t.Fatal(err)
 	}
