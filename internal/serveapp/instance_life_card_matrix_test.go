@@ -73,6 +73,7 @@ stages:
 		{"expire", "expire", "approve"},
 		{"approve", "approve", "expire"},
 		{"expire", "expire", "expire"},
+		{"approve", "cli:reject", "quoted:approve"},
 	}
 	entities, cards := make(map[string]string), make(map[string]bool)
 	for life := range 3 {
@@ -109,16 +110,20 @@ stages:
 					t.Fatal("restart changed the pending second-life card")
 				}
 			}
-			verdict := outcomes[life]
+			method, verdict, explicit := strings.Cut(outcomes[life], ":")
+			if !explicit {
+				verdict = outcomes[life]
+				method = [...]string{"cli", "button", "quoted"}[i%3]
+			}
 			if verdict == "expire" {
 				expiring = append(expiring, key)
 				continue
 			}
-			if i%3 == 0 {
+			if method == "cli" {
 				registeredChannelMailboxCLI(t, h, true, "decide", card, verdict)
 			} else {
 				label := map[string]string{"approve": "Approve", "reject": "Reject"}[verdict]
-				postLifeReply(t, h, card, 3312000+life*100+i, i%3 == 2, label)
+				postLifeReply(t, h, card, 3312000+life*100+i, method == "quoted", label)
 			}
 			expected := map[string]string{"approve": "approved", "reject": "refused"}[verdict]
 			waitLifeMatrixStage(t, h, run, key, int64(life+1), expected)
