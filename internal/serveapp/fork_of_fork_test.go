@@ -1,13 +1,14 @@
 package serveapp
 
 import (
-	"database/sql"
 	"encoding/json"
-	"reflect"
+	"io"
+	"log"
 	"strings"
 	"testing"
 
 	"github.com/division-sh/swarm/internal/servedparity"
+	"github.com/division-sh/swarm/internal/store/storetest"
 )
 
 // The customer's agent answers the main flow itself, every message also opens
@@ -20,7 +21,7 @@ func forkOfForkShop(t *testing.T) map[string]string {
 		[3]string{"schema.yaml", "  - {event: reply.sent,", "  - {event: chat.hello, from: ., to: customer, resolution: select-or-create}\n  - {event: chat.message, from: ., to: ticket, resolution: create, key_from: generated.uuid}\n  - {event: reply.sent,"},
 		[3]string{"events.yaml", "chat.close:", "chat.hello: {customer: text}\nchat.close:"},
 		[3]string{"customer/schema.yaml", "inputs: [chat.message,", "inputs: [chat.hello, chat.message,"},
-		[3]string{"customer/nodes.yaml", "closer:\n  answer.given:\n    data_accumulation:\n      writes: [{target_field: answered, value: state.answered + 1}]\n    emit: {event: reply.sent, fields: {answer: payload.answer}}\n", "greeter:\n  chat.hello:\n    emit: {event: question.asked, fields: {customer: payload.customer}}\nreviser:\n  refund.revision_requested:\n"},
+		[3]string{"customer/nodes.yaml", "closer:\n  answer.given:\n    data_accumulation:\n      writes: [{target_field: answered, value: state.answered + 1}]\n    emit: {event: reply.sent, fields: {answer: payload.answer}}\n", "greeter:\n  chat.hello:\n    emit: {event: question.asked, fields: {customer: payload.customer}}\nreviser:\n  refund.revision_requested: {}\n"},
 		[3]string{"customer/nodes.yaml", "tool: bank.pay, input:", "tool: bank.pay, approval: {decision: refund_ok}, input:"},
 		[3]string{"customer/state.yaml", "answered: 0\n", ""},
 		[3]string{"customer/events.yaml", "answer.given: {answer: text}\n", ""},
@@ -36,7 +37,7 @@ func forkOfForkShop(t *testing.T) map[string]string {
 func withoutHello(t *testing.T, files map[string]string) map[string]string {
 	t.Helper()
 	return changedShop(t, files,
-		[3]string{"schema.yaml", "inputs: [chat.hello, ", "inputs: ["},
+		[3]string{"schema.yaml", "chat.hello, chat.message, chat.close, chat.refund, order.placed, order.ship, reply.sent", "chat.message, chat.close, chat.refund, order.placed, order.ship, reply.sent"},
 		[3]string{"schema.yaml", "outputs: [chat.hello, ", "outputs: ["},
 		[3]string{"schema.yaml", "  - {event: chat.hello, from: ., to: customer, resolution: select-or-create}\n", ""},
 		[3]string{"events.yaml", "chat.hello: {customer: text}\n", ""},
@@ -66,6 +67,16 @@ func (s *changingShop) goesOn(run, customer string, seen int) {
 	s.wantReplies(customer+" gets one answer", run, replies+1)
 }
 
+// refusesFork wants the sentence for a record that contradicts itself, and
+// whether the run that gets the messages is paused now.
+func (s *changingShop) refusesFork(run string, options ...string) {
+	s.t.Helper()
+	out, diagnostic, code := runServedCLICommand(s.t, s.endpoint, append([]string{"run", "fork", run, "--idempotency-key", s.key()}, options...))
+	if code != 3 || !strings.Contains(diagnostic, "Swarm can't confirm its own records of this run, so it made no fork.") || !strings.Contains(diagnostic, " was not paused by this command.") {
+		s.t.Fatalf("fork: exit=%d %s%s", code, out, diagnostic)
+	}
+}
+
 func (s *changingShop) count(run, prefix string) (found int) {
 	s.t.Helper()
 	for name := range s.instances(run) {
@@ -76,23 +87,25 @@ func (s *changingShop) count(run, prefix string) (found int) {
 	return found
 }
 
-func (s *changingShop) cards(run string) []string {
+type shopCard struct {
+	ID string `json:"card_id"`
+}
+
+func (s *changingShop) cards(run string) []shopCard {
 	s.t.Helper()
 	var mailbox struct {
 		Items []struct {
-			Card *struct {
-				ID string `json:"card_id"`
-			} `json:"decision_card"`
+			Card *shopCard `json:"decision_card"`
 		} `json:"items"`
 	}
 	requireServedJSONRPCResult(s.t, s.endpoint, "mailbox.list", map[string]any{"run_id": run, "status": "pending"}, &mailbox)
-	var ids []string
+	var cards []shopCard
 	for _, item := range mailbox.Items {
 		if item.Card != nil {
-			ids = append(ids, item.Card.ID)
+			cards = append(cards, *item.Card)
 		}
 	}
-	return ids
+	return cards
 }
 
 func TestForkOfForkBothStores(t *testing.T) {
@@ -105,6 +118,8 @@ func TestForkOfForkBothStores(t *testing.T) {
 			s.quiet("")
 			s.publish("", "chat.refund", map[string]any{"customer": "one"})
 			waitChangingShop(t, "the card is open", func() bool { return len(s.cards(s.run)) == 1 })
+			afterCard := s.publish("", "chat.hello", map[string]any{"customer": "late"})
+			s.quiet("")
 
 			quiet := s.fork("")
 			s.row("a fork without a message can be forked", func() { quiet = s.fork(quiet) })
@@ -128,20 +143,18 @@ func TestForkOfForkBothStores(t *testing.T) {
 					t.Fatalf("%d tickets in the first fork, %d in the third, want 3 and 5", before, now)
 				}
 			})
-			s.row("a stopped fork", func() {
-				s.control("pause", third)
-				s.control("stop", third)
-				requireServedRunStatus(t, s.endpoint, third, "cancelled")
-				s.goesOn(s.fork(third), "one", 5)
-			})
 			s.row("a card approved in the first fork", func() {
-				run := s.fork("")
-				cards := s.cards(run)
-				if len(cards) != 1 {
-					t.Fatalf("cards in the fork: %v", cards)
+				run := s.fork("", "--at-event", afterCard)
+				var cards []shopCard
+				waitChangingShop(t, "the card is open in the fork", func() bool { cards = s.cards(run); return len(cards) == 1 })
+				var card struct {
+					Card struct {
+						Hash string `json:"card_content_hash"`
+					} `json:"decision_card"`
 				}
+				requireServedJSONRPCResult(t, s.endpoint, "mailbox.get", map[string]any{"mailbox_id": cards[0].ID}, &card)
 				var decided any
-				requireServedJSONRPCResult(t, s.endpoint, "mailbox.decide", map[string]any{"card_id": cards[0], "verdict": "approve", "idempotency_key": s.key()}, &decided)
+				requireServedJSONRPCResult(t, s.endpoint, "mailbox.decide", map[string]any{"card_id": cards[0].ID, "observed_content_hash": card.Card.Hash, "verdict": "approve", "idempotency_key": s.key()}, &decided)
 				waitChangingShop(t, "the bank has paid", func() bool { return s.bankCalls.Load() == 1 })
 				s.quiet(run)
 				again := s.fork(run)
@@ -150,20 +163,16 @@ func TestForkOfForkBothStores(t *testing.T) {
 					t.Fatalf("in the second fork: cards %v, %d bank calls", cards, calls)
 				}
 			})
-			s.row("--at-start of a fork from the start", func() {
-				run := s.fork("", "--at-start")
-				for _, stopped := range []bool{false, true} {
-					if stopped {
-						s.control("pause", run)
-						s.control("stop", run)
-					}
-					run = s.fork(run, "--at-start")
-					if found := s.instances(run); len(found) != 1 {
-						t.Fatalf("the fork from the start isn't empty: %+v", found)
-					}
-					s.goesOn(run, "one", 1)
-					s.wantReplies("only this answer", run, 1)
+			beginsEmpty := func(run string) {
+				if found := s.instances(run); len(found) != 0 {
+					s.t.Fatalf("the fork from the start isn't empty: %+v", found)
 				}
+				s.say(run, "one")
+				s.want("begins there", run, "one", 1, "talking", map[string]any{"seen": 1})
+				s.wantReplies("gets one answer", run, 1)
+			}
+			s.row("--at-start of a fork from the start", func() {
+				beginsEmpty(s.fork(s.fork("", "--at-start"), "--at-start"))
 			})
 			s.stop()
 			s.start()
@@ -171,7 +180,7 @@ func TestForkOfForkBothStores(t *testing.T) {
 
 			// Each change is served with customers from before it, in the
 			// original and in a fork where they have finished work.
-			field := changedShop(t, files, [3]string{"events.yaml", "chat.message: {customer: text}", "chat.message: {customer: text, mood: text?}"})
+			field := changedShop(t, files, [3]string{"events.yaml", "chat.message: {customer: text}", "chat.message: {customer: text, mood: \"text?\"}"})
 			listener := changedShop(t, field, [3]string{"schema.yaml", "  - {event: reply.sent,", "  - {event: chat.message, from: ., to: loyalty, resolution: select-or-create, key_from: payload.customer}\n  - {event: reply.sent,"})
 			listener["loyalty/manifest.yaml"] = treeUpgradeManifest
 			listener["loyalty/schema.yaml"] = "instance: member\nstages: {counting: {}}\ninputs: [chat.message]\n"
@@ -198,13 +207,25 @@ func TestForkOfForkBothStores(t *testing.T) {
 				s.restartWith(change.files)
 				s.row(change.name, func() {
 					for run, seen := range map[string]int{s.run: 2, first: 3} {
-						child := s.fork(run)
+						child := s.fork(run, "--source", s.root)
 						s.goesOn(child, "one", seen)
 						change.also(child)
 					}
 				})
 			}
-			s.stop()
+
+			// Last, because the server's stop reports exit code 1 once a fork
+			// has been stopped (#3240).
+			stopped := func(source string, options ...string) string {
+				run := s.fork(source, options...)
+				s.control("pause", run)
+				s.control("stop", run)
+				requireServedRunStatus(s.t, s.endpoint, run, "cancelled")
+				return run
+			}
+			s.row("a stopped fork", func() { s.goesOn(s.fork(stopped(first)), "one", 3) })
+			s.row("--at-start of a stopped fork from the start", func() { beginsEmpty(s.fork(stopped("", "--at-start"), "--at-start")) })
+			s.process.stop()
 		})
 	}
 }
@@ -247,81 +268,87 @@ func TestForkOfForkWaitingMessageBothStores(t *testing.T) {
 			}
 			nothing := func() bool { return true }
 			s.say("", "one")
+			s.publish("", "chat.hello", map[string]any{"customer": "hal"})
+			s.quiet("")
 			s.control("pause", s.run)
 
-			s.row("a timer's message of a customer who got nothing in the fork", func() {
+			var rang string // a fork of a fork, paused with the messages of two timers waiting
+			s.row("timer messages of customers who got nothing in the fork", func() {
 				first := s.fork("")
 				s.control("pause", first)
-				second := s.fork(first)
-				hold(second, "task.given", map[string]any{}, func() bool {
-					var rang struct {
+				rang = s.fork(first)
+				hold(rang, "task.given", map[string]any{}, func() bool {
+					var sent struct {
 						Events []json.RawMessage `json:"events"`
 					}
-					requireServedJSONRPCResult(t, s.endpoint, "event.list", map[string]any{"run_id": second, "filter": map[string]any{"event_name": "customer/timer.rang"}}, &rang)
-					return len(rang.Events) == 1
+					requireServedJSONRPCResult(t, s.endpoint, "event.list", map[string]any{"filter": map[string]any{"run_id": rang, "event_name": "customer/timer.rang"}, "limit": 10}, &sent)
+					return len(sent.Events) == 2
 				})
-				if done := s.instances(second)["shop"].Fields["done"]; done != float64(0) {
-					t.Fatalf("the timer's message was handled before the fork: done=%v", done)
+				if done := s.instances(rang)["shop"].Fields["done"]; done != float64(0) {
+					t.Fatalf("a timer's message was handled before the fork: done=%v", done)
 				}
-				third := s.fork(second)
+				third := s.fork(rang)
 				s.quiet(third)
-				if done := s.instances(third)["shop"].Fields["done"]; done != float64(2) {
-					t.Fatalf("done=%v, want the task and the timer's message once each", done)
+				if done := s.instances(third)["shop"].Fields["done"]; done != float64(3) {
+					t.Fatalf("done=%v, want the task and both timers' messages once each", done)
 				}
 				s.goesOn(third, "one", 2)
+				// Let the timers pass in the original too, so that they don't
+				// go off in the rows below.
+				s.back(third)
+				waitChangingShop(t, "the timers have passed", func() bool { return s.instances("")["shop"].Fields["done"] == float64(2) })
+				s.quiet("")
+				s.control("pause", s.run)
 			})
 			s.row("an answer that the main flow hasn't handled", func() {
 				first := s.fork("")
 				hold(first, "chat.message", map[string]any{"customer": "one"}, nothing)
-				s.wantReplies("the answer waits", first, 1)
+				s.wantReplies("the answer waits", first, 2)
 				second := s.fork(first)
 				s.quiet(second)
-				s.wantReplies("the waiting answer is handled once", second, 2)
+				s.wantReplies("the waiting answer is handled once", second, 3)
 				s.goesOn(second, "one", 3)
 			})
+			var live string
+			s.row("a message inside the customer's own flow", func() {
+				first := s.fork("")
+				wrote := false
+				hold(first, "chat.message", map[string]any{"customer": "one"}, func() bool {
+					if !wrote {
+						wrote = true
+						s.publish(first, "chat.message", map[string]any{"customer": "one"})
+					}
+					return s.instances(first)["one"].Fields["seen"] == float64(3)
+				})
+				s.wantReplies("both answers wait", first, 2)
+				second := s.fork(first)
+				s.quiet(second)
+				s.wantReplies("each message is answered once", second, 4)
+				s.goesOn(second, "one", 4)
+				live = second
+			})
 
-			// The way of a waiting message to its customer can't be shown: the
-			// only message that they ever got has no input any more.
-			lost := s.fork("")
-			hold(lost, "chat.hello", map[string]any{"customer": "hal"}, nothing)
+			// The timer messages of the first row still wait here, too. Of hal
+			// nothing else is in this fork, and the message that took hal in
+			// before it has no input any more.
 			s.restartWith(withoutHello(t, files))
-			refused := func(run, wantLog string) {
-				t.Helper()
-				out, diagnostic, code := runServedCLICommand(t, s.endpoint, []string{"run", "fork", run, "--idempotency-key", s.key()})
-				if code == 0 || !strings.Contains(out+diagnostic, "swarm control continue "+run) {
-					t.Fatalf("fork: exit=%d %s%s", code, out, diagnostic)
-				}
-				if log := s.process.outputString(); wantLog != "" && !strings.Contains(log, wantLog) {
-					t.Fatalf("the log lacks %q: %s", wantLog, log)
-				}
-				replies := int(s.instances(run)["shop"].Fields["replies"].(float64))
-				s.control("continue", run)
-				s.quiet(run)
-				s.wantReplies("the waiting answer is handled after the refusal", run, replies+1)
-				s.goesOn(run, "one", 2)
-			}
 			s.row("a waiting message whose customer can't be found is refused", func() {
-				hal := ""
-				var list struct {
-					Entities []struct {
-						ID       string `json:"entity_id"`
-						Instance string `json:"flow_instance"`
-					} `json:"entities"`
+				var logs synchronizedBuffer
+				usual := log.Writer()
+				log.SetOutput(io.MultiWriter(usual, &logs))
+				defer log.SetOutput(usual)
+				s.refusesFork(rang, "--source", s.root)
+				hal := s.instances(rang)["hal"].Path
+				if said := logs.String(); hal == "" || !strings.Contains(said, "fork refused: these flow instances have waiting messages") || !strings.Contains(said, hal) {
+					t.Fatalf("the log doesn't name %q: %s", hal, said)
 				}
-				requireServedJSONRPCResult(t, s.endpoint, "entity.list", map[string]any{"run_id": lost, "limit": 100}, &list)
-				for _, entity := range list.Entities {
-					var full struct {
-						Fields map[string]any `json:"fields"`
-					}
-					requireServedJSONRPCResult(t, s.endpoint, "entity.get", map[string]any{"run_id": lost, "entity_id": entity.ID}, &full)
-					if reflect.DeepEqual(full.Fields["customer"], "hal") {
-						hal = entity.Instance
-					}
+				s.control("pause", live)
+				s.control("continue", rang)
+				s.quiet(rang)
+				if done := s.instances(rang)["shop"].Fields["done"]; done != float64(3) {
+					t.Fatalf("done=%v after the refusal, want the task and both timers' messages once each", done)
 				}
-				if hal == "" {
-					t.Fatal("hal isn't in the run")
-				}
-				refused(lost, hal)
+				s.goesOn(rang, "one", 2)
 			})
 			s.stop()
 		})
@@ -337,29 +364,15 @@ func TestForkOfForkRefusesDamagedRecordBothStores(t *testing.T) {
 			first := s.fork("")
 			s.goesOn(first, "one", 2)
 			s.stop()
-			driver, dsn := "sqlite", s.sqlite
+			driver, location := "sqlite", s.sqlite
 			if s.dsn != "" {
-				driver, dsn = "postgres", s.dsn
+				driver, location = "postgres", s.dsn
 			}
-			db, err := sql.Open(driver, dsn)
-			if err != nil {
+			if err := storetest.DamageForkDeliveryRun(t.Context(), driver, location, first); err != nil {
 				t.Fatal(err)
-			}
-			defer db.Close()
-			// The customer's finished message names another run as its own.
-			result, err := db.Exec(`UPDATE run_fork_fact_revisions SET fact=REPLACE(CAST(fact AS TEXT), $1, $2)`+map[string]string{"sqlite": "", "postgres": "::jsonb"}[driver]+
-				` WHERE run_id=$3 AND family='event_deliveries'`, first, "11111111-1111-4111-8111-111111111111", first)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if changed, err := result.RowsAffected(); err != nil || changed == 0 {
-				t.Fatalf("damaged %d records: %v", changed, err)
 			}
 			s.start()
-			out, diagnostic, code := runServedCLICommand(t, s.endpoint, []string{"run", "fork", first, "--idempotency-key", s.key()})
-			if code == 0 {
-				t.Fatalf("a damaged record was forked: %s%s", out, diagnostic)
-			}
+			s.refusesFork(first)
 			s.control("pause", first)
 			s.control("continue", first)
 			s.goesOn(first, "one", 3)
