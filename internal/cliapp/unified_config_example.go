@@ -38,7 +38,7 @@ func unifiedConfigExampleEntries() []unifiedConfigExampleEntry {
 		e("serve.public_webhook.private_key_file", "/etc/swarm/tls/privkey.pem", "Supplied private-key path; relative paths resolve from the invocation directory. Restart serve to replace the supplied pair."),
 		e("serve.public_webhook.email", "ops@example.com", "Optional contact email for automatic public certificates."),
 		e("workspace.backend", "docker", "Workspace backend preference; actual isolation still follows capability policy."),
-		e("llm.backend", "anthropic", "Active LLM backend profile."),
+		e("llm.backend", "anthropic", "Active LLM backend profile. It and the models can be changed while customers are in the middle: agents with memory keep their conversation. After a change to claude_cli an agent's first message costs more, because it brings the conversation so far as text."),
 		e("llm.models.regular.anthropic", "claude-sonnet-5-6", "Anthropic model to use for the regular alias."),
 		e("llm.session.lock_ttl", "10s", "How long a session lock can be held before it expires."),
 		e("llm.session.rotate_on_parse_failures", "3", "Rotate an LLM session after repeated parse failures."),
