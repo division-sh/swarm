@@ -327,30 +327,11 @@ func performEventReplay(
 	}
 	var replayPublishErr error
 	if err := publisher.PublishRecordedReplay(ctx, replayEvent, selection); err != nil {
-		persisted, loadErr := eventReplayEvidencePersisted(ctx, opts, replayEventID)
-		if loadErr != nil {
-			return eventReplayPerformed{}, loadErr
+		var failure error
+		replayPublishErr, failure = classifyReplayPublication(ctx, opts, original, originalDeliveries, replayEventID, err)
+		if failure != nil {
+			return eventReplayPerformed{}, failure
 		}
-		if !persisted {
-			if stale := replayEarlierLifeError(original.EventID, originalDeliveries, err); stale != nil {
-				return eventReplayPerformed{}, stale
-			}
-			var changed runtimedelivery.ReplaySourceChanged
-			if errors.As(err, &changed) {
-				current, loadErr := opts.Observability.LoadOperatorEvent(ctx, original.EventID)
-				if loadErr != nil {
-					return eventReplayPerformed{}, loadErr
-				}
-				for _, delivery := range current.Deliveries {
-					if delivery.DeliveryID == changed.DeliveryID {
-						return eventReplayPerformed{}, replayRefusal(original.EventID, delivery, changed.Error())
-					}
-				}
-				return eventReplayPerformed{}, fmt.Errorf("changed replay delivery missing from its original event")
-			}
-			return eventReplayPerformed{}, eventReplayPublishError(original.EventName, err)
-		}
-		replayPublishErr = eventReplayPublishError(original.EventName, err)
 	}
 	auditEventID := uuid.NewString()
 	return eventReplayPerformed{
@@ -363,6 +344,35 @@ func performEventReplay(
 		},
 		ReplayPublishErr: replayPublishErr,
 	}, nil
+}
+
+// A committed replay must still complete idempotency and audit before reporting
+// the publication error. An uncommitted refusal must do neither.
+func classifyReplayPublication(ctx context.Context, opts EventReplayHandlerOptions, original operatorread.OperatorEventFull, deliveries []eventReplayDelivery, replayID string, err error) (committed, refusal error) {
+	persisted, loadErr := eventReplayEvidencePersisted(ctx, opts, replayID)
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	if persisted {
+		return eventReplayPublishError(original.EventName, err), nil
+	}
+	if stale := replayEarlierLifeError(original.EventID, deliveries, err); stale != nil {
+		return nil, stale
+	}
+	var changed runtimedelivery.ReplaySourceChanged
+	if !errors.As(err, &changed) {
+		return nil, eventReplayPublishError(original.EventName, err)
+	}
+	current, loadErr := opts.Observability.LoadOperatorEvent(ctx, original.EventID)
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	for _, delivery := range current.Deliveries {
+		if delivery.DeliveryID == changed.DeliveryID {
+			return nil, replayRefusal(original.EventID, delivery, changed.Error())
+		}
+	}
+	return nil, fmt.Errorf("changed replay delivery missing from its original event")
 }
 
 func replayEarlierLifeError(eventID string, deliveries []eventReplayDelivery, err error) error {
