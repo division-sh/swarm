@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/core/managedcapabilities"
 	"github.com/division-sh/swarm/internal/runtime/core/pinrouting"
 	runtimecorrelation "github.com/division-sh/swarm/internal/runtime/correlation"
+	"github.com/division-sh/swarm/internal/runtime/diaglog"
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/llm"
 	"github.com/division-sh/swarm/internal/runtime/manager"
@@ -303,6 +305,13 @@ func (o SelectedContractExecutionOwner) prepareWithOperationForRefresh(ctx conte
 		return nil, err
 	}
 	if blocker, blocked := routeTopology.ReconstructionBlocker(frontier); blocked && fresh {
+		missing := slices.DeleteFunc(slices.Clone(routeTopology.DynamicFlowInstances), func(instance string) bool {
+			return slices.ContainsFunc(routeTopology.DynamicTopologyProofs, func(proof runfork.RunForkSelectedContractDynamicTopologyProof) bool {
+				return proof.FlowInstance == instance
+			})
+		})
+		diaglog.ProcessLog(diaglog.LevelError, "run-fork", "fork refused: these flow instances have waiting messages, but the run's records don't show the message that created them",
+			"run_id", plan.SourceRunID, "flow_instances", missing)
 		return nil, errors.New(blocker.Message)
 	}
 	model, err := BuildSelectedContractExecutionModel(SelectedContractExecutionModelRequest{

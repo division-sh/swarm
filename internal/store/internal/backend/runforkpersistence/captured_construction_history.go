@@ -137,7 +137,7 @@ func retainInheritedCreatingWitness(plan runfork.RunForkPlan, snapshot *runForkR
 }
 
 func retainPendingProducerWitnessReaders(plan runfork.RunForkPlan, snapshot *runForkRevisionSnapshot) runfork.RunForkPlan {
-	if plan.ForkPoint.Kind != runfork.RunForkPointEvent || snapshot.constructionAncestor == nil {
+	if snapshot.constructionAncestor == nil {
 		return plan
 	}
 	marker := plan.ForkPoint.RoutingSource.Route()

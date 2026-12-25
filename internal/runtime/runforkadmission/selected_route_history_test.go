@@ -328,8 +328,19 @@ func TestAdmitSelectedContractRouteHistoryClassifiesDynamicFlowInstances(t *test
 	if err != nil {
 		t.Fatalf("AdmitSelectedContractRouteHistory: %v", err)
 	}
-	if !hasString(admission.DynamicFlowInstances, "review/inst-1") {
-		t.Fatalf("dynamic flow instances = %v, want review/inst-1", admission.DynamicFlowInstances)
+	if len(admission.DynamicFlowInstances) != 0 {
+		t.Fatalf("finished work asks for a proof of %v", admission.DynamicFlowInstances)
+	}
+	waiting := plan
+	waiting.PendingWork = append([]runfork.RunForkPendingWork(nil), plan.PendingWork...)
+	waiting.PendingWork[0].Classification = runfork.RunForkPendingClassificationPending
+	waitingFrontier, err := AdmitContractFrontier(ContractFrontierRequest{Plan: waiting, Source: source, ContractSelection: SelectedContractSelection(source)})
+	if err != nil {
+		t.Fatalf("AdmitContractFrontier waiting: %v", err)
+	}
+	waitingAdmission, err := AdmitSelectedContractRouteHistory(SelectedContractRouteHistoryRequest{Plan: waiting, Source: source, ContractSelection: SelectedContractSelection(source), FrontierAdmission: waitingFrontier})
+	if err != nil || !hasString(waitingAdmission.DynamicFlowInstances, "review/inst-1") {
+		t.Fatalf("waiting work asks for a proof of %v, want review/inst-1 (%v)", waitingAdmission.DynamicFlowInstances, err)
 	}
 	if len(admission.SelectedRouteEvents) != 1 ||
 		len(admission.SelectedRouteEvents[0].DerivedRecipients) != 1 ||

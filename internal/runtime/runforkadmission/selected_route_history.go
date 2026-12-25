@@ -52,7 +52,7 @@ func AdmitSelectedContractRouteHistory(req SelectedContractRouteHistoryRequest) 
 	if len(connectIssues) != 0 {
 		return runfork.RunForkSelectedContractRouteAdmission{}, fmt.Errorf("derive selected route admission connect routes: %#v", connectIssues)
 	}
-	routeEvents, incompleteRoutes, err := selectedRouteHistoryEvents(routeTable, req.Source, connectGraph, req.Plan, constructors, selectedRouteHistoryEventEvidence(req.Plan, req.FrontierAdmission), instances)
+	routeEvents, err := selectedRouteHistoryEvents(routeTable, req.Source, connectGraph, req.Plan, constructors, selectedRouteHistoryEventEvidence(req.Plan, req.FrontierAdmission), instances)
 	if err != nil {
 		return runfork.RunForkSelectedContractRouteAdmission{}, err
 	}
@@ -68,12 +68,6 @@ func AdmitSelectedContractRouteHistory(req SelectedContractRouteHistoryRequest) 
 		Code:    runfork.RunForkBlockerSelectedContractRouteAdmissionNonMutating,
 		Message: "selected-contract route admission is non-mutating; route persistence, recipient delivery writes, and handler execution remain separately gated",
 	}}
-	if incompleteRoutes {
-		blockers = appendRunForkBlocker(blockers, runfork.RunForkUnsupportedBlocker{
-			Code:    runfork.RunForkBlockerSelectedContractDynamicRouteTopologyUnproven,
-			Message: "selected route history has a matched connect receiver that still requires runtime resolution",
-		})
-	}
 	frontierEventCount, frontierSourceEventIDs, frontierFingerprint, err := runfork.RunForkContractFrontierEvidenceBinding(req.FrontierAdmission)
 	if err != nil {
 		return runfork.RunForkSelectedContractRouteAdmission{}, err
@@ -132,7 +126,7 @@ func inheritedKeyedConstructorEvidence(source semanticview.Source, routes *runti
 	if err != nil || !found {
 		return absent, false, err
 	}
-	if err := requireFixedCutConstructorSelector(graph, e, selector); err != nil {
+	if declared, err := fixedCutConstructorInputDeclared(graph, e, selector); err != nil || !declared {
 		return absent, false, err
 	}
 	event, found, err := deriveAncestorConstructorRecipient(source, routes, graph, w.Ancestor, original, selector)
@@ -182,8 +176,8 @@ func deriveAncestorConstructorRecipient(source semanticview.Source, routes *runt
 	if len(history.deliveryRoutes) == 0 {
 		return absent, false, nil
 	}
-	eventsAtCut, incomplete, err := selectedRouteHistoryEvents(routes, source, graph, ancestor, constructors, []selectedRouteHistoryEvent{history}, instances)
-	if err != nil || incomplete || len(eventsAtCut) != 1 {
+	eventsAtCut, err := selectedRouteHistoryEvents(routes, source, graph, ancestor, constructors, []selectedRouteHistoryEvent{history}, instances)
+	if err != nil || len(eventsAtCut) != 1 {
 		return absent, false, err
 	}
 	event := eventsAtCut[0]
@@ -264,46 +258,39 @@ func selectedRouteHistoryEventEvidence(plan runfork.RunForkPlan, frontier runfor
 	return out
 }
 
-func selectedRouteHistoryEvents(routeTable *runtimebus.RouteTable, selectedSource semanticview.Source, graph runtimepinrouting.CompiledConnectGraph, plan runfork.RunForkPlan, constructors fixedCutConstructionIndex, history []selectedRouteHistoryEvent, instances []runtimeflowidentity.Instance) ([]runfork.RunForkSelectedContractRouteEvent, bool, error) {
+func selectedRouteHistoryEvents(routeTable *runtimebus.RouteTable, selectedSource semanticview.Source, graph runtimepinrouting.CompiledConnectGraph, plan runfork.RunForkPlan, constructors fixedCutConstructionIndex, history []selectedRouteHistoryEvent, instances []runtimeflowidentity.Instance) ([]runfork.RunForkSelectedContractRouteEvent, error) {
 	runID := plan.SourceRunID
 	out := make([]runfork.RunForkSelectedContractRouteEvent, 0, len(history))
-	incomplete := false
 	for _, event := range history {
 		reply, err := plan.HistoricalReplyReturn(event.sourceEventID)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
-		evaluation, err := contractFrontierRouteEvaluation(routeTable, selectedSource, graph, plan, constructors, event.sourceEventID, event.eventName, event.routingSource, instances, reply)
+		evaluation, err := contractFrontierRouteEvaluation(routeTable, selectedSource, graph, plan, constructors, event.sourceEventID, event.eventName, event.routingSource, instances, reply, true)
 		if err != nil {
-			return nil, false, err
-		}
-		eventIncomplete := evaluation.requiresRuntimeResolution
-		incomplete = incomplete || eventIncomplete
-		disposition := runfork.RunForkSelectedContractDispositionEvidenceOnly
-		if eventIncomplete {
-			disposition = runfork.RunForkSelectedContractDispositionFailClosed
+			return nil, err
 		}
 		definitions, err := contractFrontierPubsubDefinitions(routeTable, selectedSource, runID, events.EventType(event.eventName), event.routingSource, instances)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		local, err := contractFrontierRecipients(definitions, events.EventType(event.eventName))
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		recipients, err := forkrecipient.CanonicalSet(append(evaluation.recipients, local...))
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		out = append(out, runfork.RunForkSelectedContractRouteEvent{
 			SourceEventID:            event.sourceEventID,
 			EventName:                event.eventName,
 			DerivedRecipients:        recipients,
 			HistoricalDeliveryRoutes: append([]events.DeliveryRoute(nil), event.deliveryRoutes...),
-			Disposition:              disposition,
+			Disposition:              runfork.RunForkSelectedContractDispositionEvidenceOnly,
 		})
 	}
-	return out, incomplete, nil
+	return out, nil
 }
 
 func selectedRouteHistoryDynamicFlowInstances(source semanticview.Source, plan runfork.RunForkPlan, frontier runfork.RunForkContractFrontierAdmission) ([]string, error) {
@@ -329,15 +316,8 @@ func selectedRouteHistoryDynamicFlowInstances(source semanticview.Source, plan r
 		}
 	}
 	add(plan.ForkPoint.RoutingSource.Route().FlowInstance)
-	for _, item := range plan.PendingWork {
-		paths, err := contractFrontierExactFlowInstances(plan.SourceRunID, item)
-		if err != nil {
-			return nil, err
-		}
-		for _, path := range paths {
-			add(path)
-		}
-	}
+	// Frontier events name every instance of unfinished work. Finished work is
+	// not replayed, so it needs no route proof.
 	for _, event := range frontier.FrontierEvents {
 		for _, path := range event.SourceFlowInstances {
 			add(path)

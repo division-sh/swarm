@@ -334,11 +334,11 @@ func fixedCutConstructorRouteEvidence(source semanticview.Source, routeTable *ru
 		}
 		return absent, false, nil
 	}
-	if err := requireFixedCutConstructorSelector(graph, evidence, selector); err != nil {
+	if declared, err := fixedCutConstructorInputDeclared(graph, evidence, selector); err != nil || !declared {
 		return absent, false, err
 	}
 	event, found := eventsByID[selector.ID()]
-	if !found || event.Disposition == runfork.RunForkSelectedContractDispositionFailClosed {
+	if !found {
 		return absent, false, nil
 	}
 	recipients := fixedCutConstructedRouteEvidence(event, constructor.instance.InstancePath)
@@ -365,9 +365,6 @@ func fixedCutEagerChildRouteEvidence(source semanticview.Source, cut runfork.Run
 	}
 	target := events.RouteIdentity{FlowID: expected.TemplateID, FlowInstance: expected.InstancePath, EntityID: expected.EntityID}
 	for _, event := range history {
-		if event.Disposition != runfork.RunForkSelectedContractDispositionEvidenceOnly {
-			continue
-		}
 		recipients := recipientsAtPath(event)
 		routes, err := fixedCutEagerChildEdge(source, cut, constructors, graph, target, event, recipients)
 		if err != nil {
@@ -411,10 +408,7 @@ func fixedCutEagerChildEdge(source semanticview.Source, cut runfork.RunForkPlan,
 			continue
 		}
 		targets, matched, err := contractFrontierPlanTargets(source, cut, constructors, selected, selector.ID(), selector.RoutingSource(), edge, nil)
-		if err != nil {
-			return nil, err
-		}
-		if !exactTarget || !matched || len(targets) != 1 || targets[0] != target {
+		if err != nil || !exactTarget || !matched || len(targets) != 1 || targets[0] != target {
 			continue
 		}
 		id, err := pinrouting.ConnectPlanIdentity(edge)
@@ -455,21 +449,23 @@ func matchFixedCutEagerChildDeliveries(sourceRun string, recipients []runfork.Ru
 	return true
 }
 
-func requireFixedCutConstructorSelector(graph pinrouting.CompiledConnectGraph, evidence capturedConstructionEvidence, selector events.Event) error {
+// The selected files may no longer have the input that created the instance.
+// Then its creating event proves nothing.
+func fixedCutConstructorInputDeclared(graph pinrouting.CompiledConnectGraph, evidence capturedConstructionEvidence, selector events.Event) (bool, error) {
 	receipt := evidence.Original
 	admission, _ := selector.PayloadAdmission()
 	if receipt.BundleHash != admission.Binding().BundleHash() {
-		return fmt.Errorf("fixed constructor and selector have foreign source bundles")
+		return false, fmt.Errorf("fixed constructor and selector have foreign source bundles")
 	}
 	sourceEvent, err := pinrouting.AdmitSourceEvent(selector.Type(), selector.RoutingSource())
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, receiver := range graph.MatchingSourceEvent(sourceEvent) {
 		endpoint := receiver.ReceiverEndpoint().Readback()
 		if endpoint.FlowID == evidence.Identity.TemplateID && endpoint.LocalEvent == receipt.CreatingInput.Input {
-			return nil
+			return true, nil
 		}
 	}
-	return fmt.Errorf("fixed constructor input differs from selected receiver")
+	return false, nil
 }
