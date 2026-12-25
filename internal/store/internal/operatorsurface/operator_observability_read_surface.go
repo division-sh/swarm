@@ -279,7 +279,32 @@ func (r *ObservabilityPostgres) loadOperatorEventDeliveries(ctx context.Context,
 		item := operatorEventDeliveryFromSnapshot(snapshot)
 		out = append(out, item)
 	}
-	return out, nil
+	return withReplayReplacements(ctx, tx, out)
+}
+
+// A replaced retry has exactly one direct replay on its original route.
+// This is readback of that end, not a search for past replays at startup.
+func withReplayReplacements(ctx context.Context, tx *sql.Tx, deliveries []operatorread.OperatorEventDelivery) ([]operatorread.OperatorEventDelivery, error) {
+	for i := range deliveries {
+		if deliveries[i].ReasonCode != runtimedelivery.ReplayReplaced {
+			continue
+		}
+		err := tx.QueryRowContext(ctx, `
+			SELECT CASE WHEN COUNT(*)=1 THEN MIN(CAST(e.event_id AS TEXT)) ELSE '' END
+			FROM event_deliveries original
+			JOIN events source ON source.event_id=original.event_id
+			JOIN events e ON e.source_event_id=original.event_id AND e.run_id=original.run_id AND e.event_class='replay'
+				AND e.event_name=source.event_name AND e.payload_bytes=source.payload_bytes
+			JOIN event_deliveries replay ON replay.event_id=e.event_id AND replay.route_identity=original.route_identity
+			WHERE original.delivery_id=$1`, deliveries[i].DeliveryID).Scan(&deliveries[i].ReplacementReplayID)
+		if err != nil {
+			return nil, err
+		}
+		if deliveries[i].ReplacementReplayID == "" {
+			return nil, fmt.Errorf("replaced delivery has no unique replay on its original route")
+		}
+	}
+	return deliveries, nil
 }
 
 func operatorEventDeliveryFromSnapshot(snapshot runtimedelivery.Snapshot) operatorread.OperatorEventDelivery {

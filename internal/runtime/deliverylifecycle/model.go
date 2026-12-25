@@ -18,8 +18,9 @@ import (
 )
 
 var (
-	ErrConflict = errors.New("delivery lifecycle conflict")
-	ErrNotFound = errors.New("delivery obligation not found")
+	ErrConflict            = errors.New("delivery lifecycle conflict")
+	ErrReplaySourceChanged = errors.New("original delivery changed before replay could commit")
+	ErrNotFound            = errors.New("delivery obligation not found")
 )
 
 const (
@@ -27,6 +28,12 @@ const (
 	NodeMaxRetries  = 3
 	DefaultLeaseTTL = 5 * time.Minute
 )
+
+// ReplaySourceChanged identifies the locked row that lost the publication race.
+type ReplaySourceChanged struct{ DeliveryID string }
+
+func (e ReplaySourceChanged) Error() string { return ErrReplaySourceChanged.Error() }
+func (e ReplaySourceChanged) Unwrap() error { return ErrReplaySourceChanged }
 
 type SubscriberClass string
 

@@ -57,7 +57,7 @@ func TestEventReplayTargetsExposeOriginalFailureEvidence(t *testing.T) {
 			CreatedAt:      &at,
 		}},
 	}
-	deliveries, subscribers, err := eventReplayTargets(original, nil)
+	deliveries, subscribers, err := eventReplayTargets(original, nil, "")
 	if err != nil {
 		t.Fatalf("eventReplayTargets: %v", err)
 	}

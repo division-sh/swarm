@@ -38,6 +38,7 @@ type eventCommitTxStore interface {
 	LockWorkflowPublicationTx(context.Context, *sql.Tx, runtimebus.PublicationCommand) error
 	RequireActiveSourceTx(context.Context, *sql.Tx, string) (runtimecorrelation.SourceArtifactFact, error)
 	CommitInitialDeliveryObligationsTx(context.Context, *mutationprotocol.Attempt, string, string, []events.DeliveryRoute, runtimedelivery.ExecutionAuthority) ([]runtimedelivery.DurableHandoffProof, error)
+	ReplaceReplayRetriesTx(context.Context, *mutationprotocol.Attempt, []runtimedelivery.Snapshot) error
 	CommitInitialPipelineScopeTx(context.Context, *mutationprotocol.Attempt, string, runtimepipelineobligation.CommittedScope) error
 	CommitInitialPipelineDispositionTx(context.Context, *mutationprotocol.Attempt, string, runtimepipelineobligation.Claim, runtimepipelineobligation.Disposition) error
 	RecordDeadLetterTx(context.Context, *mutationprotocol.Attempt, runtimedeadletters.Record, bool) error
@@ -723,6 +724,11 @@ func commitValidatedPublicationSQL(
 	}
 	if outcome != runtimebus.EventAppendInserted {
 		return runtimebus.CommittedPublication{}, fmt.Errorf("publication commit returned invalid append outcome")
+	}
+	if originals := request.ReplayOriginals(); len(originals) != 0 {
+		if err := store.ReplaceReplayRetriesTx(ctx, attempt, originals); err != nil {
+			return runtimebus.CommittedPublication{}, err
+		}
 	}
 	if request.Event.RunDisposition() == events.AdmittedRunCreateAuthorized {
 		if err := requestStandalonePublicationCompletion(ctx, tx, attempt, store.standaloneCompletionOwner(), request.Event.Event().ID(), request.Event.Event().RunID()); err != nil {

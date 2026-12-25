@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/division-sh/swarm/internal/events"
@@ -13,9 +14,9 @@ import (
 // ReplaySelection freezes a one-to-one selection of an observed event's delivery
 // rows. It cannot be constructed from an arbitrary recipient or route list.
 type ReplaySelection struct {
-	original    events.Event
-	routes      []events.DeliveryRoute
-	deliveryIDs map[events.DeliveryRouteIdentity]string
+	original   events.Event
+	routes     []events.DeliveryRoute
+	deliveries map[events.DeliveryRouteIdentity]runtimedelivery.Snapshot
 }
 
 func SelectReplayDeliveries(original OperatorEventFull, deliveryIDs []string) (ReplaySelection, error) {
@@ -35,7 +36,7 @@ func SelectReplayDeliveries(original OperatorEventFull, deliveryIDs []string) (R
 		rows[id] = row
 	}
 	routes := make([]events.DeliveryRoute, 0, len(deliveryIDs))
-	selectedIDs := make(map[events.DeliveryRouteIdentity]string, len(deliveryIDs))
+	selected := make(map[events.DeliveryRouteIdentity]runtimedelivery.Snapshot, len(deliveryIDs))
 	seen := make(map[string]struct{}, len(deliveryIDs))
 	for _, id := range deliveryIDs {
 		row, found := rows[id]
@@ -55,7 +56,10 @@ func SelectReplayDeliveries(original OperatorEventFull, deliveryIDs []string) (R
 		if err != nil {
 			return ReplaySelection{}, err
 		}
-		selectedIDs[identity] = id
+		selected[identity] = runtimedelivery.Snapshot{
+			DeliveryID: id, EventID: snapshot.ID(), RunID: snapshot.RunID(), RouteIdentity: identity,
+			Status: status, ClaimVersion: row.ClaimVersion,
+		}
 		routes = append(routes, route)
 	}
 	routes = events.NormalizeDeliveryRoutes(routes)
@@ -65,7 +69,18 @@ func SelectReplayDeliveries(original OperatorEventFull, deliveryIDs []string) (R
 	if len(routes) != len(deliveryIDs) {
 		return ReplaySelection{}, fmt.Errorf("replay routes are not one-to-one with original deliveries")
 	}
-	return ReplaySelection{original: snapshot.Clone(), routes: routes, deliveryIDs: selectedIDs}, nil
+	return ReplaySelection{original: snapshot.Clone(), routes: routes, deliveries: selected}, nil
+}
+
+// Originals returns the selected identities and observed claim generations
+// in stable lock order for competing replays.
+func (s ReplaySelection) Originals() []runtimedelivery.Snapshot {
+	out := make([]runtimedelivery.Snapshot, 0, len(s.deliveries))
+	for _, row := range s.deliveries {
+		out = append(out, row)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].DeliveryID < out[j].DeliveryID })
+	return out
 }
 
 func (s ReplaySelection) Empty() bool { return s.original.ID() == "" }
@@ -144,13 +159,17 @@ func (s ReplaySelection) ValidateRecorded(original events.Event, routes []events
 	if !reflect.DeepEqual(want, actual) {
 		return fmt.Errorf("replay original event differs from its native record")
 	}
+	return s.ValidateRoutes(routes)
+}
+
+func (s ReplaySelection) ValidateRoutes(routes []events.DeliveryRoute) error {
 	for _, selected := range s.routes {
 		identity, err := selected.Identity()
 		if err != nil {
 			return err
 		}
-		deliveryID, err := runtimedelivery.DeliveryID(original.ID(), selected)
-		if err != nil || s.deliveryIDs[identity] != deliveryID {
+		deliveryID, err := runtimedelivery.DeliveryID(s.original.ID(), selected)
+		if err != nil || s.deliveries[identity].DeliveryID != deliveryID {
 			return fmt.Errorf("replay source delivery identity differs from its native route")
 		}
 		matches := 0

@@ -11,6 +11,7 @@ import (
 	"github.com/division-sh/swarm/internal/apiidempotency"
 	"github.com/division-sh/swarm/internal/durabledata"
 	"github.com/division-sh/swarm/internal/events"
+	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/providertriggers"
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
 	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
@@ -525,6 +526,7 @@ const (
 // mandatory initial side effects are the delivery manifest, replay scope, and
 // optional failure evidence declared here.
 type CommitPublishRequest struct {
+	recordedReplay      operatorread.ReplaySelection
 	ConnectPlans        []runtimepinrouting.ConnectRoutePlan
 	inbound             *preparedInboundPublication
 	Event               events.AdmittedEvent
@@ -560,7 +562,29 @@ type preparedInboundPublication struct {
 	authorization provideroutput.Authorization
 }
 
+func (r CommitPublishRequest) ReplayOriginals() []runtimedelivery.Snapshot {
+	return r.recordedReplay.Originals()
+}
+
 func (r CommitPublishRequest) ValidatePreparedEvent() error {
+	// The platform audit uses replay lineage but never replaces a delivery.
+	event := r.Event.Event()
+	audit := isReplayAuditEvent(event)
+	if r.Event.Class() == events.EventAdmissionReplay && (!audit || !r.recordedReplay.Empty()) {
+		// The initial replay envelope was validated before route resolution.
+		// The resolved publication must still name that exact parent and routes.
+		if r.recordedReplay.Empty() || r.Event.Event().ParentEventID() != r.recordedReplay.OriginalEventID() {
+			return fmt.Errorf("replay publication changed its original event")
+		}
+		if len(r.DeliveryRoutes) != len(r.recordedReplay.Routes()) {
+			return fmt.Errorf("replay publication changed its selected routes")
+		}
+		if err := r.recordedReplay.ValidateRoutes(r.DeliveryRoutes); err != nil {
+			return err
+		}
+	} else if !r.recordedReplay.Empty() {
+		return fmt.Errorf("original delivery selection requires a replay publication")
+	}
 	if err := r.validateCompletionAwait(); err != nil {
 		return err
 	}
@@ -583,6 +607,10 @@ func (r CommitPublishRequest) ValidatePreparedEvent() error {
 		Settlement:     r.RouteSettlement,
 		DeliveryRoutes: r.DeliveryRoutes,
 	}).Validate()
+}
+
+func isReplayAuditEvent(event events.Event) bool {
+	return event.AdmissionClass() == events.EventAdmissionReplay && event.Type() == "event.replayed" && event.ProducerType() == events.EventProducerPlatform
 }
 
 func (r CommitPublishRequest) validateCompletionAwait() error {

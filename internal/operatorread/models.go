@@ -223,23 +223,24 @@ type OperatorEventFull struct {
 }
 
 type OperatorEventDelivery struct {
-	DeliveryID     string                     `json:"delivery_id"`
-	SubscriberType string                     `json:"subscriber_type"`
-	SubscriberID   string                     `json:"subscriber_id"`
-	Route          events.DeliveryRoute       `json:"-"`
-	Target         OperatorDeliveryTarget     `json:"target"`
-	SessionID      string                     `json:"session_id,omitempty"`
-	Status         string                     `json:"status"`
-	ReasonCode     string                     `json:"reason_code,omitempty"`
-	Failure        *runtimefailures.Envelope  `json:"failure,omitempty"`
-	RetryCount     int                        `json:"retry_count"`
-	RetryScheduled bool                       `json:"retry_scheduled"`
-	Terminal       bool                       `json:"terminal"`
-	CreatedAt      *time.Time                 `json:"created_at,omitempty"`
-	StartedAt      *time.Time                 `json:"started_at,omitempty"`
-	FinishedAt     *time.Time                 `json:"finished_at,omitempty"`
-	DeadLetters    []OperatorDeadLetterRecord `json:"dead_letters,omitempty"`
-	ClaimVersion   int64                      `json:"-"`
+	ReplacementReplayID string                     `json:"-"`
+	DeliveryID          string                     `json:"delivery_id"`
+	SubscriberType      string                     `json:"subscriber_type"`
+	SubscriberID        string                     `json:"subscriber_id"`
+	Route               events.DeliveryRoute       `json:"-"`
+	Target              OperatorDeliveryTarget     `json:"target"`
+	SessionID           string                     `json:"session_id,omitempty"`
+	Status              string                     `json:"status"`
+	ReasonCode          string                     `json:"reason_code,omitempty"`
+	Failure             *runtimefailures.Envelope  `json:"failure,omitempty"`
+	RetryCount          int                        `json:"retry_count"`
+	RetryScheduled      bool                       `json:"retry_scheduled"`
+	Terminal            bool                       `json:"terminal"`
+	CreatedAt           *time.Time                 `json:"created_at,omitempty"`
+	StartedAt           *time.Time                 `json:"started_at,omitempty"`
+	FinishedAt          *time.Time                 `json:"finished_at,omitempty"`
+	DeadLetters         []OperatorDeadLetterRecord `json:"dead_letters,omitempty"`
+	ClaimVersion        int64                      `json:"-"`
 }
 
 type OperatorDeliveryTarget struct {
