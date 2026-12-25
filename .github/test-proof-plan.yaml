@@ -165,6 +165,9 @@ profiles:
     - hitl-releasee2e-burst-2
     - hitl-releasee2e-golden
     - hitl-releasee2e-journeys
+    - hitl-releasee2e-retained-sqlite
+    - hitl-releasee2e-retained-postgres
+    - hitl-releasee2e-retained-postgres-changed
     - hitl-releasee2e-invocation-1
     - hitl-releasee2e-invocation-2
     - hitl-releasee2e-invocation-3
@@ -878,10 +881,36 @@ units:
   hitl-releasee2e-journeys:
     packages:
       - github.com/division-sh/swarm/internal/releasee2e
-    run: '^TestCompiledProcessFullLifecycle.*$'
+    run: '^TestCompiledProcessFullLifecycle(JourneysSQLitePostgres|ModelCallDuration|SQLiteSmoke)$'
     required_children:
       TestCompiledProcessFullLifecycleJourneysSQLitePostgres: [J1-sqlite-graceful, J2-postgres-graceful, J3-sqlite-crash-intrinsic-recover, J4-postgres-crash-intrinsic-recover, J5-sqlite-dev-fresh]
-      TestCompiledProcessFullLifecycleRetainedStateBothStores: [sqlite, postgres]
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
+  hitl-releasee2e-retained-sqlite:
+    packages:
+      - github.com/division-sh/swarm/internal/releasee2e
+    run: '^TestCompiledProcessFullLifecycleRetainedStateSQLite$'
+    required_children:
+      TestCompiledProcessFullLifecycleRetainedStateSQLite: [uninterrupted, graceful, kill, changed_files, open-activity]
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
+  hitl-releasee2e-retained-postgres:
+    packages:
+      - github.com/division-sh/swarm/internal/releasee2e
+    run: '^TestCompiledProcessFullLifecycleRetainedStatePostgres$'
+    required_children:
+      TestCompiledProcessFullLifecycleRetainedStatePostgres: [uninterrupted, graceful, kill, open-activity]
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
+  hitl-releasee2e-retained-postgres-changed:
+    packages:
+      - github.com/division-sh/swarm/internal/releasee2e
+    run: '^TestCompiledProcessFullLifecycleRetainedStatePostgresChangedFiles$'
+    required_children:
+      TestCompiledProcessFullLifecycleRetainedStatePostgresChangedFiles: [uninterrupted, changed_files]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full

@@ -159,14 +159,19 @@ func TestCurrentProofPlansBindActiveRequiredRoots(t *testing.T) {
 			}
 			if profile != ProfileCore {
 				assertNumericTimerInspectionOwnership(t, plan)
-				journeys, err := plan.Unit("hitl-releasee2e-journeys")
-				if err != nil {
-					t.Fatal(err)
-				}
-				const joined = "TestCompiledProcessFullLifecycleRetainedStateBothStores"
-				if profile == ProfileFull && (!unitRequires(journeys, joined) || unitDefers(journeys, joined) || !slices.Equal(journeys.RequiredChildren[joined], []string{"sqlite", "postgres"})) ||
-					profile != ProfileFull && (unitRequires(journeys, joined) || !unitDefers(journeys, joined)) {
-					t.Fatalf("joined retained-state root must execute both stores only in full: %+v", journeys)
+				for id, retained := range map[string]struct {
+					root     string
+					children []string
+				}{
+					"hitl-releasee2e-retained-sqlite":           {"TestCompiledProcessFullLifecycleRetainedStateSQLite", []string{"uninterrupted", "graceful", "kill", "changed_files", "open-activity"}},
+					"hitl-releasee2e-retained-postgres":         {"TestCompiledProcessFullLifecycleRetainedStatePostgres", []string{"uninterrupted", "graceful", "kill", "open-activity"}},
+					"hitl-releasee2e-retained-postgres-changed": {"TestCompiledProcessFullLifecycleRetainedStatePostgresChangedFiles", []string{"uninterrupted", "changed_files"}},
+				} {
+					unit, err := plan.Unit(id)
+					if profile == ProfileFull && (err != nil || !unitRequires(unit, retained.root) || unitDefers(unit, retained.root) || !slices.Equal(unit.RequiredChildren[retained.root], retained.children)) ||
+						profile != ProfileFull && err == nil {
+						t.Fatalf("joined retained-state root %s must execute every arm only in full: %+v %v", retained.root, unit, err)
+					}
 				}
 			}
 		})
