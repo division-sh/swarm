@@ -19,6 +19,19 @@ func (s *EffectSQLiteOwner) CorruptOpenCallFrameForTest(ctx context.Context) err
 	return requireOneCorruptedOpenCall(result, err)
 }
 
+// The open call of this run names another receiver than its agent.
+func (s *EffectPostgresOwner) CorruptOpenCallReceiverForTest(ctx context.Context, runID string) error {
+	result, err := s.backend.ExecContext(ctx, `UPDATE runtime_external_effect_attempts SET origin_subscriber_id='another-agent'
+		WHERE state IN ('authorized','launched','response_observed') AND operation_id IN (SELECT operation_id FROM runtime_external_effect_operations WHERE agent_run_id=$1::uuid)`, runID)
+	return requireOneCorruptedOpenCall(result, err)
+}
+
+func (s *EffectSQLiteOwner) CorruptOpenCallReceiverForTest(ctx context.Context, runID string) error {
+	result, err := s.backend.ExecContext(ctx, `UPDATE runtime_external_effect_attempts SET origin_subscriber_id='another-agent'
+		WHERE state IN ('authorized','launched','response_observed') AND operation_id IN (SELECT operation_id FROM runtime_external_effect_operations WHERE agent_run_id=?)`, runID)
+	return requireOneCorruptedOpenCall(result, err)
+}
+
 func requireOneCorruptedOpenCall(result sql.Result, err error) error {
 	if err != nil {
 		return err
