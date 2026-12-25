@@ -225,11 +225,6 @@ stages:
 		if method == "complete" {
 			publish(n, "order.join")
 			stage(n, "joining")
-			if n == 2 {
-				h.stop(t)
-				h.start(t)
-				stage(n, "joining")
-			}
 			requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
 				"run_id": run, "bundle_hash": hash, "event_name": "order.arrived",
 				"payload":         map[string]any{"key": "same", "member": "one", "value": "ok"},
@@ -247,6 +242,11 @@ stages:
 			completed++
 			if finished != completed {
 				t.Fatalf("batch finished %d times", finished)
+			}
+			if n == 2 {
+				h.stop(t)
+				h.start(t)
+				stage(n, "approved")
 			}
 			continue
 		}
