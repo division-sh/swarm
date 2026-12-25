@@ -806,21 +806,22 @@ func releaseOpenNodeDelivery(node identity.ExecutableNode, evt events.Event, out
 	return runtimepipelineobligation.ReleaseForRetry(open.reason, &failure).RetainStageReceipts(outcome)
 }
 
-// finalNodeDelivery reports a delivery that has its outcome although this
-// attempt's settlement was not acknowledged. Nothing would take it up again, so
-// the stored outcome decides the event; it doesn't acknowledge the settlement.
+// finalNodeDelivery reports a delivery that was given up although this attempt's
+// settlement was not acknowledged. Nothing would take it up again, so the stored
+// failure decides the event. Any other delivery stays unsettled for this attempt,
+// also one stored as delivered: its lost result isn't reported as a success.
 func (pc *PipelineCoordinator) finalNodeDelivery(ctx context.Context, claim runtimedelivery.Claim, recoveryClaim bool, executionErr error) (bool, error) {
 	if claim.Validate() != nil || pc.deliveryRuntime == nil {
 		return false, nil
 	}
 	snapshot, err := pc.deliveryStore.Snapshot(ctx, claim.DeliveryID())
-	if err != nil || !snapshot.Terminal() {
-		return false, nil // Not known to be final: the event is released.
+	if err != nil || snapshot.Status != runtimedelivery.StatusDeadLetter {
+		return false, nil // The event is released.
 	}
 	// A newer claim's stored failure doesn't say whether it was the step's own;
 	// an ordinary run goes on to the siblings as after one.
 	local := snapshot.ClaimVersion != claim.Version() || runtimeengine.NodeLocalFailure(executionErr)
-	if snapshot.Status == runtimedelivery.StatusDeadLetter && deadLetterEndsEvent(ctx, recoveryClaim, local) {
+	if deadLetterEndsEvent(ctx, recoveryClaim, local) {
 		err = fmt.Errorf("workflow node delivery ended as dead_letter: %s", snapshot.ReasonCode)
 		if snapshot.Failure != nil {
 			err = runtimefailures.FromEnvelope(*snapshot.Failure)
