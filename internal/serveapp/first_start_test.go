@@ -239,8 +239,8 @@ func TestServedFirstStartAttachesItsFlowsAloneBothStores(t *testing.T) {
 				s.requireAnswers()
 				// Nobody but the loop attaches the new sub-flow before the webhook repeats the message.
 				refused, attached := store.refuseNext()
-				if status, receipt := s.post("shop", "chat-1", "ada"); status != http.StatusServiceUnavailable {
-					t.Fatalf("message whose sub-flow could not be attached: status=%d %s", status, receipt)
+				if status, receipt := s.post("shop", "chat-1", "ada"); status != http.StatusAccepted {
+					t.Fatalf("message whose sub-flow is attached later: status=%d %s", status, receipt)
 				}
 				for _, done := range []chan struct{}{refused, attached} {
 					select {

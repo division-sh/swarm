@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
 	"github.com/division-sh/swarm/internal/runtime/core/flowidentity"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
@@ -114,6 +115,30 @@ func (am *AgentManager) awaitsCommittedAttachment(ctx context.Context, identity 
 		return true, nil
 	}
 	return false, fmt.Errorf("the stored plan of %s has no agent %s", row.InstancePath, identity.Description())
+}
+
+// inboundAttachmentRetries reports that the attachment that failed for a stored
+// webhook is tried again by this server: its message is accepted, not refused.
+// Its steps don't need the attachment, and its agents' deliveries wait for it.
+func (am *AgentManager) inboundAttachmentRetries(ctx context.Context, plan pipeline.DynamicFlowRuntimeReadinessPlan, cause error) bool {
+	ownerCtx, _, running := am.lifecycle.runSnapshot()
+	if !running || ownerCtx == nil || ownerCtx.Err() != nil || am.bus == nil ||
+		!bus.ChecksInboundAttachment(ctx, plan.RunID) || bus.OnlyPausedInboundAttachment(ctx, plan.RunID, cause) {
+		return false
+	}
+	row, found, err := am.workflowInstances.LoadDynamicFlowRuntimeReadiness(ctx, plan.RunID, plan.Identity.Route())
+	if err != nil || !found || !row.Pending() {
+		return false
+	}
+	source, err := am.dynamicFlowRuntimeReadinessSource(ctx)
+	if err != nil || !row.OwningRunSource.Matches(source.fact) || validateDynamicFlowRuntimeReadinessCallbackSource(row.Plan, source) != nil {
+		return false
+	}
+	_ = am.bus.LogRuntime(ctx, pipeline.RuntimeLogEntry{
+		Level: "error", Component: "agent-manager", Action: "inbound_flow_attachment_failed",
+		Failure: failureEnvelope(cause, "agent-manager", "attach_inbound_flow"),
+	})
+	return true
 }
 
 // An observed attachment proves its exact installing census, including whether

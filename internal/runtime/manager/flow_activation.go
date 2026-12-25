@@ -193,6 +193,9 @@ func (am *AgentManager) FinalizeCommittedFlowInstanceActivation(
 	}
 	if err != nil {
 		am.signalDynamicFlowRuntimeReadiness()
+		if !committed.StartedOver && am.inboundAttachmentRetries(ctx, plan.Readiness, err) {
+			return nil
+		}
 	}
 	return err
 }
