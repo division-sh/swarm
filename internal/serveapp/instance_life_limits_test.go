@@ -81,6 +81,7 @@ stages:
     advances_to: sending
   worker_send_message.succeeded: {advances_to: approved}
   worker_send_message.revision_requested: {}
+  batch.finished: {guard: true}
   order.join:
     data_accumulation:
       writes: [{source_field: members, target_field: members}]
@@ -144,8 +145,27 @@ stages:
 			"idempotency_key": fmt.Sprintf("life-%d", life),
 		})
 	}
+	reply := func(card string, update int, text bool) {
+		t.Helper()
+		message := waitChannelAnchorObservedReceipt(t, openChannelAnchorObservation(t, h), card)
+		token, found := telegramCallbackToken(h.provider.Delivery(message-1), "Approve")
+		if !found {
+			t.Fatal("no approval control")
+		}
+		from, chat := map[string]any{"id": 7000}, map[string]any{"id": 1001, "type": "private"}
+		payload := map[string]any{"update_id": update}
+		if text {
+			payload["message"] = map[string]any{"message_id": update, "from": from, "chat": chat,
+				"text": "approve", "reply_to_message": map[string]any{"message_id": message}}
+		} else {
+			payload["callback_query"] = map[string]any{"id": fmt.Sprintf("%s-%d", card, update), "from": from, "data": token,
+				"message": map[string]any{"message_id": message, "chat": chat}}
+		}
+		callback, signing, _ := h.provider.Registration()
+		postChannelTelegramOperatorUpdate(t, callback, signing, payload)
+	}
 	var stale string
-	for life, method := range []string{"expire", "button", "text", "cli", "reject", "emit", "node", "complete", "join", "call"} {
+	for life, method := range []string{"expire", "button", "text", "cli", "reject", "emit", "node", "complete", "join", "call", "expire", "reject", "expire", "cli"} {
 		n := int64(life + 1)
 		if method == "complete" {
 			publish(n, "order.join")
@@ -153,7 +173,7 @@ stages:
 			requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
 				"run_id": run, "bundle_hash": hash, "event_name": "order.arrived",
 				"payload":         map[string]any{"key": "same", "member": "one", "value": "ok"},
-				"idempotency_key": "arrived",
+				"idempotency_key": fmt.Sprintf("arrived-%d", n),
 			})
 			stage(n, "approved")
 			var page operatorread.OperatorEventListResult
@@ -182,6 +202,7 @@ stages:
 		path := stage(n, current)
 		card := waitChannelPublicCard(t, h, run, kind, path)
 		if method == "expire" {
+			waitChannelAnchorObservedReceipt(t, openChannelAnchorObservation(t, h), card)
 			stage(n, "timedout")
 			stale = card
 			continue
@@ -193,28 +214,31 @@ stages:
 			if output := registeredChannelMailboxCLI(t, h, false, "decide", stale, "approve"); !strings.Contains(output, "MAILBOX_CARD_SUPERSEDED") {
 				t.Fatalf("old card: %s", output)
 			}
+			_, start := h.provider.Counts()
+			reply(stale, 3310900, false)
+			reply(stale, 3310901, true)
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				_, end := h.provider.Counts()
+				answers := 0
+				for i := start; i < end; i++ {
+					if h.provider.Delivery(i)["text"] == decisioncard.SupersededMessage("") {
+						answers++
+					}
+				}
+				if answers == 2 {
+					break
+				}
+				if answers > 2 || time.Now().After(deadline) {
+					t.Fatalf("old button and quoted answer: %d explanations", answers)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
 			stage(n, "review")
 		}
 		switch method {
 		case "button", "text", "call":
-			reader := openChannelAnchorObservation(t, h)
-			message := waitChannelAnchorObservedReceipt(t, reader, card)
-			token, found := telegramCallbackToken(h.provider.Delivery(message-1), "Approve")
-			if !found {
-				t.Fatal("no approval control")
-			}
-			from, chat := map[string]any{"id": 7000}, map[string]any{"id": 1001, "type": "private"}
-			update := 3310000 + life
-			payload := map[string]any{"update_id": update}
-			if method != "text" {
-				payload["callback_query"] = map[string]any{"id": card, "from": from, "data": token,
-					"message": map[string]any{"message_id": message, "chat": chat}}
-			} else {
-				payload["message"] = map[string]any{"message_id": update, "from": from, "chat": chat,
-					"text": "approve", "reply_to_message": map[string]any{"message_id": message}}
-			}
-			callback, signing, _ := h.provider.Registration()
-			postChannelTelegramOperatorUpdate(t, callback, signing, payload)
+			reply(card, 3311000+life, method == "text")
 			waitChannelAnchorPublicApproval(t, h, card)
 		case "cli":
 			decideRegisteredAnchorCLI(t, h, card, false)
