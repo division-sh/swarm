@@ -87,8 +87,9 @@ ack: {mode: durable_before_dispatch}
 			if !ok {
 				t.Fatal("publication component fixture requires its exact source scope")
 			}
+			// This fixture names the raw webhook output "message"; it is not an authored declaration.
 			lease, err := store.(testAuthorActivityCatalogRegistrar).RegisterAuthorActivityEventCatalog(scope,
-				[]runtimeauthoractivity.EventDescriptor{{EventType: "inbound.whatsapp.message", Disposition: runtimeauthoractivity.StoryAuthored}})
+				[]runtimeauthoractivity.EventDescriptor{{EventType: "inbound.whatsapp.message", Disposition: runtimeauthoractivity.StoryDifferent}})
 			if err != nil {
 				t.Fatal(err)
 			}
