@@ -10,6 +10,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorread"
+	render "github.com/division-sh/swarm/internal/runtime/channeldelivery"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
 	"github.com/division-sh/swarm/internal/servedparity"
 )
@@ -193,6 +194,15 @@ stages:
 		t.Helper()
 		_, start := h.provider.Counts()
 		reply(card, update, text)
+		reader := openChannelAnchorObservation(t, h)
+		intent := render.IntentObservationQuery{Kind: render.IntentAction, Provider: "telegram",
+			InterfaceKey: h.registration.Interface.Key(), ProviderEventID: channelFixtureProviderEventID(t, fmt.Sprint(update))}
+		if text {
+			intent.Kind = render.IntentText
+			waitTextReplyIntent(t, reader, intent, "control")
+			intent.Kind = render.IntentAction
+		}
+		waitTextReplyIntent(t, reader, intent, string(render.ActionStale))
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			_, end := h.provider.Counts()
@@ -219,13 +229,16 @@ stages:
 		publish(1, "order.close")
 		stage(1, "approved")
 		publish(2, "order.review")
-		stage(2, "review")
+		current := waitChannelPublicCard(t, h, run, decisioncard.AnchorKindStageGate, stage(2, "review"))
 		for i, quoted := range []bool{false, true} {
 			if card := readRegisteredChannelCard(t, h, proposal); card.Status != decisioncard.StatusPending || card.DecisionEventID != "" {
 				t.Fatalf("proposal changed before old answer: %+v", card)
 			}
 			requireRefusal(proposal, 3310800+i, quoted)
 			stage(2, "review")
+			if card := readRegisteredChannelCard(t, h, current); card.Status != decisioncard.StatusPending || card.DecisionEventID != "" {
+				t.Fatalf("old answer decided the new card: %+v", card)
+			}
 		}
 		if card := readRegisteredChannelCard(t, h, proposal); card.Status != decisioncard.StatusPending || card.DecisionEventID != "" {
 			t.Fatalf("old answer decided a proposal: %+v", card)
