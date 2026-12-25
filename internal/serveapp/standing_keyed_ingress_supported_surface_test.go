@@ -330,6 +330,7 @@ func a9SignedRawIngress(ctx context.Context, endpoint, secret, body string) (int
 	_, _ = io.WriteString(mac, body)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	request.Header.Set("X-Telegram-Bot-Api-Secret-Token", secret)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return 0, nil, err

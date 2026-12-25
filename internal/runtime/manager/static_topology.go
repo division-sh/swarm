@@ -100,19 +100,19 @@ func (am *AgentManager) FinalizeCommittedAgentReadiness(ctx context.Context, eve
 			}
 			continue
 		}
-		if err := am.finalizeExecutableCommittedAgent(ctx, identity, state, readiness.State.Phase); err != nil {
+		if err := am.finalizeExecutableCommittedAgent(ctx, identity, route.Target.Route().EntityID, state, readiness.State.Phase); err != nil {
 			return err
 		}
 	}
 	return refusal
 }
 
-func (am *AgentManager) finalizeExecutableCommittedAgent(ctx context.Context, identity runtimeagentidentity.Identity, state committedRouteState, phase AgentLifecyclePhase) error {
+func (am *AgentManager) finalizeExecutableCommittedAgent(ctx context.Context, identity runtimeagentidentity.Identity, entityID string, state committedRouteState, phase AgentLifecyclePhase) error {
 	switch state {
 	case committedRouteReady:
 		return nil
 	case committedRouteAbsent:
-		if err := am.finalizeAbsentCommittedAgentReadiness(ctx, identity); err != nil {
+		if err := am.finalizeAbsentCommittedAgentReadiness(ctx, identity, entityID); err != nil {
 			return err
 		}
 	case committedRouteLaunching, committedRouteRetiring:
@@ -126,7 +126,7 @@ func (am *AgentManager) finalizeExecutableCommittedAgent(ctx context.Context, id
 	return nil
 }
 
-func (am *AgentManager) finalizeAbsentCommittedAgentReadiness(ctx context.Context, identity runtimeagentidentity.Identity) error {
+func (am *AgentManager) finalizeAbsentCommittedAgentReadiness(ctx context.Context, identity runtimeagentidentity.Identity, entityID string) error {
 	observed, planned, err := am.observeCommittedAgentAttachment(ctx, identity)
 	if err != nil {
 		return fmt.Errorf("inspect committed agent %s attachment: %w", identity.Description(), err)
@@ -141,7 +141,14 @@ func (am *AgentManager) finalizeAbsentCommittedAgentReadiness(ctx context.Contex
 	case runtimeLifecycleShuttingDown, runtimeLifecycleResetting:
 		return errRuntimeShuttingDown
 	}
-	return am.attachContinuedForkAgent(ctx, identity)
+	if err := am.attachContinuedForkAgent(ctx, identity); err != nil {
+		return err
+	}
+	awaits, err := am.awaitsCommittedAttachment(ctx, identity, entityID)
+	if err != nil || !awaits {
+		return err
+	}
+	return fmt.Errorf("agent %s: %w", identity.Description(), runtimebus.ErrCommittedAgentRouteTransition)
 }
 
 func (am *AgentManager) committedRouteFinalizeError(ctx context.Context, identity runtimeagentidentity.Identity, cause error) error {

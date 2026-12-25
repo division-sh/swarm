@@ -537,6 +537,9 @@ func (g *InboundGateway) handleResolvedWebhook(w http.ResponseWriter, r *http.Re
 	prepared, err = g.bus.ApplyInboundDeliveryCommit(handoffCtx, batchPlan, commitResult.Publications)
 	if err != nil {
 		_ = g.bus.AbandonInboundDeliveryPlan(context.WithoutCancel(pubCtx), batchPlan)
+		if _, typed := runtimefailures.As(err); !typed {
+			err = runtimefailures.Wrap(runtimefailures.ClassInternalFailure, "invalid_commit_evidence", "inbound-gateway", "apply_commit", map[string]any{"reason": err.Error()}, err)
+		}
 		err = errors.Join(commitErr, err)
 		if g.logger != nil {
 			handleRuntimeLogPersistenceError("inbound-gateway", "invalid_commit_evidence", g.logger.Error(requestCtx, "inbound-gateway", "invalid_commit_evidence", map[string]any{

@@ -82,6 +82,40 @@ func (am *AgentManager) attachContinuedForkAgent(ctx context.Context, identity a
 	return am.reconcileDynamicFlowRuntimeReadiness(ctx, identity.RunID, row.InstancePath)
 }
 
+// awaitsCommittedAttachment reports that the stored plan of the agent's flow
+// instance has the agent, and that its attachment has not begun or will be tried
+// again. The agent's new route then wakes the deliveries that wait for it.
+func (am *AgentManager) awaitsCommittedAttachment(ctx context.Context, identity agentidentity.Identity, entityID string) (bool, error) {
+	ownerCtx, _, running := am.lifecycle.runSnapshot()
+	if !running || ownerCtx == nil || ownerCtx.Err() != nil || am.workflowInstances == nil || identity.Name.Source != agentidentity.NameSourceDeclared {
+		return false, nil
+	}
+	row, found, err := am.workflowInstances.LoadDynamicFlowRuntimeReadiness(ctx, identity.RunID, agentReadinessRoute(identity))
+	if err != nil || !found || !row.Pending() || row.Phase.Includes(pipeline.FlowAttachmentAgentsRegistered) {
+		return false, err
+	}
+	source, err := am.dynamicFlowRuntimeReadinessSource(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !row.OwningRunSource.Matches(source.fact) {
+		return false, fmt.Errorf("the run of agent %s belongs to another source than this server", identity.Description())
+	}
+	if err := validateDynamicFlowRuntimeReadinessCallbackSource(row.Plan, source); err != nil {
+		return false, fmt.Errorf("the stored plan of %s doesn't fit this server: %w", row.InstancePath, err)
+	}
+	for _, agent := range row.Plan.Agents {
+		if agent.Identity != identity {
+			continue
+		}
+		if agent.EntityID != entityID {
+			return false, fmt.Errorf("the stored plan of %s has agent %s for entity %q, the message for %q", row.InstancePath, identity.Description(), agent.EntityID, entityID)
+		}
+		return true, nil
+	}
+	return false, fmt.Errorf("the stored plan of %s has no agent %s", row.InstancePath, identity.Description())
+}
+
 // An observed attachment proves its exact installing census, including whether
 // it owns this actor. Missing observation proves neither membership nor absence.
 func (am *AgentManager) observeCommittedAgentAttachment(ctx context.Context, identity agentidentity.Identity) (observed, planned bool, err error) {

@@ -4,19 +4,21 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/division-sh/swarm/internal/events"
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/runtime/core/agentidentity"
+	"github.com/division-sh/swarm/internal/runtime/correlation"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 )
 
 func TestCommittedAgentAttachmentRequiresExactAcceptedOwner(t *testing.T) {
 	for _, fault := range []string{"accepted", "planned", "agents_registered", "ready", "retired", "aborted", "superseded", "terminal",
-		"missing_row", "wrong_hash", "wrong_attempt", "missing_actor", "wrong_generation", "no_executor", "executor_completed",
+		"foreign_source", "foreign_plan", "foreign_entity", "missing_row", "wrong_hash", "wrong_attempt", "missing_actor", "wrong_generation", "no_executor", "executor_completed",
 		"executor_retiring", "missing_executor_receipt", "foreign_executor_receipt", "successor", "pending_admission", "retiring_owner", "completed_owner", "stopped_generation", "canceled_generation", "missing_workflow_owner", "shutting_down", "resetting"} {
 		t.Run(fault, func(t *testing.T) {
 			instances := &flowActivationTestInstanceStore{}
@@ -54,7 +56,32 @@ func TestCommittedAgentAttachmentRequiresExactAcceptedOwner(t *testing.T) {
 				t.Fatal(err)
 			}
 			identity := row.Plan.Agents[0].Identity
+			route := events.DeliveryRoute{Recipient: events.MustAgentDeliveryRecipient(identity.AgentID()), AgentIdentity: identity}
+			actor := events.RouteIdentity{FlowID: req.Instance.TemplateID, FlowInstance: row.InstancePath, EntityID: row.Plan.Agents[0].EntityID}
+			if actor.EntityID == "" {
+				route.Target = events.MustEntitylessReceiverTarget(actor)
+			} else {
+				route.Target = events.MustExistingEntityTarget(actor)
+			}
+			// Attached later by another try of the same server, so the message waits.
+			waits := false
 			switch fault {
+			case "accepted", "planned", "retired", "aborted", "superseded", "no_executor", "executor_completed", "executor_retiring",
+				"successor", "pending_admission", "retiring_owner", "completed_owner", "missing_executor_receipt", "foreign_executor_receipt":
+				waits = true
+			}
+			switch fault {
+			case "foreign_source":
+				delete(am.dynamicFlowReadinessAttempts, key)
+				row.OwningRunSource = correlation.SourceArtifactFact{}
+			case "foreign_plan":
+				// The run is on this server's source, its stored plan is not.
+				delete(am.dynamicFlowReadinessAttempts, key)
+				row.Plan.BundleHash = "bundle-v2:sha256:" + strings.Repeat("b", 64)
+			case "foreign_entity":
+				delete(am.dynamicFlowReadinessAttempts, key)
+				actor.EntityID = "another-entity"
+				route.Target = events.MustExistingEntityTarget(actor)
 			case "planned", "retired", "aborted", "superseded":
 				row.AttemptState = fault
 			case "agents_registered":
@@ -78,6 +105,7 @@ func TestCommittedAgentAttachmentRequiresExactAcceptedOwner(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				route.Recipient, route.AgentIdentity = events.MustAgentDeliveryRecipient(identity.AgentID()), identity
 			case "wrong_generation":
 				old := am.lifecycle.persistence().(*flowActivationTestGenerationStore)
 				next := *old
@@ -135,7 +163,7 @@ func TestCommittedAgentAttachmentRequiresExactAcceptedOwner(t *testing.T) {
 				am.lifecycle.executionPublishMu.Lock()
 				result := make(chan error, 1)
 				go func() {
-					result <- am.FinalizeCommittedAgentReadiness(bounded, req.TriggerEvent, []events.DeliveryRoute{{Recipient: events.MustAgentDeliveryRecipient(identity.AgentID()), AgentIdentity: identity}})
+					result <- am.FinalizeCommittedAgentReadiness(bounded, req.TriggerEvent, []events.DeliveryRoute{route})
 				}()
 				select {
 				case err = <-result:
@@ -146,11 +174,11 @@ func TestCommittedAgentAttachmentRequiresExactAcceptedOwner(t *testing.T) {
 					t.Fatal("exact attachment observation waited for a candidate publication")
 				}
 			} else {
-				err = am.FinalizeCommittedAgentReadiness(ctx, req.TriggerEvent, []events.DeliveryRoute{{Recipient: events.MustAgentDeliveryRecipient(identity.AgentID()), AgentIdentity: identity}})
+				err = am.FinalizeCommittedAgentReadiness(ctx, req.TriggerEvent, []events.DeliveryRoute{route})
 			}
-			if fault == "accepted" {
+			if waits {
 				if !errors.Is(err, runtimebus.ErrCommittedAgentRouteTransition) {
-					t.Fatalf("accepted installing owner: %v", err)
+					t.Fatalf("%s does not wait for the attachment: %v", fault, err)
 				}
 			} else if err == nil || errors.Is(err, runtimebus.ErrCommittedAgentRouteTransition) {
 				t.Fatalf("%s borrowed attachment wake: %v", fault, err)
