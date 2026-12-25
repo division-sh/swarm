@@ -189,6 +189,9 @@ func TestA2SameBusinessCommitTransitionArmAndPublicationOnBothStores(t *testing.
 				t.Fatalf("real arrival did not contribute exactly once after the transition: revision=%d initial=%d state=%s arm=%#v", final.Revision, initial.Revision, final.CurrentState, arm)
 			}
 			deadline := exactJoinPendingSchedule(t, selected, ctx, arm)
+			if err := genericschedule.ValidateWorkflowJoinScheduleRelation(arm, deadline); err != nil {
+				t.Fatalf("committed deadline disagrees with its stored arm: %v", err)
+			}
 			deadlineHash, err := deadline.Command.ImmutableHash()
 			if err != nil {
 				t.Fatal(err)
