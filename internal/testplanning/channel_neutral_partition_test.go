@@ -21,7 +21,7 @@ func TestChannelNeutralSplitRetainsCompleteProofEnvelopes(t *testing.T) {
 		if id == "serveapp-channel-neutral" {
 			want.RequiredChildren = map[string][]string{
 				"TestProviderSelectedRootStandingBootBothStores": {"default_sqlite", "explicit_postgres"},
-				"TestInstanceLifeResetPublicJourneyBothStores":   {"default_sqlite", "explicit_postgres"},
+				"TestInstanceLifeResetPublicJourneyBothStores":   {"default_sqlite/limits_and_decisions", "explicit_postgres/limits_and_decisions"},
 			}
 		}
 		if !reflect.DeepEqual(policy.Units[id], want) {

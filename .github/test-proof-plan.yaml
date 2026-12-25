@@ -839,6 +839,7 @@ units:
       TestHistoricalHumanTaskFollowsPublicForkBothStores: [sqlite, postgres]
       TestOverdueHumanTaskFollowsHistoricalForkBothStores: [sqlite, postgres]
       TestSessionTakeoverPreservesNewMessagesBothStores: [sqlite, postgres]
+      TestStageEntryLimitsBothStores: [sqlite/run, sqlite/all, sqlite/down, sqlite/fork, postgres/run, postgres/all, postgres/down, postgres/fork]
       TestStandingRootTreePublicRestartAndResetBothStores: [sqlite, postgres]
       TestStandingBlockedFeedAllowsSourceChangeBothStores: [sqlite, postgres]
     count_mode: count-1
@@ -979,7 +980,7 @@ units:
     run: '^Test(Channel(TextReply.*|OptionalCapabilities.*|CollidingCaption.*|PageOracle.*)|Prov.*|InstanceLifeResetPublicJourneyBothStores)$'
     required_children:
       TestProviderSelectedRootStandingBootBothStores: [default_sqlite, explicit_postgres]
-      TestInstanceLifeResetPublicJourneyBothStores: [default_sqlite, explicit_postgres]
+      TestInstanceLifeResetPublicJourneyBothStores: [default_sqlite/limits_and_decisions, explicit_postgres/limits_and_decisions]
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
