@@ -114,7 +114,11 @@ func replayCommittedInstanceLifeRestart(ctx context.Context, tx *sql.Tx, attempt
 			return err == nil, lifecycle, restarted, err
 		}
 	}
-	return false, empty, nil, pipeline.InstanceRestarted(record.Identity, plan.Restart.Life, currentLife)
+	// Another publication began the next life first. This one only names the
+	// receiver, so it may be planned once more against that life.
+	return false, empty, nil, &pipeline.FlowInstanceActivationConflict{
+		Owner: record.Identity, Cause: pipeline.InstanceRestarted(record.Identity, plan.Restart.Life, currentLife),
+	}
 }
 
 func committedInstanceLifeRestartEqual(ctx context.Context, tx *sql.Tx, record pipeline.FlowInstanceActivationRecord, lifecycle *pipeline.WorkflowLifecycleMutationPlan) (bool, error) {
