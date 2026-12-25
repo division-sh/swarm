@@ -39,6 +39,7 @@ type Harness struct {
 	Settlements           map[string]runtimeeffects.Settlement
 	Completions           map[string]runtimeeffects.CompletionSettlement
 	ProjectedSpend        int
+	TurnAdapterUnknown    bool
 }
 
 func New() *Harness {
@@ -298,6 +299,14 @@ func (h *Harness) ProjectCommittedCompletionSpend(context.Context, runtimeeffect
 	h.mu.Lock()
 	h.ProjectedSpend++
 	h.mu.Unlock()
+}
+
+// SessionTurnAdapter gives every turn before the test to Claude Code, unless the test forgets its provider.
+func (h *Harness) SessionTurnAdapter(context.Context, string, int) (string, error) {
+	if h.TurnAdapterUnknown {
+		return "", nil
+	}
+	return "claude_cli", nil
 }
 
 func (h *Harness) CompletionCount() int {

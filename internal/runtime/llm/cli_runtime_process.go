@@ -226,6 +226,8 @@ type claudeCompletionAttemptFailure struct {
 	operation string
 	evidence  map[string]any
 	usage     *runtimeeffects.CompletionUsage
+	// promptTooLong is set only by Claude Code's own result.
+	promptTooLong bool
 }
 
 func retainClaudeFailureObservations(err error, raw []byte) error {
@@ -233,6 +235,7 @@ func retainClaudeFailureObservations(err error, raw []byte) error {
 		usage, _ := claudeCompletionUsageFromRaw(raw)
 		owned := usage.Clone()
 		failure.usage = &owned
+		failure.promptTooLong = claudeSaidPromptTooLong(raw)
 	}
 	return err
 }

@@ -193,6 +193,7 @@ type effectOwnerMethods interface {
 	LoadContextCompaction(ctx context.Context, identity agentmemory.Identity, prepared llm.ContextCompactionPreparation) (llm.ContextCompactionResult, bool, error)
 	LoadProviderCallResume(ctx context.Context, req effects.CompletionContinuationRequest) (effects.ProviderCallRecovery, bool, error)
 	MarkExternalAttemptLaunched(ctx context.Context, attempt effects.Attempt, now time.Time) (effects.ExternalAttemptLaunch, error)
+	SessionTurnAdapter(ctx context.Context, session string, turn int) (string, error)
 	MarkExternalAttemptResponseObserved(ctx context.Context, attempt effects.Attempt, evidence map[string]any, now time.Time) error
 	ProjectCompletionConversation(ctx context.Context, attempt effects.Attempt, projection effects.CompletionConversationProjection) error
 	ReconcileChannelOnboardingEffectOutcomes(ctx context.Context, onboardingOperationID string, now time.Time) ([]effects.ChannelOnboardingEffectOutcome, error)

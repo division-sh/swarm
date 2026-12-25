@@ -22,6 +22,7 @@ func TestClaudeContinuationAdmissionPrecedence(t *testing.T) {
 	}{
 		{"empty_prompt_before_missing_head", "  ", "empty_agent_prompt", 1, 1},
 		{"missing_confirmed_head", "hello", "claude_provider_head_missing", 1, 0},
+		{"unknown_provider_of_last_turn", "hello", "claude_provider_head_missing", 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			harness := effecttest.New()
@@ -40,8 +41,14 @@ func TestClaudeContinuationAdmissionPrecedence(t *testing.T) {
 			ctx = managedProviderTestContext(t, ctx, runtime, session, nil)
 			managed := managedProviderCallForEffectTest(t, ctx)
 			session.TurnCount = tc.turns
+			var resolved resolvedMemoryExecution
+			if tc.name == "unknown_provider_of_last_turn" {
+				// The head is there, but the store doesn't say that the last turn was Claude Code's.
+				harness.TurnAdapterUnknown, session.ProviderSessionID, resolved.Plan = true, "older-head", testMemory()
+				runtime.completionController = liveTestCompletionController(harness, harness, harness, harness)
+			}
 			var lease *sessions.Lease
-			response, err := runtime.continueClaudeTurn(ctx, session, Message{Content: tc.prompt}, managed, actor, "", resolvedMemoryExecution{}, &lease)
+			response, err := runtime.continueClaudeTurn(ctx, session, Message{Content: tc.prompt}, managed, actor, "", resolved, &lease)
 			if response != nil || err == nil || !strings.Contains(err.Error(), tc.want) || session.ParseFailures != tc.failures {
 				t.Fatalf("response=%+v err=%v parse failures=%d", response, err, session.ParseFailures)
 			}

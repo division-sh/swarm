@@ -54,6 +54,27 @@ func ReplaceServedActivityFixtureDecisionForTest(ctx context.Context, backend, l
 	})
 }
 
+// RemoveServedClaudeHeadForTest loses Claude Code's session number of the one conversation that has it.
+func RemoveServedClaudeHeadForTest(ctx context.Context, backend, location, runID, number string) error {
+	if !validServedActivityFixtureID(runID) || !validServedActivityFixtureID(number) {
+		return fmt.Errorf("Claude session proof requires its exact run ID and session number")
+	}
+	without, head := `json_remove(runtime_state,'$.provider_session_id')`, `json_extract(runtime_state,'$.provider_session_id')`
+	if backend == "postgres" {
+		without, head = `runtime_state - 'provider_session_id'`, `runtime_state->>'provider_session_id'`
+	}
+	return withServedActivityFixtureStore(backend, location, func(db *sql.DB) error {
+		result, err := db.ExecContext(ctx, `UPDATE agent_sessions SET runtime_state=`+without+` WHERE run_id=$1 AND status='active' AND `+head+`=$2`, runID, number)
+		if err != nil {
+			return err
+		}
+		if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+			return fmt.Errorf("lose exactly one session number, changed=%d: %v", changed, err)
+		}
+		return nil
+	})
+}
+
 func validServedActivityFixtureID(id string) bool {
 	value, err := uuid.Parse(id)
 	return err == nil && value != uuid.Nil && value.String() == id

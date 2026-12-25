@@ -137,7 +137,7 @@ func TestCompletion2270CLIExitRetainsEvidence(t *testing.T) {
 			}
 			session := &Session{ID: target.SessionID, AgentID: target.AgentID, Memory: target.Memory, MemoryIdentity: target.AgentIdentity.Normalize()}
 			var lease *sessions.Lease
-			_ = rt.failClaudeContinuation(harness.CompletionContext("failure"), session, resolvedMemoryExecution{}, &lease, dispatch, target.ID, profile, []byte(`{}`), time.Millisecond, err)
+			_ = rt.failClaudeContinuation(harness.CompletionContext("failure"), session, resolvedMemoryExecution{}, &lease, dispatch, target.ID, profile, []byte(`{}`), time.Millisecond, false, err)
 			settlements := harness.CompletionSettlementsForAdapter("claude_cli")
 			if len(settlements) != 1 || settlements[0].Settlement.State != runtimeeffects.StateOutcomeUncertain {
 				t.Fatalf("original failure/settlement was lost: %+v", settlements)
@@ -219,7 +219,7 @@ func TestCompletion2270CLIFailureHandoffBoundaries(t *testing.T) {
 				target := handle.Attempt().Authority.Target
 				session := &Session{ID: target.SessionID, AgentID: target.AgentID, Memory: target.Memory, MemoryIdentity: target.AgentIdentity.Normalize()}
 				var lease *sessions.Lease
-				_ = rt.failClaudeContinuation(harness.CompletionContext("failure"), session, resolvedMemoryExecution{}, &lease, dispatch, target.ID, profile, []byte(`{}`), time.Millisecond, err)
+				_ = rt.failClaudeContinuation(harness.CompletionContext("failure"), session, resolvedMemoryExecution{}, &lease, dispatch, target.ID, profile, []byte(`{}`), time.Millisecond, false, err)
 				settlements := harness.CompletionSettlementsForAdapter("claude_cli")
 				if len(settlements) != 1 || settlements[0].Settlement.State != runtimeeffects.StateOutcomeUncertain || settlements[0].Usage.ResolvedModel != "served-on-error" || settlements[0].Usage.ProviderReportedCostUSD == nil || *settlements[0].Usage.ProviderReportedCostUSD != 0.3 || settlements[0].ProviderHead != nil || session.ProviderSessionID != "" {
 					t.Fatalf("failure boundary discarded evidence or adopted success: %+v, %v", settlements, err)

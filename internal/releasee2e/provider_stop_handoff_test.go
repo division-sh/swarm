@@ -757,6 +757,18 @@ func blockStoppedNumericFeed(t *testing.T, store goldenStoreSelection, checkpoin
 	}
 }
 
+// Lose Claude Code's session number only while the real server is down.
+func removeStoppedClaudeHead(t *testing.T, store goldenStoreSelection, run, number string) {
+	t.Helper()
+	location := store.inspectionSQLitePath
+	if store.name == "postgres" {
+		location = store.inspectionPostgresDSN
+	}
+	if err := storetest.RemoveServedClaudeHead(t.Context(), store.name, location, run, number); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func openProviderCrashInspection(t *testing.T, backend, base string, document map[string]any, env []string) (storetest.ReleaseProcessReadOnlyInspection, error) {
 	t.Helper()
 	location := filepath.Join(base, "runtime.db")

@@ -106,6 +106,7 @@ type fakeClaudeInvocation struct {
 	commandArgs []string
 	container   string
 	sessionID   string
+	prompt      string
 	startup     bool
 	rawMCPURL   string
 	hostMCPURL  string
@@ -796,14 +797,19 @@ func validateReleaseDockerLabels(create releaseDockerCreate, bundleScope, kind, 
 		if os.Getenv(fakeClaudeHeldCallEnv) != "" { // its flows are copies of worker
 			flow = create.labels["dev.swarm.agent_flow_scope_key"]
 		}
+		instance, path := flow, flow
+		if os.Getenv(fakeClaudeHistoryEnv) != "" { // its flow has an instance for each customer
+			instance = create.labels["dev.swarm.agent_flow_instance_id"]
+			path = flow + "/" + instance
+		}
 		wantIdentityLabels := map[string]string{
 			"dev.swarm.agent_id":                 "release-worker",
 			"dev.swarm.agent_name_owner":         "swarm://" + flow + "/release-worker",
 			"dev.swarm.agent_name_source":        "declared",
 			"dev.swarm.agent_route_presence":     "present",
 			"dev.swarm.agent_flow_scope_key":     flow,
-			"dev.swarm.agent_flow_instance_id":   flow,
-			"dev.swarm.agent_flow_instance_path": flow,
+			"dev.swarm.agent_flow_instance_id":   instance,
+			"dev.swarm.agent_flow_instance_path": path,
 		}
 		for key, want := range wantIdentityLabels {
 			allowed[key] = true
@@ -1203,6 +1209,7 @@ target:
 	if prompt == "" {
 		return invocation, fmt.Errorf("Claude invocation received empty stdin")
 	}
+	invocation.prompt = prompt
 	invocation.startup = prompt == "Startup validation probe. Do not call any tools. Reply with the exact text ok."
 	if !invocation.startup && strings.Contains(prompt, "Startup validation probe") {
 		return invocation, fmt.Errorf("startup probe prompt is not exact")
@@ -1308,7 +1315,8 @@ func validateReleaseClaudeArgs(args []string, startup bool) error {
 	if strings.TrimSpace(valueFlags["--system-prompt"]) == "" {
 		return fmt.Errorf("Claude invocation omitted --system-prompt")
 	}
-	if tools := splitAllowedTools(valueFlags["--tools"]); !equalStrings(tools, releaseE2EBuiltinTools()) {
+	history := os.Getenv(fakeClaudeHistoryEnv) != "" // its agent has other tools
+	if tools := splitAllowedTools(valueFlags["--tools"]); !history && !equalStrings(tools, releaseE2EBuiltinTools()) {
 		return fmt.Errorf("Claude --tools = %q, want exact builtin surface", valueFlags["--tools"])
 	}
 	wantTools := releaseE2ELiveAllowedTools()
@@ -1324,7 +1332,7 @@ func validateReleaseClaudeArgs(args []string, startup bool) error {
 		wantTools = append(append([]string(nil), wantTools...), "mcp__runtime-tools__read_flow_data")
 		sort.Strings(wantTools)
 	}
-	if tools := splitAllowedTools(valueFlags["--allowedTools"]); !equalStrings(tools, wantTools) {
+	if tools := splitAllowedTools(valueFlags["--allowedTools"]); !history && !equalStrings(tools, wantTools) {
 		return fmt.Errorf("Claude --allowedTools = %q, want fixture tool surface", valueFlags["--allowedTools"])
 	}
 	if strings.TrimSpace(valueFlags["--mcp-config"]) == "" {
@@ -1505,6 +1513,9 @@ func fakeDockerWorker(root string, args []string) int {
 }
 
 func runFakeClaudeTurn(root string, invocation fakeClaudeInvocation) int {
+	if os.Getenv(fakeClaudeHistoryEnv) != "" {
+		return runHistoryClaudeTurn(root, invocation)
+	}
 	if os.Getenv(releaseResourceReadEnv) == "1" {
 		return runResourceReadClaudeTurn(root, invocation)
 	}
