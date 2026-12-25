@@ -3,6 +3,7 @@ package pipeline
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/division-sh/swarm/internal/events"
 	"github.com/division-sh/swarm/internal/events/eventtest"
@@ -56,7 +57,9 @@ func VerifyNativeA2NonLoopStageReentryOnBothStoresForTest(t *testing.T, open pip
 					}
 				}
 				transition("dispatching", "manual.abort", []byte(`{"expected":["c","d"]}`))
+				reentryStart := time.Now().UTC().Truncate(time.Microsecond)
 				transition("awaiting", "dispatch.completed", []byte(`{}`))
+				reentryEnd := time.Now().UTC()
 
 				secondInstance := h.instance()
 				entry, found, err := workflowlifecycle.LoadStageEntry(secondInstance.Bookkeeping)
@@ -79,7 +82,9 @@ func VerifyNativeA2NonLoopStageReentryOnBothStoresForTest(t *testing.T, open pip
 						t.Fatalf("original arm was erased or rebound: %#v", arm)
 					}
 				}
-				if second.Status != joinruntime.StatusOpen || second.Key() == first.Key() || !second.ArmedAt.Equal(first.ArmedAt) || !reflect.DeepEqual(second.Members, []string{"c", "d"}) {
+				if second.Status != joinruntime.StatusOpen || second.Key() == first.Key() ||
+					second.ArmedAt.Before(reentryStart) || second.ArmedAt.After(reentryEnd) ||
+					!second.DeadlineAt.Equal(second.ArmedAt.Add(time.Hour)) || !reflect.DeepEqual(second.Members, []string{"c", "d"}) {
 					t.Fatalf("fresh same-stage arm = %#v", second)
 				}
 				h.restart()
