@@ -18,6 +18,8 @@ event_type:
   missing_error: github event type is required
 event_name:
   template: raw.{event_type}
+ack:
+  mode: durable_before_dispatch
 normalized_events:
   - event: issue_comment_created
     fields:
