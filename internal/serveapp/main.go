@@ -2215,13 +2215,14 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		presenter.fail(22, "ready", fmt.Errorf("count unread informational notices: %w", err))
 		return 1
 	}
-	pauseReason, _, err := ingressStatus(ctx)
+	pauseReason, restartRequired, err := ingressStatus(ctx)
 	if err != nil {
 		presenter.fail(22, "ready", err)
 		return 1
 	}
 	if !presenter.commitReady(serveLifecycleReadyFacts{
 		PauseReason:                pauseReason,
+		RestartRequired:            restartRequired,
 		ProjectName:                serveLifecycleProjectName(localState, loadedBundles),
 		BundleCount:                len(loadedBundles),
 		FlowCount:                  flowCount,

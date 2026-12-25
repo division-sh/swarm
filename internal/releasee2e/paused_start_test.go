@@ -111,7 +111,14 @@ func TestPausedStartupBothStores(t *testing.T) {
 							t.Fatalf("health: %+v %v", health, err)
 						}
 						output := pausedControl(t, spec, p, "health")
-						if reason != "" && !strings.Contains(output, "Swarm is paused:") || restart && !strings.Contains(output, "Restart Swarm") {
+						want := "Restart Swarm to continue work."
+						if reason != "" {
+							want = "To go on: swarm control continue --all.\n"
+							if restart {
+								want = "To go on: swarm control continue --all, then restart Swarm.\n"
+							}
+						}
+						if (reason != "" || restart) && !strings.Contains(output, want) {
 							t.Fatalf("health did not explain the hold: %s", output)
 						}
 					}
@@ -143,7 +150,8 @@ func TestPausedStartupBothStores(t *testing.T) {
 						}
 						rejected.Store(cause.name == "key_again")
 					}
-					checkHealth(cause.reason, false)
+					// A refused key or credit stops the agents until the next start; an ordinary pause doesn't.
+					checkHealth(cause.reason, cause.status != 0)
 					waiting := []string{}
 					if first {
 						waiting = append(waiting, sendHandedOffRestartMessage(t, ctx, p, "paused-ingress", run, "waiting-node"))
@@ -168,7 +176,7 @@ func TestPausedStartupBothStores(t *testing.T) {
 						}
 						for boot := 1; boot <= 2; boot++ {
 							p = start()
-							checkHealth(cause.reason, false)
+							checkHealth(cause.reason, true)
 							if !strings.Contains(p.output.String(), "To go on: swarm control continue --all, then restart Swarm.") {
 								t.Fatalf("missing paused startup notice: %s", p.output.String())
 							}
@@ -201,7 +209,7 @@ func TestPausedStartupBothStores(t *testing.T) {
 							pausedControl(t, spec, p, "control", "pause", "--all")
 							stop()
 							p = start()
-							checkHealth(cause.reason, false)
+							checkHealth(cause.reason, true)
 							requireRestartMessageParked(t, ctx, p, run, event)
 							pausedControl(t, spec, p, "control", "continue", "--all")
 						}
@@ -216,7 +224,7 @@ func TestPausedStartupBothStores(t *testing.T) {
 							}); err != nil {
 								t.Fatal(err)
 							}
-							checkHealth(cause.reason, false)
+							checkHealth(cause.reason, true)
 							stop()
 							return
 						}

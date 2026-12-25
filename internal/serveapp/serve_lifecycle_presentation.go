@@ -51,6 +51,7 @@ type serveLifecyclePackFact struct {
 
 type serveLifecycleReadyFacts struct {
 	PauseReason                string
+	RestartRequired            bool
 	ProjectName                string
 	BundleCount                int
 	FlowCount                  int
@@ -465,7 +466,7 @@ func (p *serveLifecyclePresenter) commitReady(facts serveLifecycleReadyFacts, pu
 		p.writeResolvedFactsLocked(facts)
 	}
 	if facts.PauseReason != "" {
-		fmt.Fprintln(p.out, ingress.PauseNotice(facts.PauseReason))
+		fmt.Fprintln(p.out, ingress.PauseNotice(facts.PauseReason, facts.RestartRequired))
 	}
 	p.writeWarningsLocked()
 	return true

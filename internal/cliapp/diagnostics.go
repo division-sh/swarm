@@ -1897,7 +1897,7 @@ func writeDiagnosticHealth(out io.Writer, result diagnosticHealthCheckResult) {
 	}
 	fmt.Fprintf(out, "alive=%t ready=%t db_ok=%t runtime_ok=%t\n", BoolPointerValue(result.Alive), BoolPointerValue(result.Ready), BoolPointerValue(result.DBOK), BoolPointerValue(result.RuntimeOK))
 	if result.IngressPauseReason != "" {
-		fmt.Fprintln(out, ingress.PauseNotice(result.IngressPauseReason))
+		fmt.Fprintln(out, ingress.PauseNotice(result.IngressPauseReason, result.RestartRequired))
 	} else if result.RestartRequired {
 		fmt.Fprintln(out, "Restart Swarm to continue work. New messages are stored, and no work is started.")
 	}

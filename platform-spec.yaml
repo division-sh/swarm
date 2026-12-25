@@ -32587,7 +32587,7 @@ api_specification:
           restart_required:
             type: boolean
             const: true
-            description: Present after resume when dispatch still awaits the next start.
+            description: Present when work awaits the next start, during the pause and after resume.
           execution_posture:
             type: string
             enum: [live, mock_only]
