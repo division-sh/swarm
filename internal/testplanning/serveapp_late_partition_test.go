@@ -42,7 +42,7 @@ func serveappLateSplitEnvelopes() map[string]UnitPolicy {
 	return map[string]UnitPolicy{
 		"serveapp-other-late": {
 			Packages: []string{"github.com/division-sh/swarm/internal/serveapp"},
-			Run:      `^(Test(P($|[^r].*|r($|[^o].*|o($|[^v].*)))|Issue2566ReporterFiniteFixtureCanCloseBothStores|Initialize.*|Internal.*|M($|[^a].*)|Ma[^i].*|ServedPublicationDirect.*)|Example.*|Fuzz.*)$`,
+			Run:      `^(Test(P($|[^r].*|r($|[^o].*|o($|[^v].*)))|Issue2566ReporterFiniteFixtureCanCloseBothStores|Initialize.*|Internal.*|M($|[^ae].*|e($|[^s].*|s($|[^s].*)))|Ma[^i].*|ServedPublicationDirect.*)|Example.*|Fuzz.*)$`,
 			RequiredChildren: map[string][]string{
 				"TestPublicPublicationCompletionBoundaryBothStores":                    {"default_sqlite", "explicit_postgres"},
 				"TestPublicCompletionCapacityServedBothStores":                         {"default_sqlite", "explicit_postgres"},
@@ -94,7 +94,7 @@ func TestServeappLateSplitPreservesOriginalRootPartition(t *testing.T) {
 	// The separate stop/start owner includes future Open roots but may have
 	// no members in the old late workload on this base.
 	matchers := []func(string) bool{func(name string) bool { return !old.MatchString(name) || stopStart.MatchString(name) }}
-	for _, id := range []string{otherLateUnit, otherLateLifecycle, "serveapp-delayed-commit-preservation", "serveapp-channel", "serveapp-channel-neutral"} {
+	for _, id := range []string{otherLateUnit, otherLateLifecycle, "serveapp-messages", "serveapp-delayed-commit-preservation", "serveapp-channel", "serveapp-channel-neutral"} {
 		pattern := regexp.MustCompile(policy.Units[id].Run)
 		matchers = append(matchers, func(name string) bool { return old.MatchString(name) && pattern.MatchString(name) })
 	}
