@@ -14,7 +14,7 @@ import (
 	"github.com/division-sh/swarm/internal/servedparity"
 )
 
-func proveInstanceLifeLimitsAndDecisions(t *testing.T, backend servedparity.Backend) {
+func proveInstanceLifeLimitsAndDecisions(t *testing.T, backend servedparity.Backend, pendingProposal bool) {
 	t.Helper()
 	h, hash := startChannelAnchorPublicJourney(t, backend, "life-token", false, 0, func(opts *cliapp.ServeOptions) {
 		for path, content := range map[string]string{
@@ -167,7 +167,7 @@ stages:
 		}
 		requireServedEventPublishRPCResult(t, h.rpcEndpoint(), map[string]any{
 			"run_id": run, "bundle_hash": hash, "event_name": name, "payload": payload,
-			"idempotency_key": fmt.Sprintf("life-%d", life),
+			"idempotency_key": fmt.Sprintf("life-%d-%s", life, name),
 		})
 	}
 	reply := func(card string, update int, text bool) {
@@ -188,6 +188,49 @@ stages:
 		}
 		callback, signing, _ := h.provider.Registration()
 		postChannelTelegramOperatorUpdate(t, callback, signing, payload)
+	}
+	requireRefusal := func(card string, update int, text bool) {
+		t.Helper()
+		_, start := h.provider.Counts()
+		reply(card, update, text)
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			_, end := h.provider.Counts()
+			answers := 0
+			for i := start; i < end; i++ {
+				if strings.Contains(fmt.Sprint(h.provider.Delivery(i)["text"]), decisioncard.SupersededMessage("")) {
+					answers++
+				}
+			}
+			if answers == 1 {
+				return
+			}
+			if answers > 1 || time.Now().After(deadline) {
+				t.Fatalf("old card %s, quoted=%t: %d explanations; card status %s\n%s",
+					card, text, answers, readRegisteredChannelCard(t, h, card).Status, h.process.outputString())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if pendingProposal {
+		publish(1, "order.call")
+		proposal := waitChannelPublicCard(t, h, run, decisioncard.AnchorKindProposedEffect, stage(1, "sending"))
+		waitChannelAnchorObservedReceipt(t, openChannelAnchorObservation(t, h), proposal)
+		publish(1, "order.close")
+		stage(1, "approved")
+		publish(2, "order.review")
+		stage(2, "review")
+		for i, quoted := range []bool{false, true} {
+			if card := readRegisteredChannelCard(t, h, proposal); card.Status != decisioncard.StatusPending || card.DecisionEventID != "" {
+				t.Fatalf("proposal changed before old answer: %+v", card)
+			}
+			requireRefusal(proposal, 3310800+i, quoted)
+			stage(2, "review")
+		}
+		if card := readRegisteredChannelCard(t, h, proposal); card.Status != decisioncard.StatusPending || card.DecisionEventID != "" {
+			t.Fatalf("old answer decided a proposal: %+v", card)
+		}
+		return
 	}
 	var stale string
 	completed := 0
@@ -272,29 +315,8 @@ stages:
 			if output := registeredChannelMailboxCLI(t, h, false, "decide", stale, "approve"); !strings.Contains(output, "MAILBOX_CARD_SUPERSEDED") {
 				t.Fatalf("old card: %s", output)
 			}
-			_, start := h.provider.Counts()
-			reply(stale, 3310900, false)
-			reply(stale, 3310901, true)
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				_, end := h.provider.Counts()
-				answers := 0
-				for i := start; i < end; i++ {
-					if strings.Contains(fmt.Sprint(h.provider.Delivery(i)["text"]), decisioncard.SupersededMessage("")) {
-						answers++
-					}
-				}
-				if answers == 2 {
-					break
-				}
-				if answers > 2 || time.Now().After(deadline) {
-					for i := start; i < end; i++ {
-						t.Logf("response %d: %q", i, h.provider.Delivery(i)["text"])
-					}
-					t.Fatalf("old button and quoted answer: %d explanations", answers)
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
+			requireRefusal(stale, 3310900, false)
+			requireRefusal(stale, 3310901, true)
 			stage(n, "review")
 		}
 		switch method {
