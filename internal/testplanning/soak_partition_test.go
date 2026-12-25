@@ -74,7 +74,6 @@ func TestServedReporterTimeoutEnvelopeIsExact(t *testing.T) {
 	if err := validateSoakSelection(packages, ServedReporterStressRun, "", timeout, count, budget); err != nil {
 		t.Fatalf("approved whole stress proof rejected: %v", err)
 	}
-	serveappOtherRun := "^Test([ABDEGH].*|ContextCompactionPreservesMemoryAcrossRestartBothStores|2376.*)$"
 	if err := validateSoakSelection(packages, serveappOtherRun, "", ServeappOtherGoTimeout, count, budget); err != nil {
 		t.Fatalf("approved serveapp-other proof rejected: %v", err)
 	}
