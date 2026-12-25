@@ -29,6 +29,7 @@ func TestInstanceLifeResetPublicJourneyBothStores(t *testing.T) {
 			runProviderEvidenceJourney(t, backend, "instance_life", false)
 			t.Run("limits_and_decisions", func(t *testing.T) { proveInstanceLifeLimitsAndDecisions(t, backend, false) })
 			t.Run("pending_proposal", func(t *testing.T) { proveInstanceLifeLimitsAndDecisions(t, backend, true) })
+			t.Run("card_matrix", func(t *testing.T) { proveInstanceLifeCardMatrix(t, backend) })
 			for _, kind := range []string{"agent", "node"} {
 				t.Run("stale_"+kind, func(t *testing.T) { proveStaleDelivery(t, backend, kind) })
 			}
