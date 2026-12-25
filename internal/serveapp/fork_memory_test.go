@@ -228,7 +228,7 @@ func TestForkMemoryNoticeBothStores(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
-						writeWorkflowValidationFixtureFile(t, path, strings.Replace(string(raw), "memory: true", "memory: false", 1))
+						writeWorkflowValidationFixtureFile(t, path, strings.Replace(string(raw), "  memory: true\n", "", 1))
 					}
 					for file, change := range map[string]string{
 						"schema.yaml": "inputs: [account.asked, cut.marker]",
