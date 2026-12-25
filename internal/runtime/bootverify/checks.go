@@ -648,7 +648,8 @@ const changeOfAServedProject = "If this project has already served customers, `s
 // use. The lines it prints are the schema.yaml of a main flow above this one.
 func checkMainFlowKey(c *checkerContext) []Finding {
 	schema, ok := c.source.FlowSchemaByID(".")
-	if !ok || schema.Instance.Empty() || len(schema.Pins.Inputs.EventPins) == 0 {
+	events := c.source.FlowInputEvents(".")
+	if !ok || schema.Instance.Empty() || len(events) == 0 {
 		return nil
 	}
 	key := schema.Instance.Path()
@@ -658,8 +659,8 @@ func checkMainFlowKey(c *checkerContext) []Finding {
 	}
 	var inputs []string
 	var connect, folders, withoutKey strings.Builder
-	for _, pin := range schema.Pins.Inputs.EventPins {
-		event, resolution := pin.EventType(), "select"
+	for _, event := range events {
+		resolution := "select"
 		if begins[event] {
 			resolution = "select-or-create"
 		}
@@ -674,7 +675,7 @@ func checkMainFlowKey(c *checkerContext) []Finding {
 		fmt.Fprintf(&connect, "  - event: %s\n    from: .\n    to: orders\n    resolution: %s\n", event, resolution)
 		withoutKey.WriteString(c.missingKeyField(event, key))
 	}
-	outputs := schema.Pins.Outputs.EventTypes()
+	outputs := c.source.FlowOutputEvents(".")
 	for _, event := range outputs {
 		fmt.Fprintf(&connect, "  - event: %s\n    from: orders\n    to: .\n", event)
 	}
