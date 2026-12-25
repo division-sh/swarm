@@ -112,6 +112,7 @@ profiles:
     - serveapp-f
     - serveapp-f-human-memory
     - serveapp-other-late
+    - serveapp-messages
     - serveapp-other-late-lifecycle
     - serveapp-2564-h1
     - serveapp-2564-h2
@@ -216,6 +217,7 @@ profiles:
     - serveapp-i-reporter
     - serveapp-i-reporter-all-commit
     - serveapp-other-late
+    - serveapp-messages
     - serveapp-other-late-lifecycle
     - serveapp-2564-h1
     - serveapp-2564-h2
@@ -1312,7 +1314,7 @@ units:
   serveapp-other-late:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^(Test(P($|[^r].*|r($|[^o].*|o($|[^v].*)))|Issue2566ReporterFiniteFixtureCanCloseBothStores|Initialize.*|Internal.*|M($|[^a].*)|Ma[^i].*|ServedPublicationDirect.*)|Example.*|Fuzz.*)$'
+    run: '^(Test(P($|[^r].*|r($|[^o].*|o($|[^v].*)))|Issue2566ReporterFiniteFixtureCanCloseBothStores|Initialize.*|Internal.*|M($|[^ae].*|e($|[^s].*|s($|[^s].*)))|Ma[^i].*|ServedPublicationDirect.*)|Example.*|Fuzz.*)$'
     required_children:
       TestPublicCompletionPreAckRetirementBothStores: [default_sqlite/event.publish, default_sqlite/run.start, explicit_postgres/event.publish, explicit_postgres/run.start]
       TestPublicCompletionNativePreAckRetirementBothStores: [default_sqlite/event.publish, default_sqlite/run.start, explicit_postgres/event.publish, explicit_postgres/run.start]
@@ -1331,6 +1333,14 @@ units:
       TestPublicFeedOnlyInvalidAcknowledgedResultBothStores: [default_sqlite, explicit_postgres]
       TestIssue2566ReporterFiniteFixtureCanCloseBothStores: [sqlite, postgres]
       TestManagedEmitPublicationExactScopeBothStores: [default_sqlite/root, default_sqlite/imported, default_sqlite/nested, default_sqlite/template, explicit_postgres/root, explicit_postgres/imported, explicit_postgres/nested, explicit_postgres/template]
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
+  serveapp-messages:
+    packages:
+      - github.com/division-sh/swarm/internal/serveapp
+    # The rows on a connected account's messages, too long to share the late process.
+    run: '^TestMess.*$'
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full

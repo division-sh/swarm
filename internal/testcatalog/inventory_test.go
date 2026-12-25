@@ -344,7 +344,7 @@ func TestCatalogRequiredCIProofSelection(t *testing.T) {
 		"serveapp-mailbox", "serveapp-mailbox-p-q",
 		"serveapp-selected", "serveapp-selected-rest",
 		"serveapp-other", "serveapp-other-activity-agent", "serveapp-other-ingress", "serveapp-f", "serveapp-f-human-memory",
-		"serveapp-i-reporter", "serveapp-i-reporter-all-commit", "serveapp-other-late", "serveapp-other-late-lifecycle", "serveapp-delayed-commit-preservation", "serveapp-standing", "serveapp-stop-start",
+		"serveapp-i-reporter", "serveapp-i-reporter-all-commit", "serveapp-other-late", "serveapp-messages", "serveapp-other-late-lifecycle", "serveapp-delayed-commit-preservation", "serveapp-standing", "serveapp-stop-start",
 		"serveapp-2564-h1", "serveapp-2564-h2",
 	}
 	catalogUnits := []string{
