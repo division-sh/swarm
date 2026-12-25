@@ -159,10 +159,20 @@ func (s ReplaySelection) ValidateRecorded(original events.Event, routes []events
 	if !reflect.DeepEqual(want, actual) {
 		return fmt.Errorf("replay original event differs from its native record")
 	}
-	return s.ValidateRoutes(routes)
+	return s.validateRoutes(routes, false)
 }
 
-func (s ReplaySelection) ValidateRoutes(routes []events.DeliveryRoute) error {
+// ValidatePublicationRoutes checks the new replay's routes, which depend on
+// the original construction without being allowed to create the receiver again.
+func (s ReplaySelection) ValidatePublicationRoutes(routes []events.DeliveryRoute) error {
+	if len(routes) != len(s.routes) {
+		return fmt.Errorf("replay publication changed its selected routes")
+	}
+	return s.validateRoutes(routes, true)
+}
+
+func (s ReplaySelection) validateRoutes(routes []events.DeliveryRoute, projected bool) error {
+	routes = events.NormalizeDeliveryRoutes(routes)
 	for _, selected := range s.routes {
 		identity, err := selected.Identity()
 		if err != nil {
@@ -172,13 +182,22 @@ func (s ReplaySelection) ValidateRoutes(routes []events.DeliveryRoute) error {
 		if err != nil || s.deliveries[identity].DeliveryID != deliveryID {
 			return fmt.Errorf("replay source delivery identity differs from its native route")
 		}
+		if projected {
+			selected, err = ProjectReplayDeliveryRoute(selected, s.original.ID())
+			if err != nil {
+				return err
+			}
+		}
 		matches := 0
-		for _, recorded := range events.NormalizeDeliveryRoutes(routes) {
+		for _, recorded := range routes {
 			if reflect.DeepEqual(selected, recorded) {
 				matches++
 			}
 		}
 		if matches != 1 {
+			if projected {
+				return fmt.Errorf("replay publication differs from its exact projected delivery route")
+			}
 			return fmt.Errorf("replay selection is not an exact original delivery route")
 		}
 	}

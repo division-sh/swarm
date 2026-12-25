@@ -580,10 +580,7 @@ func (r CommitPublishRequest) ValidatePreparedEvent() error {
 		if r.recordedReplay.Empty() || r.Event.Event().ParentEventID() != r.recordedReplay.OriginalEventID() {
 			return fmt.Errorf("replay publication changed its original event")
 		}
-		if len(r.DeliveryRoutes) != len(r.recordedReplay.Routes()) {
-			return fmt.Errorf("replay publication changed its selected routes")
-		}
-		if err := r.recordedReplay.ValidateRoutes(r.DeliveryRoutes); err != nil {
+		if err := r.recordedReplay.ValidatePublicationRoutes(r.DeliveryRoutes); err != nil {
 			return err
 		}
 	} else if !r.recordedReplay.Empty() {

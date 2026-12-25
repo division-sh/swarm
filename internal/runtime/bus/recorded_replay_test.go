@@ -50,6 +50,20 @@ func TestRecordedReplayRetainsConstructionWithoutCreatingAgain(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(selection.Routes(), []events.DeliveryRoute{route}) {
 			t.Fatalf("replay changed original evidence or actor: %+v want %+v: %v", got, want, err)
 		}
+		if err := selection.ValidateRecorded(original, []events.DeliveryRoute{route}); err != nil {
+			t.Fatalf("native original rejected: %v", err)
+		}
+		if err := selection.ValidatePublicationRoutes([]events.DeliveryRoute{got}); err != nil {
+			t.Fatalf("exact replay projection rejected: %v", err)
+		}
+		if selection.ValidateRecorded(original, []events.DeliveryRoute{got}) == nil || selection.ValidatePublicationRoutes([]events.DeliveryRoute{route}) == nil {
+			t.Fatal("original and replay route were treated as interchangeable")
+		}
+		wrong := got
+		wrong.Initialization, err = events.AdmitStoredFlowReceiverInitialization(actor.RunID, replay.ID(), stored, actor.Route)
+		if err != nil || selection.ValidatePublicationRoutes([]events.DeliveryRoute{wrong}) == nil {
+			t.Fatalf("replay validation did not reject a changed construction dependency: %v", err)
+		}
 		if _, err := operatorread.ProjectReplayDeliveryRoute(route, replay.ID()); err == nil {
 			t.Fatal("foreign creating event was accepted")
 		}
