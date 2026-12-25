@@ -80,9 +80,11 @@ profiles:
     - catalog-runtime-scatter-safety
     - catalog-runtime-fork-readiness
     - hitl-releasee2e-rest
+    - hitl-releasee2e-rest-fork
     - hitl-releasee2e-activity-upgrade
     - hitl-releasee2e-paused-start
     - hitl-releasee2e-s
+    - hitl-releasee2e-s-recovery
     - hitl-releasee2e-replay
     - hitl-releasee2e-golden
     - hitl-releasee2e-journeys
@@ -125,6 +127,7 @@ profiles:
     - serveapp-selected
     - serveapp-selected-rest
     - serveapp-standing
+    - serveapp-stop-start
     - store-admission-full
     - persistence-authority-debt-census
     - store-runtime-full-01
@@ -163,9 +166,11 @@ profiles:
     - catalog-runtime-scatter-safety
     - catalog-runtime-fork-readiness
     - hitl-releasee2e-rest
+    - hitl-releasee2e-rest-fork
     - hitl-releasee2e-activity-upgrade
     - hitl-releasee2e-paused-start
     - hitl-releasee2e-s
+    - hitl-releasee2e-s-recovery
     - hitl-releasee2e-replay
     - hitl-releasee2e-burst-1
     - hitl-releasee2e-burst-2
@@ -226,6 +231,7 @@ profiles:
     - serveapp-selected
     - serveapp-selected-rest
     - serveapp-standing
+    - serveapp-stop-start
     - store-admission-full
     - persistence-authority-debt-census
     - store-runtime-full-01
@@ -789,7 +795,8 @@ units:
   hitl-releasee2e-rest:
     packages:
       - github.com/division-sh/swarm/internal/releasee2e
-    run: '^(Test($|[^CDGS].*|CatalogTypeAdmissionPublicRestartBothStores|CatalogTypeAdmissionTemplateRoutingBothStores|CatalogTypeNamespacePublicAdmissionBothStores|CatalogTypeDetachmentPublicRestartBothStores|DeclaredClockFiniteAndPublicReadbackBothStores|DeclaredClockNestedBinaryDeliveryBothStores|DescribePackPublicReadOnlyJourney|DurableDataOperationAggregatePublicRestartBothStores|GoldenI.*|Channel.*|Claude.*|Command.*|CompiledProcessLifecycle.*|CompiledWorkspace.*)|Example.*|Fuzz.*)$'
+    # E/F and I-N are the parallel release-rest companion.
+    run: '^(Test($|[^C-GI-NS].*|CatalogTypeAdmissionPublicRestartBothStores|CatalogTypeAdmissionTemplateRoutingBothStores|CatalogTypeNamespacePublicAdmissionBothStores|CatalogTypeDetachmentPublicRestartBothStores|DeclaredClockFiniteAndPublicReadbackBothStores|DeclaredClockNestedBinaryDeliveryBothStores|DescribePackPublicReadOnlyJourney|DurableDataOperationAggregatePublicRestartBothStores|GoldenI.*|Channel.*|Claude.*|Command.*|CompiledProcessLifecycle.*|CompiledWorkspace.*)|Example.*|Fuzz.*)$'
     skip: '^Test((Ordinary|Approved)HTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores|PausedStartup(BreakerDispatch|ClockCatchUp|ForkControls|PartialFeed|RuntimeReplacement)?BothStores|((Present|Historical)HumanTaskFollowsPublicFork|OverdueHumanTaskFollowsHistoricalFork)BothStores)$'
     required_children:
       TestCatalogTypeAdmissionPublicRestartBothStores: [sqlite, postgres]
@@ -821,10 +828,17 @@ units:
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full
+  hitl-releasee2e-rest-fork:
+    packages:
+      - github.com/division-sh/swarm/internal/releasee2e
+    run: '^Test[EFI-N].*$'
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
   hitl-releasee2e-activity-upgrade:
     packages:
       - github.com/division-sh/swarm/internal/releasee2e
-    run: '^Test((Ordinary|Approved)HTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores)$'
+    run: '^Test(OrdinaryHTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores)$'
     required_children:
       TestPausedLandingRemovedStageRefusesSourceUpgradeBothStores: [sqlite, postgres]
     count_mode: count-1
@@ -848,13 +862,22 @@ units:
   hitl-releasee2e-s:
     packages:
       - github.com/division-sh/swarm/internal/releasee2e
-    run: '^Test(S($|[^w].*)|((Present|Historical)HumanTaskFollowsPublicFork|OverdueHumanTaskFollowsHistoricalFork)BothStores)$'
+    # Se and Stan belong to the separate recovery unit; Sw still belongs to replay.
+    run: '^Test(S($|[^etw].*|t($|[^a].*|a($|[^n].*)))|((Present|Historical)HumanTaskFollowsPublicFork|OverdueHumanTaskFollowsHistoricalFork)BothStores)$'
     required_children:
       TestPresentHumanTaskFollowsPublicForkBothStores: [sqlite, postgres]
       TestHistoricalHumanTaskFollowsPublicForkBothStores: [sqlite, postgres]
       TestOverdueHumanTaskFollowsHistoricalForkBothStores: [sqlite, postgres]
-      TestSessionTakeoverPreservesNewMessagesBothStores: [sqlite, postgres]
       TestStageEntryLimitsBothStores: [sqlite/run, sqlite/all, sqlite/down, sqlite/fork, postgres/run, postgres/all, postgres/down, postgres/fork]
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
+  hitl-releasee2e-s-recovery:
+    packages:
+      - github.com/division-sh/swarm/internal/releasee2e
+    run: '^Test(S(e|tan).*|ApprovedHTTPActivityStartupRecoveryBothStores)$'
+    required_children:
+      TestSessionTakeoverPreservesNewMessagesBothStores: [sqlite, postgres]
       TestStandingRootTreePublicRestartAndResetBothStores: [sqlite, postgres]
       TestStandingBlockedFeedAllowsSourceChangeBothStores: [sqlite, postgres]
     count_mode: count-1
@@ -1314,7 +1337,7 @@ units:
   serveapp-other-late-lifecycle:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^Test([J-LNOQ].*|Issue2394(Held.*|Served(F.*|S.*)|Stop.*|Selected.*)|Issue2564(DecisionCard.*|Served(H3.*|M33.*))|Inbound.*)$'
+    run: '^Test([J-LNQ].*|O($|[^p].*|p($|[^e].*|e($|[^n].*)))|Issue2394(Held.*|Served(F.*|S.*)|Stop.*|Selected.*)|Issue2564(DecisionCard.*|Served(H3.*|M33.*))|Inbound.*)$'
     required_children:
       TestLifecycleBundleTreeUpgradeAdmissionBothStores: [default_sqlite, explicit_postgres]
     count_mode: count-1
@@ -1352,7 +1375,15 @@ units:
   serveapp-standing:
     packages:
       - github.com/division-sh/swarm/internal/serveapp
-    run: '^Test(S($|[^e].*)|[T-Z].*|ChannelOnboardingConfirmedChildRotationResumeE2E|ChannelCredentialRotationBeforeTargetPublicationBothStores|ChannelSigningFallbackPublicRefusalBothStores|ChannelProviderConsumersRequireExactAdmission|CompletedLearnedIngressRequiresFreshReconnectBothStores)$'
+    # Stop and Ter are owned by the stop/start unit; leave Telegram here.
+    run: '^Test(S($|[^et].*|t($|[^o].*|o($|[^p].*)))|T($|[^e].*|e($|[^r].*))|[U-Z].*|ChannelOnboardingConfirmedChildRotationResumeE2E|ChannelCredentialRotationBeforeTargetPublicationBothStores|ChannelSigningFallbackPublicRefusalBothStores|ChannelProviderConsumersRequireExactAdmission|CompletedLearnedIngressRequiresFreshReconnectBothStores)$'
+    count_mode: count-1
+    environment_ids: *postgres_gateway_empty
+    budget_class: full
+  serveapp-stop-start:
+    packages:
+      - github.com/division-sh/swarm/internal/serveapp
+    run: '^Test(Open.*|Stop.*|Ter.*)$'
     count_mode: count-1
     environment_ids: *postgres_gateway_empty
     budget_class: full

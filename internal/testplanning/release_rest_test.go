@@ -12,15 +12,21 @@ func TestReleaseRestCompositionPreservesExactBoundaryOwnership(t *testing.T) {
 	f := loadCatalogTierFixture(t)
 	full := f.bind(t, ProfileFull)
 	release, _ := full.Unit(releaseRestUnit)
+	fork, _ := full.Unit(releaseRestForkUnit)
 	base := f.bind(t, ProfileCore)
 	plan := f.bind(t, ProfileCore, releaseRestUnit)
-	if !reflect.DeepEqual(channelRequiredUnion(base, release), channelRequiredUnion(plan)) {
+	if !reflect.DeepEqual(channelRequiredUnion(base, release, fork), channelRequiredUnion(plan)) {
 		t.Fatal("core/release-rest required root and child union changed")
 	}
-	actual, _ := plan.Unit(releaseRestUnit)
-	actual.WeightSeconds = release.WeightSeconds
-	if !reflect.DeepEqual(actual, release) {
-		t.Fatal("complete release-rest recipe or obligations changed")
+	for _, expected := range []ProofUnit{release, fork} {
+		actual, _ := plan.Unit(expected.ID)
+		actual.WeightSeconds = expected.WeightSeconds
+		if !reflect.DeepEqual(actual, expected) {
+			t.Fatalf("complete release-rest recipe or obligations changed for %s", expected.ID)
+		}
+	}
+	if _, err := f.policy.selectExtraUnits(ProfileCore, []string{releaseRestForkUnit}); err == nil {
+		t.Fatal("accepted the release-rest companion by itself")
 	}
 	owners := conformancePlanOwners(plan)
 	for _, name := range []string{"TestReleaseE2ECapacityFixtureImportBoundary", "TestReleaseE2EImportBoundaryRejectsRuntimeAndUnscopedPlanning", "TestReleaseE2EPackageStaysAtPublicProcessBoundary"} {
