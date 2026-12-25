@@ -69,7 +69,7 @@ func fixedCutConnectTargets(source semanticview.Source, cut runfork.RunForkPlan,
 		// Minted/event-sourced key projection is a separate admitted occurrence.
 		return nil, true, nil
 	}
-	keyed, err := fixedCutSelectedConnectConstructor(source, cut, constructors, selected, eventID, event, admission, receiver)
+	keyed, err := fixedCutSelectedConnectConstructor(source, cut, constructors, selected, eventID, event, receiver)
 	if err != nil {
 		return nil, false, err
 	}
@@ -142,7 +142,7 @@ func (s fixedCutConnectSelection) constructionChild(source semanticview.Source, 
 	return flowidentity.KeylessChild(source, parent, flowID)
 }
 
-func fixedCutSelectedConnectConstructor(source semanticview.Source, cut runfork.RunForkPlan, constructors fixedCutConstructionIndex, selected fixedCutConnectSelection, eventID string, event events.Event, admission events.PayloadAdmission, receiver pinrouting.ConnectRoutePlan) (flowidentity.Instance, error) {
+func fixedCutSelectedConnectConstructor(source semanticview.Source, cut runfork.RunForkPlan, constructors fixedCutConstructionIndex, selected fixedCutConnectSelection, eventID string, event events.Event, receiver pinrouting.ConnectRoutePlan) (flowidentity.Instance, error) {
 	parent, err := fixedCutConnectParent(source, cut, constructors, selected, event, receiver)
 	if err != nil {
 		return flowidentity.Instance{}, err
@@ -190,9 +190,6 @@ func fixedCutSelectedConnectConstructor(source semanticview.Source, cut runfork.
 			continue
 		}
 		if evidence.InstanceKey == lookup.InstanceKey() {
-			if evidence.Original.BundleHash != admission.Binding().BundleHash() {
-				return flowidentity.Instance{}, fmt.Errorf("fixed constructor and selector have foreign source bundles")
-			}
 			if receiver.InstanceKey().Mode() == contracts.FlowInputResolutionModeCreate {
 				creating, found, err := evidence.creatingSelector(cut)
 				if err != nil {
