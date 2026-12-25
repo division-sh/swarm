@@ -7457,6 +7457,8 @@ engine:
           stays open is not a dispatch failure and gets no terminal pipeline receipt: one refused by a stop waits
           unclaimed for the next start, one whose claim failed is offered to a later scan, and a claimed one that could
           not be settled is reclaimed when its lease expires, without a change to its retry count.
+          An agent message likewise keeps the admission it got before its claim: a stop that begins after the claim
+          lets that turn finish within the shutdown grace.
           Retirement fences new dispatch, cancels and joins every worker before settling the standing lease.
           For a newly acquired claim, the selected-store claim transaction may also renew the exact claim and return
           its acknowledged snapshot for pre-execution heartbeat admission. A recovery claim without that receipt

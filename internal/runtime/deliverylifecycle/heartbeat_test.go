@@ -107,6 +107,39 @@ func TestClaimHeartbeatUnacknowledgedRenewalFailsClosedWithoutStoreError(t *test
 	}
 }
 
+// A stop that begins after an agent's message was admitted and claimed must not
+// refuse the claim's heartbeat; without that admission it still does.
+func TestClaimHeartbeatContinuesAcceptedAgentMessageAfterFence(t *testing.T) {
+	owner := newHeartbeatTestOwner(t)
+	manager, err := worklifetime.NewManagerRunOccurrence(context.Background(), owner, worklifetime.ManagerRunIdentity{Generation: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission, err := manager.BeginDispatch(context.Background(), owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := errors.Join(admission.Done(), manager.RetireAndWait(context.Background())); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := errors.Join(manager.Fence(), owner.Fence()); err != nil {
+		t.Fatal(err)
+	}
+	store := &heartbeatTestStore{}
+	if heartbeat, err := StartClaimHeartbeat(context.Background(), owner, store, heartbeatTestClaim()); heartbeat != nil || !errors.Is(err, worklifetime.ErrAdmissionFenced) || store.renewalCount() != 0 {
+		t.Fatalf("heartbeat without an accepted message after the fence: %v %v renewals=%d", heartbeat, err, store.renewalCount())
+	}
+	heartbeat, err := StartClaimHeartbeat(admission.Context(), owner, store, heartbeatTestClaim())
+	if err != nil {
+		t.Fatalf("heartbeat of an accepted message after the fence: %v", err)
+	}
+	if err := heartbeat.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestClaimHeartbeatConsumesAtomicClaimAndSettlementRenewals(t *testing.T) {
 	owner := newHeartbeatTestOwner(t)
 	admission, err := owner.Begin(context.Background())

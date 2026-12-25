@@ -91,6 +91,14 @@ func TestAgentDeliveryExecutionContextRejectsPublisherValuesAndBuildsNormalRecei
 	if _, ok := runtimeeffects.AuthorityFromContext(got); ok {
 		t.Fatal("normal agent execution context inherited explicit effect authority")
 	}
+	if err := runtimeOwner.Fence(); err != nil {
+		t.Fatal(err)
+	}
+	if lease, err := runtimeOwner.BeginAcceptedDescendant(got); err != nil {
+		t.Fatalf("agent receiver lost the admission of its message: %v", err)
+	} else if err := lease.Done(); err != nil {
+		t.Fatal(err)
+	}
 	if err := delivery.Complete(); err != nil {
 		t.Fatalf("complete event delivery: %v", err)
 	}
