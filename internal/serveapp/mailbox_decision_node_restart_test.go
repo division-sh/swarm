@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -129,7 +130,7 @@ func decisionNodeEvent(t *testing.T, endpoint, runID, eventName string) operator
 func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 	const comment = "not this proposed change"
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, cut := range []string{"before_followup", "after_followup", "normal_stop", "activity_request", "agent_unbegun", "agent_begun", "retry_decision", "retry_activity"} {
+		for _, cut := range []string{"before_followup", "after_followup", "normal_stop", "activity_request", "agent_unbegun", "agent_begun", "agent_stopped", "retry_decision", "retry_activity"} {
 			t.Run(backend+"/"+cut, func(t *testing.T) {
 				retrying := strings.HasPrefix(cut, "retry_")
 				var calls, modelCalls atomic.Int32
@@ -189,6 +190,9 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 				}
 				if cut == "agent_begun" || retrying {
 					barrier = cut
+				}
+				if cut == "agent_stopped" {
+					barrier = "agent_begun"
 				}
 				start, location, reached, release := decisionNodeProcess(t, backend, root, barrier, configure)
 				first, endpoint := start(true)
@@ -312,6 +316,36 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 					if err := first.stop(); err != nil {
 						t.Fatal(err)
 					}
+				} else if cut == "agent_stopped" {
+					// The agent has just claimed the decision. The stop begins, and
+					// the turn may still end within the grace.
+					if err := first.cmd.Process.Signal(syscall.SIGINT); err != nil {
+						t.Fatal(err)
+					}
+					for deadline := time.Now().Add(servedProofPollDeadline); ; time.Sleep(20 * time.Millisecond) {
+						ready, err := http.Get(strings.TrimSuffix(endpoint, "/v1/rpc") + "/readyz")
+						if err != nil {
+							break
+						}
+						_ = ready.Body.Close()
+						if ready.StatusCode != http.StatusOK {
+							break
+						}
+						if time.Now().After(deadline) {
+							t.Fatalf("the stop did not begin: %s", first.output.String())
+						}
+					}
+					time.Sleep(300 * time.Millisecond)
+					if _, err := release.Write([]byte{1}); err != nil {
+						t.Fatal(err)
+					}
+					if result := <-response; result.Err == nil && result.Envelope.Error != nil {
+						t.Fatalf("decision before the stop: %+v", result)
+					}
+					<-first.exited
+					if err := first.waitError(); err != nil || !strings.Contains(first.output.String(), "shutdown · complete") {
+						t.Fatalf("orderly stop: %v\n%s", err, first.output.String())
+					}
 				} else {
 					if modelCalls.Load() != 0 {
 						t.Fatal("provider call began before interruption")
@@ -352,8 +386,8 @@ func TestServedDecisionNodeRestartBothStores(t *testing.T) {
 					if cut == "agent_begun" && (agentStatus != "dead_letter" || agentReason != "effect_recovery_prelaunch_abandoned" || modelCalls.Load() != 0) {
 						t.Fatalf("begun turn: %s/%s model calls=%d", agentStatus, agentReason, modelCalls.Load())
 					}
-					if cut == "agent_unbegun" && (agentStatus != "delivered" || modelCalls.Load() != 1) {
-						t.Fatalf("unbegun turn: %s/%s model calls=%d", agentStatus, agentReason, modelCalls.Load())
+					if (cut == "agent_unbegun" || cut == "agent_stopped") && (agentStatus != "delivered" || modelCalls.Load() != 1) {
+						t.Fatalf("answered turn: %s/%s model calls=%d", agentStatus, agentReason, modelCalls.Load())
 					}
 					if err := p.stop(); err != nil {
 						t.Fatal(err)

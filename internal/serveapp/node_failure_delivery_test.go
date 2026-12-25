@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/lifecycleprobe"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
+	"github.com/division-sh/swarm/internal/runtime/runcontrol"
 	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
@@ -58,9 +61,14 @@ func TestNodeFailureServeProcessHelper(t *testing.T) {
 		}
 	}
 	var stopping sync.Once
+	var taking atomic.Bool
 	opts.TestLifecycleProbe = issue2564H2CompletionObserver(func(ctx context.Context, s lifecycleprobe.Signal) {
 		if cut == "stop" && s.Kind == lifecycleprobe.EventPersisted && strings.HasSuffix(s.EventType, "ship_it.succeeded") {
 			stopping.Do(func() { interruptAndAwaitClosedAdmission(t, ctx) })
+		}
+		if cut == "acquired" && s.Kind == lifecycleprobe.EventPersisted && s.EventType == "account.asked" {
+			_, err := os.Stat(os.Getenv("SWARM_TEST_NODE_FAILURE_CUT_FILE"))
+			taking.Store(err == nil)
 		}
 		if s.Kind == lifecycleprobe.HandlerStarted {
 			fmt.Fprintln(os.Stdout, "attempt:", s.EventID, s.SubscriberID)
@@ -82,6 +90,14 @@ func TestNodeFailureServeProcessHelper(t *testing.T) {
 		}
 	})
 	switch cut {
+	case "acquired":
+		previous := projectRuntimePersistenceForServe
+		projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence {
+			p := previous(owner)
+			p.deps.RunControlStore = &stopBeforeClaim{Store: p.deps.RunControlStore, t: t, taking: &taking}
+			return p
+		}
+		defer func() { projectRuntimePersistenceForServe = previous }()
 	case "read":
 		previous := projectRuntimePersistenceForServe
 		projectRuntimePersistenceForServe = func(owner *selectedStoreOwner) serveRuntimePersistence {
@@ -104,6 +120,29 @@ func TestNodeFailureServeProcessHelper(t *testing.T) {
 	if code := runFrom(ctx, repoRootForTest(), opts); code != 0 {
 		t.Fatalf("serve exit=%d", code)
 	}
+}
+
+// stopBeforeClaim stops the server when a step has been taken from the queue and
+// isn't claimed yet. The server then asks whether the step's run may go on.
+type stopBeforeClaim struct {
+	runcontrol.Store
+	t      *testing.T
+	taking *atomic.Bool
+}
+
+func (s *stopBeforeClaim) RunDispatchBlocked(ctx context.Context, runID string) (bool, error) {
+	blocked, err := s.Store.RunDispatchBlocked(ctx, runID)
+	callers := make([]uintptr, 4) // the queue asks itself, not a step it has begun
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	for more := true; more && s.taking.Load(); {
+		var frame runtime.Frame
+		frame, more = frames.Next()
+		if strings.HasSuffix(frame.Function, ".DispatchDeliveryContinuation") && s.taking.CompareAndSwap(true, false) {
+			interruptAndAwaitClosedAdmission(s.t, ctx)
+			fmt.Fprintln(os.Stdout, "stop before the claim in run", runID)
+		}
+	}
+	return blocked, err
 }
 
 // interruptAndAwaitClosedAdmission holds the observed moment open until the stop

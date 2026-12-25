@@ -23,7 +23,9 @@ import (
 
 // Every order is a chain of three calls, and a stop arrives while the first is
 // open, or once its result is stored and before that is handed on. What was
-// begun finishes within the grace; the next start makes the other two calls.
+// begun finishes within the grace; the next start makes the other two calls. A
+// call that takes longer than the grace isn't made again: its flow gets the
+// failure. In the end "swarm run status" calls every run settled.
 func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		for _, cell := range []struct {
@@ -31,7 +33,8 @@ func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
 			signal syscall.Signal
 			orders int
 			cut    string
-		}{{"interrupt-burst", syscall.SIGINT, 6, ""}, {"terminate-one", syscall.SIGTERM, 1, ""}, {"result-stored", 0, 1, "stop"}} {
+			grace  string
+		}{{"interrupt-burst", syscall.SIGINT, 6, "", ""}, {"terminate-one", syscall.SIGTERM, 1, "", ""}, {"result-stored", 0, 1, "stop", ""}, {"cut-off", syscall.SIGINT, 1, "", "1s"}} {
 			t.Run(backend+"/"+cell.name, func(t *testing.T) {
 				isolateCLIAPIConfigEnv(t)
 				unsetStoreSelectorEnv(t)
@@ -56,6 +59,10 @@ func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
 						close(release)
 					}
 				}()
+				cutOff, last, later := cell.grace != "", "bill_it.succeeded", cell.orders
+				if cutOff {
+					last, later = "ship_it.failed", 0
+				}
 				root := canonicalrouting.CopyKeyedRootRawIngress(t)
 				// One instance takes every order; a keyed root would take one key only.
 				writeWorkflowValidationFixtureFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [inbound.partner.raw]\n")
@@ -65,6 +72,9 @@ func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
     activity: {id: ship_it, tool: carrier, input: {step: "ship"}}
   ship_it.succeeded:
     activity: {id: pack_it, tool: carrier, input: {step: "pack"}}
+  ship_it.failed:
+    data_accumulation:
+      writes: [{target_field: processed_count, value: state.processed_count + 1}]
   pack_it.succeeded:
     activity: {id: bill_it, tool: carrier, input: {step: "bill"}}
   bill_it.succeeded:
@@ -102,6 +112,7 @@ func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
 					p := startServedCrashProcess(t, "TestNodeFailureServeProcessHelper", []string{
 						"SWARM_TEST_NODE_FAILURE_CONFIG=" + config, "SWARM_TEST_NODE_FAILURE_SOURCE=" + root,
 						"SWARM_TEST_NODE_FAILURE_STORE=" + backend, "SWARM_TEST_NODE_FAILURE_CUT=" + cut,
+						"SWARM_TEST_NODE_FAILURE_GRACE=" + cell.grace,
 					})
 					return p, p.endpoint(t)
 				}
@@ -142,6 +153,9 @@ func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
 					})
 					time.Sleep(300 * time.Millisecond)
 				}
+				if cutOff {
+					<-p.exited
+				}
 				close(release)
 				released = true
 				runs := map[string]bool{}
@@ -153,8 +167,8 @@ func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
 					runs[a9AliasReceipt(t, got.body)["run_id"].(string)] = true
 				}
 				<-p.exited
-				if err := p.waitError(); err != nil || !strings.Contains(p.output.String(), "shutdown · complete") {
-					t.Fatalf("stop: %v\n%s", err, p.output.String())
+				if complete := p.waitError() == nil && strings.Contains(p.output.String(), "shutdown · complete"); complete == cutOff {
+					t.Fatalf("stop: %v\n%s", p.waitError(), p.output.String())
 				}
 				if pack.Load() != 0 || bill.Load() != 0 {
 					t.Fatalf("the stop began new calls: pack=%d bill=%d", pack.Load(), bill.Load())
@@ -175,10 +189,20 @@ func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
 									open = fmt.Sprintf("%s: %s %s", row.EventName, d.Status, d.ReasonCode)
 									return false
 								}
-								if strings.HasSuffix(row.EventName, "bill_it.succeeded") {
+								if strings.HasSuffix(row.EventName, last) {
 									ended++
 								}
 							}
+						}
+						var status struct {
+							Quiescence struct {
+								Ready bool `json:"ready"`
+							} `json:"test_quiescence"`
+						}
+						requireServedJSONRPCResult(t, base+"/v1/rpc", "run.diagnose", map[string]any{"run_id": run}, &status)
+						if !status.Quiescence.Ready {
+							open = "the run's status is not settled"
+							return false
 						}
 					}
 					open = fmt.Sprintf("%d of %d orders reached their last step", ended, cell.orders)
@@ -190,8 +214,12 @@ func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
 					}
 				}
 				for step, made := range calls {
-					if int(made.Load()) != cell.orders {
-						t.Fatalf("%s calls = %d, want %d", step, made.Load(), cell.orders)
+					want := later
+					if step == "ship" {
+						want = cell.orders
+					}
+					if int(made.Load()) != want {
+						t.Fatalf("%s calls = %d, want %d", step, made.Load(), want)
 					}
 				}
 				if err := p.stop(); err != nil {
@@ -204,12 +232,15 @@ func TestStopDuringStepLeavesNoOrderBehindBothStores(t *testing.T) {
 
 // A stop comes just after a customer's flow has claimed the step that sends the
 // answer: with nothing else open, and with another customer's model call open for
-// longer than the grace. The step may still send its answer within the grace. After
-// the next start every answer has gone out once and nothing is open.
+// longer than the grace. The step may still send its answer within the grace. Or
+// the stop comes when the step that takes the customer's message has left the
+// queue and isn't claimed yet: then it waits for the next start. After that every
+// answer has gone out once and nothing is open.
 func TestStopCutsBegunSendingStepBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
-		for _, expired := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/grace_expired=%t", backend, expired), func(t *testing.T) {
+		for _, cell := range []string{"grace_expired=false", "grace_expired=true", "before_claim"} {
+			t.Run(backend+"/"+cell, func(t *testing.T) {
+				expired, unclaimed := cell == "grace_expired=true", cell == "before_claim"
 				isolateCLIAPIConfigEnv(t)
 				unsetStoreSelectorEnv(t)
 				var mu sync.Mutex
@@ -288,7 +319,11 @@ func TestStopCutsBegunSendingStepBothStores(t *testing.T) {
 					})
 					return p, p.endpoint(t) + "/v1/rpc"
 				}
-				p, endpoint := start("begun")
+				cut, moment := "begun", "stop after the claim of"
+				if unclaimed {
+					cut, moment = "acquired", "stop before the claim in run"
+				}
+				p, endpoint := start(cut)
 				ask := func(customer string) servedEventPublishRPCResult {
 					t.Helper()
 					return requireServedEventPublishRPCResult(t, endpoint, map[string]any{"bundle_hash": channelAnchorBundleHash(t, endpoint),
@@ -312,8 +347,11 @@ func TestStopCutsBegunSendingStepBothStores(t *testing.T) {
 				if complete := p.waitError() == nil && strings.Contains(p.output.String(), "shutdown · complete"); complete == expired {
 					t.Fatalf("stop: %v\n%s", p.waitError(), p.output.String())
 				}
-				if !strings.Contains(p.output.String(), "stop after the claim of") {
+				if !strings.Contains(p.output.String(), moment) {
 					t.Fatalf("the stop missed its moment: %s", p.output.String())
+				}
+				if unclaimed && answers("second") != 0 {
+					t.Fatalf("the stop began a step: %s", p.output.String())
 				}
 				answer()
 
