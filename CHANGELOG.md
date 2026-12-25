@@ -41,6 +41,9 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   model, the server starts again. The start settles the open calls of a run that
   has ended as uncertain and doesn't make them again. A store that no longer
   started because of this starts with this version. (#3336)
+- The server also starts again after a stop that came while customers were
+  writing and that left an agent's model call open. The message is asked for once
+  more, in a paused run after `swarm control continue`. (#3336)
 
 ## [Unreleased]
 
