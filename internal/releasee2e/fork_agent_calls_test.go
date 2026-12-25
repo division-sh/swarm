@@ -11,8 +11,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
 
 type forkAgentCase struct {
@@ -47,16 +45,16 @@ func proveForkAgentCalls(t *testing.T, binary, dir, backend string, tc forkAgent
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
-	model := llmapi.New(t, llmapi.OpenAICompatible, "/v1/chat/completions", "restart-model-key", func(req llmapi.Request) (llmapi.Reply, error) {
-		reply := llmapi.Reply{ID: fmt.Sprint(req.Number), Model: "fixture", Text: "reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1}
+	model := startReleaseModel(t, "restart-model-key", func(req releaseModelRequest) (releaseModelReply, error) {
+		reply := releaseModelReply{ID: fmt.Sprint(req.Number), Model: "fixture", Text: "reply", TotalTokens: 2, InputTokens: 1, OutputTokens: 1}
 		if tc.partial && req.Number <= 2 && strings.Contains(string(req.Body), "Hold this task.") {
 			select {
 			case <-release:
 			case <-ctx.Done():
-				return llmapi.Reply{}, ctx.Err()
+				return releaseModelReply{}, ctx.Err()
 			}
 			reply.Text = ""
-			reply.Tools = []llmapi.ToolCall{{ID: "mark", Name: "emit_cut_marker", Arguments: []byte(`{"note":"cut"}`)}}
+			reply.Tools = []releaseModelToolCall{{ID: "mark", Name: "emit_cut_marker", Arguments: []byte(`{"note":"cut"}`)}}
 		}
 		return reply, nil
 	})
