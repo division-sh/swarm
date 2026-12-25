@@ -1,7 +1,6 @@
 package serveapp
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +19,8 @@ import (
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/servedparity"
+	"github.com/division-sh/swarm/internal/store/storetest"
+	"github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting"
 	"github.com/division-sh/swarm/tests/support/testutil"
 	"github.com/division-sh/swarm/tests/support/testutil/llmapi"
 )
@@ -365,6 +366,7 @@ func (s *changingShop) webhook(delivery string) {
 }
 
 type shopInstance struct {
+	Path   string
 	Life   int64
 	Stage  string
 	Fields map[string]any
@@ -382,7 +384,7 @@ func (s *changingShop) instances(run string) map[string]shopInstance {
 	for _, entity := range list.Entities {
 		var full operatorread.OperatorEntityFull
 		requireServedJSONRPCResult(s.t, s.endpoint, "entity.get", map[string]any{"run_id": run, "entity_id": entity.EntityID}, &full)
-		instance := shopInstance{Fields: full.Fields}
+		instance := shopInstance{Path: entity.FlowInstance, Fields: full.Fields}
 		if entity.Life != nil {
 			instance.Life = *entity.Life
 		}
@@ -390,7 +392,7 @@ func (s *changingShop) instances(run string) map[string]shopInstance {
 			instance.Stage = *entity.CurrentState
 		}
 		name := "shop"
-		for field, prefix := range map[string]string{"customer": "", "order": "", "ticket": "ticket:", "member": "member:"} {
+		for field, prefix := range map[string]string{"customer": "", "order": "", "ticket": "ticket:", "member": "member:", "conversation_reference": "chat:"} {
 			if value, ok := full.Fields[field].(string); ok {
 				name = prefix + value
 			}
@@ -478,7 +480,7 @@ func TestFinishedCustomerBeginsAgainAfterChangedFilesBothStores(t *testing.T) {
 			// A new prompt, field, starting value, stage and agent.
 			second := changedShop(t, changingShopFiles,
 				[3]string{"customer/prompts/helper.md", "briefly", "at length"},
-				[3]string{"customer/state.yaml", "answered: 0", "answered: 10\nnote: '\"fresh\"'\nmoods: 0"},
+				[3]string{"customer/state.yaml", "answered: 0", "answered: 10\nnote: \"fresh\"\nmoods: 0"},
 				[3]string{"customer/schema.yaml", "  closed:", "  served: {}\n  closed:"},
 				[3]string{"customer/nodes.yaml", "  answer.given:\n", "  answer.given:\n    advances_to: served\n"},
 				[3]string{"customer/nodes.yaml", "leaver:\n", "moody:\n  mood.seen:\n    data_accumulation:\n      writes: [{target_field: moods, value: state.moods + 1}]\nleaver:\n"},
@@ -517,6 +519,7 @@ func TestFinishedCustomerBeginsAgainAfterChangedFilesBothStores(t *testing.T) {
 				s.say(child, "anna")
 				s.want("begins again in a fork", child, "anna", 4, "served", map[string]any{"seen": message})
 			}
+			s.finish(child, "anna")
 			s.stop()
 
 			// Without the final stage a finished customer has nowhere to be.
@@ -531,6 +534,69 @@ func TestFinishedCustomerBeginsAgainAfterChangedFilesBothStores(t *testing.T) {
 			if exit, stopped := refused.waitForExit(serveRuntimeStopTimeout); !stopped || exit != 3 || !strings.Contains(refused.outputString(), "stage_removed") {
 				t.Fatalf("start without the final stage: stopped=%t exit=%d %s", stopped, exit, refused.outputString())
 			}
+		})
+	}
+}
+
+func TestFinishedChatBeginsAgainAfterChangedFilesBothStores(t *testing.T) {
+	for _, backend := range servedparity.RequiredBackends {
+		t.Run(string(backend), func(t *testing.T) {
+			root := canonicalrouting.CopyExample(t, canonicalrouting.TelegramAgent)
+			for _, unused := range []string{"agents.yaml", "events.yaml", "prompts", "mocks"} {
+				if err := os.RemoveAll(filepath.Join(root, "telegram-chat", unused)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeWorkflowValidationFixtureFile(t, filepath.Join(root, "telegram-chat/schema.yaml"),
+				"instance: conversation_reference\nstages:\n  talking: {}\n  ended: {final: true}\ninputs: [inbound.telegram.text_message]\n")
+			writeWorkflowValidationFixtureFile(t, filepath.Join(root, "telegram-chat/nodes.yaml"), `telegram-responder:
+  inbound.telegram.text_message:
+    rules:
+      - when: payload.text == 'bye'
+        advances_to: ended
+      - activity:
+          id: telegram_send_message
+          tool: telegram.send_message
+          input:
+            account: policy.operator_account
+            chat_id: payload.conversation_reference
+            text: payload.text
+`)
+			h := prepareForkTelegram(t, backend, root)
+			s := &changingShop{t: t}
+			captureSelectedRuntimePersistence(t, func(p serveRuntimePersistence) { s.summarize = p.deps.DeliveryStore.SummarizeRun })
+			h.start(t)
+			update, answered := 835200, 0
+			write := func(text string) {
+				t.Helper()
+				update++
+				callback, signing, _ := h.provider.Registration()
+				receipt := postResponsesChannelUpdate(t, callback, signing, map[string]any{"update_id": update, "message": map[string]any{
+					"message_id": update, "from": map[string]any{"id": 2001}, "chat": map[string]any{"id": 2001, "type": "private"}, "text": text,
+				}}, http.StatusAccepted)
+				s.endpoint, s.run = h.rpcEndpoint(), receipt.RunID
+				if text != "bye" {
+					answered = waitUncertainCopyDelivery(t, h, answered, text)
+				}
+				s.quiet("")
+			}
+			write("first")
+			write("bye")
+			s.want("finished", "", "chat:2001", 1, "ended", nil)
+
+			h.stop(t)
+			writeWorkflowValidationFixtureFile(t, filepath.Join(root, "README.md"), "Changed.\n")
+			listener := reserveChannelOnboardingListener(t)
+			h.opts.PublicWebhookListen, h.opts.PublicWebhookListener = listener.Addr().String(), listener
+			redirectExternalHosts(t, map[string]string{
+				"hooks.channel-onboarding.test": "http://" + h.opts.PublicWebhookListen, "api.telegram.org": h.telegram.URL,
+			})
+			h.start(t)
+			write("second")
+			s.want("begins again", "", "chat:2001", 2, "talking", nil)
+			write("third")
+			s.want("goes on", "", "chat:2001", 2, "talking", nil)
+			h.stop(t)
 		})
 	}
 }
@@ -659,31 +725,20 @@ func waitChangingShop(t *testing.T, what string, done func() bool) {
 // stay readable meanwhile. A signed post waits for the same run and is accepted.
 func TestInboundPostWhileActivityResultWaitsForRunPostgres(t *testing.T) {
 	s := newChangingShop(t, servedparity.BackendExplicitPostgres)
-	db, err := sql.Open("postgres", s.dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
 	s.say("", "one")
 	s.hold(&s.bankGate)
 	s.publish("", "chat.refund", map[string]any{"customer": "one"})
 	waitChangingShop(t, "the bank is called", func() bool { return s.bankCalls.Load() == 1 })
-	tx, err := db.BeginTx(t.Context(), nil)
+	held, err := storetest.HoldPostgresRunRow(t.Context(), s.dsn, s.run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback() }()
-	var pid int
-	if err := tx.QueryRowContext(t.Context(), `SELECT pg_backend_pid() FROM runs WHERE run_id=$1::uuid FOR UPDATE`, s.run).Scan(&pid); err != nil {
-		t.Fatal(err)
-	}
+	defer held.Release()
 	s.release(&s.bankGate)
 	// Whoever waits for the run holds the head already, if it is the grant check.
 	waitChangingShop(t, "the grant check waits for the run", func() bool {
-		var waiting bool
-		if err := db.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_stat_activity a
-			JOIN pg_locks head ON head.pid=a.pid AND head.granted AND head.relation='agent_topology_source_set_head'::regclass
-			WHERE a.datname=current_database() AND $1=ANY(pg_blocking_pids(a.pid)) AND head.mode='RowShareLock')`, pid).Scan(&waiting); err != nil {
+		waiting, err := held.SourceSetHeadReaderWaits(t.Context())
+		if err != nil {
 			t.Fatal(err)
 		}
 		return waiting
@@ -698,11 +753,10 @@ func TestInboundPostWhileActivityResultWaitsForRunPostgres(t *testing.T) {
 		status, body, err := a9SignedRawIngress(t.Context(), strings.TrimSuffix(s.endpoint, "/v1/rpc")+"/webhooks/shop/simple", "hook-secret", `{"delivery_id":"while-waiting"}`)
 		posted <- answer{status, body, err}
 	}()
-	var revision string
-	if err := tx.QueryRowContext(t.Context(), `SELECT revision FROM agent_topology_source_set_head WHERE singleton_id=1 FOR SHARE NOWAIT`).Scan(&revision); err != nil {
+	if err := held.ShareSourceSetHead(t.Context()); err != nil {
 		t.Fatalf("the grant check keeps the source-set head to itself: %v", err)
 	}
-	if err := tx.Rollback(); err != nil {
+	if err := held.Release(); err != nil {
 		t.Fatal(err)
 	}
 	if got := <-posted; got.err != nil || got.status != http.StatusAccepted {
