@@ -138,6 +138,8 @@ func proveOwnHandlingIsSlower(t *testing.T, backend, cleanUp string) {
 	customer.requireAnswers(process, "first")
 	customer.write("second")
 	customer.requireAnswers(process, "second")
+	// The row is about one answer, not about a stop while a reply is being sent.
+	awaitWhatsAppRepliesTakenUp(t, process.endpoint(t)+"/v1/rpc", servedEventPublishFixtureBundleHash(t, opts.SourceRoot))
 	if err := process.stop(); err != nil {
 		t.Fatal(err, process.output.String())
 	}
