@@ -11,6 +11,7 @@ import (
 	runtimecontracts "github.com/division-sh/swarm/internal/runtime/contracts"
 	"github.com/division-sh/swarm/internal/runtime/core/attemptgeneration"
 	"github.com/division-sh/swarm/internal/runtime/executionmode"
+	"github.com/division-sh/swarm/internal/runtime/failures"
 	"github.com/division-sh/swarm/internal/runtime/plangeneration"
 	"github.com/division-sh/swarm/internal/runtime/semanticvalue"
 	"github.com/google/uuid"
@@ -241,6 +242,50 @@ type ProposedEffectStore interface {
 type ProposedEffectReadback struct {
 	ContinuationState string `json:"continuation_state"`
 	DispatchState     string `json:"dispatch_state"`
+	DispatchReason    string `json:"dispatch_reason,omitempty"`
 	RequestEventID    string `json:"request_event_id"`
 	ActivityID        string `json:"activity_id"`
+}
+
+// DispatchLine is the card's one line about the approved call.
+func (r ProposedEffectReadback) DispatchLine() string {
+	if r.DispatchReason != "" {
+		return r.DispatchReason
+	}
+	return "Dispatch: " + r.DispatchState
+}
+
+// DispatchReason says why an approved call didn't go out, or may not have. It
+// uses only the failure's code and HTTP status, never the provider's text.
+func DispatchReason(state string, failure failures.Envelope) string {
+	const check = " Check with the recipient before sending it again."
+	switch code := failure.Detail.Code; state {
+	case "failed":
+		status := failure.Detail.Attributes["status"]
+		switch code {
+		case "provider_unauthorized", "provider_forbidden":
+			return fmt.Sprintf("Failed: the provider refused the access (HTTP %v).", status)
+		case "provider_response_rejected":
+			return fmt.Sprintf("Failed: the provider did not accept it (HTTP %v).", status)
+		case "activity_tool_not_declared":
+			return "Failed: the flow's files no longer have this tool. Nothing was sent."
+		}
+		if status != nil {
+			return fmt.Sprintf("Failed: the provider answered with an error (HTTP %v).", status)
+		}
+		return "Failed: Swarm could not carry out the call (" + code + ")."
+	case "uncertain":
+		happened := ""
+		switch failure.Operation {
+		case "execute_non_idempotent_http":
+			happened = ": the connection broke off after the message had gone out"
+			if reason := failure.Detail.Attributes["reason_code"]; reason != nil && reason != "activity_http_transport_uncertain" {
+				happened = ": the provider answered, but its answer couldn't be read"
+			}
+		case "recover_displaced_http_activity":
+			happened = ": Swarm stopped before it had stored the provider's answer"
+		}
+		return "Not known whether it was sent" + happened + "." + check
+	}
+	return ""
 }

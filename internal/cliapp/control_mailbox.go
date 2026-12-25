@@ -88,6 +88,7 @@ type mailboxDecisionCardAnchor struct {
 type mailboxEffectState struct {
 	ContinuationState string `json:"continuation_state"`
 	DispatchState     string `json:"dispatch_state"`
+	DispatchReason    string `json:"dispatch_reason"`
 	RequestEventID    string `json:"request_event_id"`
 	ActivityID        string `json:"activity_id"`
 }
@@ -612,6 +613,9 @@ func writeMailboxDetailResult(out io.Writer, result mailboxDetailProjection) {
 		writeCLIFieldLine(out, cliDetailField{Key: "decision", Value: card.Decision}, cliDetailField{Key: "activity", Value: card.Anchor.ActivityID})
 		writeCLIFieldLine(out, cliDetailField{Key: "authorization", Value: card.Status}, cliDetailField{Key: "dispatch", Value: result.Effect.DispatchState})
 		fmt.Fprintf(out, "activity_request_id=%s\n", result.Effect.RequestEventID)
+		if result.Effect.DispatchReason != "" {
+			fmt.Fprintln(out, result.Effect.DispatchReason)
+		}
 	}
 	fmt.Fprintf(out, "card_content_hash=%s\n", card.CardContentHash)
 	question, _ := card.Snapshot["title"].(string)

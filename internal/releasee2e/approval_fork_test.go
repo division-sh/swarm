@@ -34,9 +34,49 @@ func newApprovalForkRun(t *testing.T, binary, backend, base string) *approvalFor
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		var body struct{ To string }
 		_ = json.NewDecoder(req.Body).Decode(&body)
+		if req.Method == http.MethodGet {
+			body.To = "read"
+		}
 		r.mu.Lock()
 		r.calls[body.To]++
+		first := r.calls[body.To] == 1
 		r.mu.Unlock()
+		switch {
+		case strings.HasPrefix(body.To, "refused") && first:
+			http.Error(w, "private provider text", http.StatusInternalServerError)
+			return
+		case strings.HasPrefix(body.To, "garbled"):
+			_, _ = w.Write([]byte(`"private provider text"`))
+			return
+		case strings.HasPrefix(body.To, "doubled"), strings.HasPrefix(body.To, "bad"):
+			if strings.HasPrefix(body.To, "bad") {
+				w.WriteHeader(http.StatusBadRequest)
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"ok":true}`))
+			return
+		case strings.HasPrefix(body.To, "plain"), body.To == "read":
+			_, _ = w.Write([]byte(`private provider text`))
+			return
+		case strings.HasPrefix(body.To, "silent"):
+			_, _ = w.Write([]byte(`{"note":"private provider text"}`))
+			return
+		case strings.HasPrefix(body.To, "null"):
+			_, _ = w.Write([]byte(`{"ok":null}`))
+			return
+		case strings.HasPrefix(body.To, "declined"):
+			_, _ = w.Write([]byte(`{"ok":false}`))
+			return
+		case strings.HasPrefix(body.To, "broken"):
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte(`{"ok":`))
+			_ = http.NewResponseController(w).Flush()
+			panic(http.ErrAbortHandler)
+		case strings.HasPrefix(body.To, "cut"):
+			if connection, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = connection.Close()
+			}
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
@@ -131,7 +171,7 @@ func (r *approvalForkRun) start(source string) {
 func (r *approvalForkRun) stop() {
 	r.Helper()
 	if err := r.p.stopAndWait(goldenShutdownGrace); err != nil {
-		r.Fatal(err)
+		r.Fatalf("stop: %v\n%s", err, r.p.output.String())
 	}
 }
 

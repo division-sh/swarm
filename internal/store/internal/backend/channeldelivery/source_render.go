@@ -102,7 +102,7 @@ func freezeCurrentCardTx(ctx context.Context, tx *sql.Tx, plan Plan, audience ch
 		if err != nil {
 			return channeldelivery.Frozen{}, fmt.Errorf("load exact card dispatch state: %w", err)
 		}
-		dispatch = readback.DispatchState
+		dispatch = readback.DispatchLine()
 	}
 	prompt, err := loadCurrentCardPromptTx(ctx, tx, plan, card, postgres)
 	if err != nil {

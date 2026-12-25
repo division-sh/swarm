@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -370,6 +371,8 @@ func TestLoopActivityRequestResultAndForkCarryGeneration(t *testing.T) {
 func TestActivityHTTPResponseSuccessPolicyParityCases(t *testing.T) {
 	tests := []struct {
 		name        string
+		method      string
+		uncertain   bool
 		status      int
 		body        string
 		policy      runtimecontracts.HTTPResponseSuccess
@@ -384,7 +387,14 @@ func TestActivityHTTPResponseSuccessPolicyParityCases(t *testing.T) {
 		{name: "string equality", status: http.StatusOK, body: `{"state":"accepted"}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "json_field_equals", Path: "response.body.state", Equals: "accepted"}},
 		{name: "numeric equality", status: http.StatusOK, body: `{"count":2}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "json_field_equals", Path: "response.body.count", Equals: int64(2)}},
 		{name: "provider failure", status: http.StatusOK, body: `{"ok":false}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "json_field_equals", Path: "response.body.ok", Equals: true}, wantClass: runtimefailures.ClassConnectorFailure, wantDetail: "provider_response_rejected"},
-		{name: "unresolved path", status: http.StatusOK, body: `{"ok":true}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "json_field_equals", Path: "response.body.missing", Equals: true}, wantClass: runtimefailures.ClassConnectorFailure, wantDetail: "provider_response_rejected"},
+		{name: "unresolved path", status: http.StatusOK, body: `{"ok":true}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "json_field_equals", Path: "response.body.missing", Equals: true}, wantClass: runtimefailures.ClassConnectorFailure, wantDetail: "provider_response_schema_invalid", uncertain: true},
+		{name: "null for a boolean", status: http.StatusOK, body: `{"ok":null}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "json_field_equals", Path: "response.body.ok", Equals: true}, wantClass: runtimefailures.ClassConnectorFailure, wantDetail: "provider_response_schema_invalid", uncertain: true},
+		{name: "object for a boolean", status: http.StatusOK, body: `{"ok":{"done":false}}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "json_field_equals", Path: "response.body.ok", Equals: true}, wantClass: runtimefailures.ClassConnectorFailure, wantDetail: "provider_response_schema_invalid", uncertain: true},
+		{name: "unreadable", status: http.StatusOK, body: `{"ok":true,"ok":true}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "http_status_2xx"}, wantClass: runtimefailures.ClassConnectorFailure, wantDetail: "provider_response_schema_invalid", uncertain: true},
+		{name: "unreadable read", method: http.MethodGet, status: http.StatusOK, body: `{"ok":true,"ok":true}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "http_status_2xx"}, wantClass: runtimefailures.ClassConnectorFailure, wantDetail: "provider_response_schema_invalid", uncertain: true},
+		{name: "empty", status: http.StatusOK, policy: runtimecontracts.HTTPResponseSuccess{Kind: "json_field_equals", Path: "response.body.ok", Equals: true}, wantClass: runtimefailures.ClassConnectorFailure, wantDetail: "provider_response_schema_invalid", uncertain: true},
+		{name: "plain text", status: http.StatusOK, body: `sent`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "http_status_2xx"}},
+		{name: "unreadable error", status: http.StatusBadRequest, body: `{"ok":true,"ok":true}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "http_status_2xx"}, wantClass: runtimefailures.ClassConnectorFailure, wantDetail: "provider_http_status"},
 		{name: "secret redaction", status: http.StatusOK, body: `{"state":"provider-secret"}`, policy: runtimecontracts.HTTPResponseSuccess{Kind: "json_field_equals", Path: "response.body.state", Equals: "accepted"}, secrets: []string{"provider-secret"}, wantClass: runtimefailures.ClassConnectorFailure, wantDetail: "provider_response_rejected", forbidError: "provider-secret"},
 	}
 
@@ -402,7 +412,7 @@ func TestActivityHTTPResponseSuccessPolicyParityCases(t *testing.T) {
 			policy := admittedActivityResponseSuccess(t, tc.policy)
 			_, err := executePreparedActivityHTTPTool(testAuthorActivityContext(t, context.Background()), preparedActivityHTTPTool{
 				toolName:   "policy_probe",
-				method:     http.MethodPost,
+				method:     cmp.Or(tc.method, http.MethodPost),
 				url:        server.URL,
 				timeout:    time.Second,
 				client:     server.Client(),
@@ -410,6 +420,9 @@ func TestActivityHTTPResponseSuccessPolicyParityCases(t *testing.T) {
 				success:    policy,
 				hasSuccess: true,
 			})
+			if got := activityHTTPOutcomeUncertain(err); got != tc.uncertain {
+				t.Fatalf("uncertain = %t, want %t: %v", got, tc.uncertain, err)
+			}
 			if tc.wantClass == "" {
 				if err != nil {
 					t.Fatalf("executePreparedActivityHTTPTool: %v", err)

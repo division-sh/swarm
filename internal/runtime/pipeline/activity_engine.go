@@ -232,11 +232,11 @@ func (d pipelineActivityDispatcher) executeActivityIntent(ctx context.Context, i
 	}
 	if intent.NativeSessionTarget != "" {
 		if !privateTarget {
-			return d.rejectChannelActivityTarget(ctx, intent, fmt.Errorf("authored session activity lost its frozen private target"))
+			return d.rejectActivityTarget(ctx, intent, fmt.Errorf("authored session activity lost its frozen private target"))
 		}
 		projection, err := d.coordinator.validateAuthoredSessionActivity(ctx, intent, activationLease)
 		if err != nil {
-			return d.rejectChannelActivityTarget(ctx, intent, err)
+			return d.rejectActivityTarget(ctx, intent, err)
 		}
 		target.value.authored = projection
 	}
@@ -244,12 +244,12 @@ func (d pipelineActivityDispatcher) executeActivityIntent(ctx context.Context, i
 	tool, ok := target.Tool()
 	if privateTarget {
 		if !intent.PlanGeneration.Valid() || !intent.PlanGeneration.Equal(target.Generation()) {
-			return d.rejectChannelActivityTarget(ctx, intent, runtimefailures.New(runtimefailures.ClassSchemaInvalid, "channel_activity_plan_generation_changed", "activity-runtime", "execute_activity", map[string]any{
+			return d.rejectActivityTarget(ctx, intent, runtimefailures.New(runtimefailures.ClassSchemaInvalid, "channel_activity_plan_generation_changed", "activity-runtime", "execute_activity", map[string]any{
 				"tool": intent.Tool, "requested_generation": intent.PlanGeneration.Diagnostic(), "available_generation": target.Generation().Diagnostic(),
 			}))
 		}
 	} else if strings.HasPrefix(intent.Tool, runtimecontracts.PrivateChannelActivityPrefix) {
-		return d.rejectChannelActivityTarget(ctx, intent, runtimefailures.New(runtimefailures.ClassTargetUnreachable, "channel_activity_plan_generation_unavailable", "activity-runtime", "execute_activity", map[string]any{
+		return d.rejectActivityTarget(ctx, intent, runtimefailures.New(runtimefailures.ClassTargetUnreachable, "channel_activity_plan_generation_unavailable", "activity-runtime", "execute_activity", map[string]any{
 			"tool": intent.Tool, "requested_generation": intent.PlanGeneration.Diagnostic(),
 		}))
 	} else {
@@ -257,7 +257,7 @@ func (d pipelineActivityDispatcher) executeActivityIntent(ctx context.Context, i
 		tool, ok = source.ActivityToolEntry(node, intent.Tool)
 	}
 	if !ok {
-		return d.publishActivityFailure(ctx, intent, runtimefailures.New(runtimefailures.ClassTargetUnreachable, "activity_tool_not_declared", "activity-runtime", "execute_activity", map[string]any{"tool": intent.Tool}))
+		return d.rejectActivityTarget(ctx, intent, runtimefailures.New(runtimefailures.ClassTargetUnreachable, "activity_tool_not_declared", "activity-runtime", "execute_activity", map[string]any{"tool": intent.Tool}))
 	}
 	return d.executeAdmittedActivityTool(ctx, intent, source, tool)
 }
@@ -514,7 +514,7 @@ func (d pipelineActivityDispatcher) executeNonIdempotentActivityIntent(ctx conte
 		if activityHTTPOutcomeUncertain(err) {
 			status = ActivityAttemptStatusUncertain
 			cause = runtimefailures.FromError(runtimefailures.Wrap(runtimefailures.ClassOutcomeUncertain, "activity_provider_outcome_uncertain", "activity-runtime", "execute_non_idempotent_http", map[string]any{
-				"activity_id": intent.ActivityID, "tool": intent.Tool, "redacted_cause": redacted,
+				"activity_id": intent.ActivityID, "tool": intent.Tool, "redacted_cause": redacted, "reason_code": cause.Failure.Detail.Code,
 			}, err), "activity-runtime", "execute_non_idempotent_http")
 		}
 		payload := activityFailurePayload(intent, cause)
@@ -533,7 +533,7 @@ func (d pipelineActivityDispatcher) executeNonIdempotentActivityIntent(ctx conte
 	return d.publishCommittedActivityAttempt(ctx, intent, stored, committed, err, "complete_activity_attempt")
 }
 
-func (d pipelineActivityDispatcher) rejectChannelActivityTarget(ctx context.Context, intent runtimeengine.ActivityIntent, cause error) error {
+func (d pipelineActivityDispatcher) rejectActivityTarget(ctx context.Context, intent runtimeengine.ActivityIntent, cause error) error {
 	d.captureActivityJournal()
 	if d.coordinator == nil || d.coordinator.workflowStore == nil || !d.coordinator.workflowStore.enabled() || d.journal == nil {
 		return d.publishActivityFailure(ctx, intent, cause)
@@ -1131,11 +1131,6 @@ func executePreparedActivityHTTPTool(ctx context.Context, prepared preparedActiv
 		if readErr != nil {
 			return nil, activityHTTPUncertainError{err: runtimefailures.Wrap(runtimefailures.ClassOutcomeUncertain, "activity_http_response_read_uncertain", "activity-runtime", "read_http_response", map[string]any{"tool": prepared.toolName}, redactActivityError(readErr, prepared.secrets))}
 		}
-		parsed, err := parseHTTPActivityResponse(raw)
-		if err != nil {
-			return nil, runtimefailures.Wrap(runtimefailures.ClassConnectorFailure, "provider_response_schema_invalid", "activity-runtime", "admit_http_response", map[string]any{"tool": prepared.toolName}, err)
-		}
-		parsed = runtimemanagedcredentials.RedactValue(parsed, prepared.secrets...)
 		if prepared.managedAuth != nil && resp.StatusCode == http.StatusUnauthorized && !refreshedAfterUnauthorized {
 			refreshedAfterUnauthorized = true
 			token, record, refreshErr := prepared.managedAuth.TokenSource.Refresh(ctx, prepared.managedAuth.Request, prepared.managedAuth.Token)
@@ -1156,6 +1151,11 @@ func executePreparedActivityHTTPTool(ctx context.Context, prepared preparedActiv
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return nil, activityHTTPStatusFailure(prepared.toolName, resp.StatusCode)
 		}
+		parsed, err := parseHTTPActivityResponse(raw)
+		if err != nil {
+			return nil, unreadableActivityAnswer("provider_response_schema_invalid", "admit_http_response", map[string]any{"tool": prepared.toolName}, err)
+		}
+		parsed = runtimemanagedcredentials.RedactValue(parsed, prepared.secrets...)
 		responseEnv := map[string]any{
 			"response": map[string]any{
 				"status":  resp.StatusCode,
@@ -1163,33 +1163,53 @@ func executePreparedActivityHTTPTool(ctx context.Context, prepared preparedActiv
 				"body":    parsed,
 			},
 		}
-		if prepared.hasSuccess {
-			if err := prepared.success.Evaluate(responseEnv); err != nil {
-				return nil, runtimefailures.Wrap(runtimefailures.ClassConnectorFailure, "provider_response_rejected", "activity-runtime", "validate_http_response", map[string]any{"tool": prepared.toolName, "status": resp.StatusCode}, redactActivityError(err, prepared.secrets))
-			}
+		if err := prepared.requireSuccess(responseEnv, resp.StatusCode); err != nil {
+			return nil, err
 		}
 		result := parsed
 		if prepared.hasResponseMapping {
 			mapped, err := prepared.responseMapping.Render(responseEnv)
 			if err != nil {
-				return nil, runtimefailures.Wrap(runtimefailures.ClassConnectorFailure, "provider_response_projection_failed", "activity-runtime", "project_http_response", map[string]any{"tool": prepared.toolName, "status": resp.StatusCode}, redactActivityError(err, prepared.secrets))
+				return nil, unreadableActivityAnswer("provider_response_projection_failed", "project_http_response", map[string]any{"tool": prepared.toolName, "status": resp.StatusCode}, redactActivityError(err, prepared.secrets))
 			}
 			result = mapped
 		}
 		if !prepared.outputSchema.IsZero() {
 			if err := prepared.outputSchema.Validate(result); err != nil {
-				return nil, runtimefailures.Wrap(runtimefailures.ClassConnectorFailure, "provider_response_schema_invalid", "activity-runtime", "validate_projected_response", map[string]any{"tool": prepared.toolName, "status": resp.StatusCode}, redactActivityError(err, prepared.secrets))
+				return nil, unreadableActivityAnswer("provider_response_schema_invalid", "validate_projected_response", map[string]any{"tool": prepared.toolName, "status": resp.StatusCode}, redactActivityError(err, prepared.secrets))
 			}
 		}
 		if prepared.hasCompiledResult {
 			projected, err := prepared.compiledResult.Project(result)
 			if err != nil {
-				return nil, runtimefailures.Wrap(runtimefailures.ClassConnectorFailure, "channel_result_projection_failed", "activity-runtime", "project_channel_result", map[string]any{"tool": prepared.toolName, "status": resp.StatusCode}, err)
+				return nil, unreadableActivityAnswer("channel_result_projection_failed", "project_channel_result", map[string]any{"tool": prepared.toolName, "status": resp.StatusCode}, err)
 			}
 			result = projected
 		}
 		return result, nil
 	}
+}
+
+// requireSuccess tells an answer that says no from one that doesn't say.
+func (prepared preparedActivityHTTPTool) requireSuccess(responseEnv map[string]any, status int) error {
+	if !prepared.hasSuccess {
+		return nil
+	}
+	err := prepared.success.Evaluate(responseEnv)
+	if err == nil {
+		return nil
+	}
+	attributes, cause := map[string]any{"tool": prepared.toolName, "status": status}, redactActivityError(err, prepared.secrets)
+	if errors.Is(err, runtimecontracts.ErrToolResponseSuccessUnresolved) {
+		return unreadableActivityAnswer("provider_response_schema_invalid", "validate_http_response", attributes, cause)
+	}
+	return runtimefailures.Wrap(runtimefailures.ClassConnectorFailure, "provider_response_rejected", "activity-runtime", "validate_http_response", attributes, cause)
+}
+
+// unreadableActivityAnswer is for a 2xx answer that doesn't say whether the call
+// worked. As after a cut connection, the provider may have carried it out.
+func unreadableActivityAnswer(code, operation string, attributes map[string]any, cause error) error {
+	return activityHTTPUncertainError{err: runtimefailures.Wrap(runtimefailures.ClassConnectorFailure, code, "activity-runtime", operation, attributes, cause)}
 }
 
 func activityHTTPStatusFailure(tool string, status int) error {

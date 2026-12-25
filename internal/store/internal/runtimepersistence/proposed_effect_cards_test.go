@@ -10,6 +10,7 @@ import (
 
 	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/events/eventtest"
+	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/packs"
 	runtimeauthoractivity "github.com/division-sh/swarm/internal/runtime/authoractivity"
 	"github.com/division-sh/swarm/internal/runtime/canonicaljson"
@@ -471,7 +472,25 @@ func TestProposedEffectReadbackKeepsAuthorizationAndDispatchAxesSeparateOnBothSt
 				}
 				frozen, err := channeldelivery.FreezeCurrentSourceTx(ctx, tx, plan, postgres)
 				_ = tx.Rollback()
-				if err != nil || !strings.Contains(frozen.FullText, "Dispatch: "+status) {
+				want := map[string]string{
+					runtimepipeline.ActivityAttemptStatusFailed:    "Failed: Swarm could not carry out the call (proposed_effect_readback_fixture).",
+					runtimepipeline.ActivityAttemptStatusUncertain: "Not known whether it was sent. Check with the recipient before sending it again.",
+				}[status]
+				if readback.DispatchReason != want {
+					t.Fatalf("reason = %q, want %q", readback.DispatchReason, want)
+				}
+				if want != "" {
+					// The result isn't published yet, so nothing is known about a step on it.
+					list, err := cards.(interface {
+						ListOperatorRuntimeIncidents(context.Context, operatorread.OperatorRuntimeIncidentListOptions) (operatorread.OperatorRuntimeIncidentListResult, error)
+					}).ListOperatorRuntimeIncidents(ctx, operatorread.OperatorRuntimeIncidentListOptions{SinceHours: 24, Component: "activity-runtime"})
+					if err != nil || len(list.Incidents) != 1 || !strings.Contains(list.Incidents[0].SampleMessage, want+" See the card: ") {
+						t.Fatalf("incidents = %+v, %v", list.Incidents, err)
+					}
+				} else {
+					want = "Dispatch: " + status
+				}
+				if err != nil || !strings.Contains(frozen.FullText, "\n"+want) {
 					t.Fatalf("channel render diverges from canonical dispatch %s: text=%q err=%v", status, frozen.FullText, err)
 				}
 				overwriteProposedEffectAttemptMode(t, ctx, cards, continuation.RequestEventID, executionmode.Mock)

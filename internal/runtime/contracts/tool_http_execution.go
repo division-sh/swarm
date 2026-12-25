@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -867,13 +868,16 @@ func compileToolResponseSuccess(success HTTPResponseSuccess) (ToolResponseSucces
 	}
 }
 
+// ErrToolResponseSuccessUnresolved means the answer says neither yes nor no.
+var ErrToolResponseSuccessUnresolved = errors.New("response_success has no readable value")
+
 func (p ToolResponseSuccessPolicy) Evaluate(response map[string]any) error {
 	if p.value == nil {
 		return nil
 	}
 	got, ok := p.value.path.lookup(response)
 	if !ok {
-		return fmt.Errorf("response_success path %q did not resolve", p.value.path.syntax)
+		return fmt.Errorf("%w: %q", ErrToolResponseSuccessUnresolved, p.value.path.syntax)
 	}
 	switch p.value.kind {
 	case toolResponseSuccessHTTP2xx:
@@ -884,7 +888,10 @@ func (p ToolResponseSuccessPolicy) Evaluate(response map[string]any) error {
 		return nil
 	case toolResponseSuccessJSONFieldEquals:
 		admitted, err := canonicaljson.FromGo(got)
-		if err != nil || !admitted.Equal(p.value.equals) {
+		if err != nil || admitted.Kind() != p.value.equals.Kind() {
+			return fmt.Errorf("%w: %q", ErrToolResponseSuccessUnresolved, p.value.path.syntax)
+		}
+		if !admitted.Equal(p.value.equals) {
 			return fmt.Errorf("response_success failed at %s: value did not equal the admitted scalar", p.value.path.syntax)
 		}
 		return nil
