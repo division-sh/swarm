@@ -20,7 +20,6 @@ import (
 // This is the incoming handoff, not an outgoing retry queue. The private capture
 // and selected publication owners retain all durable state and retirement rules.
 type sessionBusinessHandoff struct {
-	mu      sync.Mutex
 	input   *sessionInputOwner
 	trigger providertriggers.InboundAdmissionPlan
 	alias   string
@@ -34,8 +33,6 @@ func (h *sessionBusinessHandoff) drain(ctx context.Context) error {
 	if h == nil || h.input == nil || h.input.native == nil || h.bus == nil || h.store == nil || h.alias == "" || ctx == nil {
 		return fmt.Errorf("native handoff requires its capture, input, runtime and selected publication owners")
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -58,7 +55,15 @@ func (h *sessionBusinessHandoff) drain(ctx context.Context) error {
 
 func (h *sessionBusinessHandoff) publish(ctx context.Context, event capturedEvent) error {
 	spool := h.input.native.spool
+	// The message's own handling and ReconcileIncoming can take up the same capture.
+	// The slower one waits until it is stored, and then finds it done.
+	spool.publishing.Lock()
+	stored := sync.OnceFunc(spool.publishing.Unlock)
+	defer stored()
 	settled, err := spool.reconcilePublished(ctx, event, h.store)
+	if errors.Is(err, errCaptureMissing) {
+		return h.requirePublished(ctx, event)
+	}
 	if err != nil || settled {
 		return err
 	}
@@ -81,9 +86,13 @@ func (h *sessionBusinessHandoff) publish(ctx context.Context, event capturedEven
 				return errors.Join(err, h.bus.AbandonInboundDeliveryPlan(context.WithoutCancel(ctx), prepared.plan))
 			}
 		}
+		prepared.stored = stored // A publication that is rolled back keeps the lock.
 		result, err := prepared.commitAndDispatch()
 		if err == nil && result.Acknowledged {
-			return spool.retirePublished(ctx, event, h.store)
+			if err := spool.retirePublished(ctx, event, h.store); !errors.Is(err, errCaptureMissing) {
+				return err
+			}
+			return h.requirePublished(ctx, event)
 		}
 		if err == nil {
 			return errCapturePublicationPending
@@ -98,4 +107,21 @@ func (h *sessionBusinessHandoff) publish(ctx context.Context, event capturedEven
 			return err
 		}
 	}
+}
+
+// A capture that is gone was finished only if exactly this message is stored.
+func (h *sessionBusinessHandoff) requirePublished(ctx context.Context, event capturedEvent) error {
+	identity, err := event.PublicationIdentity()
+	if err != nil {
+		return err
+	}
+	record, found, err := h.store.LoadInboundPublicationByIdentity(ctx, identity)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errCaptureMissing
+	}
+	_, err = verifyHistoricalCapture(event, record)
+	return err
 }

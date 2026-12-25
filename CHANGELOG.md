@@ -34,6 +34,9 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
 - After a kill, an agent with memory first repeats the model call that was cut
   off and only then takes up the next message. Until now that message could go
   first, and the message whose call was cut off was given up.
+- A WhatsApp account stays connected when one of its messages is handled while
+  another account reconnects. Until now it could be closed until the next start,
+  and a start could end with an error.
 
 ### Fixed
 
