@@ -542,6 +542,12 @@ func TestStartupTopologyRefusesUnfinalizedPostSnapshotConstruction(t *testing.T)
 	if err := am.CompleteDynamicFlowRuntimeStartupTopology(ctx, startup); err == nil || !strings.Contains(err.Error(), "lacks pending authorization") {
 		t.Fatalf("post-snapshot construction bypassed its exact finalizer: %v", err)
 	}
+	am.dynamicFlowReadinessMu.Lock()
+	held := am.dynamicFlowStartupTopologyPending
+	am.dynamicFlowReadinessMu.Unlock()
+	if held {
+		t.Fatal("the failed startup still holds the readiness loop")
+	}
 	after, found, err := instances.LoadDynamicFlowRuntimeReadiness(ctx, plan.Readiness.RunID, unfinalized.Instance.Route())
 	if err != nil || !found || !reflect.DeepEqual(before, after) || flowActivationAttemptReadyForTest(am, ctx, unfinalized) {
 		t.Fatalf("refusal changed unfinalized topology: before=%+v after=%+v found=%v err=%v", before, after, found, err)

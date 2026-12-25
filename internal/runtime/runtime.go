@@ -2027,6 +2027,9 @@ func (rt *Runtime) prepareStartLocked(ctx context.Context, checked *StartupSourc
 	}
 	if rt.Scheduler != nil {
 		if err := rt.Scheduler.PrepareStartup(); err != nil {
+			if rt.Manager != nil {
+				rt.Manager.ReleaseReadinessLoopAfterStartup()
+			}
 			return nil, fmt.Errorf("prepare scheduler before topology finalization: %w", err)
 		}
 	}
@@ -2056,6 +2059,9 @@ func (rt *Runtime) prepareStartLocked(ctx context.Context, checked *StartupSourc
 		return nil
 	})
 	return &PreparedStartup{runtime: rt, admit: admit, start: func(completePreparedTopology func() error) error {
+		if rt.Manager != nil {
+			defer rt.Manager.ReleaseReadinessLoopAfterStartup()
+		}
 		if err := admit(); err != nil {
 			return err
 		}
