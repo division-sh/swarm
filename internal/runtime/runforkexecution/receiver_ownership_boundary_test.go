@@ -323,6 +323,10 @@ func receiverOwnershipCollect(pkg *types.Package, info *types.Info, fset *token.
 								continue
 							}
 						}
+						// A yes or no names no receiver.
+						if field := structure.Field(i); field.Name() == "AskedAgain" && types.Identical(field.Type(), types.Typ[types.Bool]) {
+							continue
+						}
 						if !allowed[structure.Field(i).Name()] {
 							add(n, "competing_source_carrier_field:"+structure.Field(i).Name())
 						}
@@ -411,8 +415,8 @@ type EntityIdentity struct { EntityID, FlowInstance string }
 func ordinary(a, b string) EntityIdentity { return EntityIdentity{a, b} }
 `, []string{"ordinary/write:runtime/runfork.EntityIdentity.EntityID", "ordinary/write:runtime/runfork.EntityIdentity.FlowInstance"}},
 		{"carrier_cannot_grow_competing_fields", "runtime/runfork", "models.go", `package runfork
-type RunForkSelectedContractSourceEvent struct { SourceEventID string; EntityID string; FlowInstance string; AlternateOwner string; InputPublication string; JoinContinuation string; JoinRoute string; ContinuedFanOutRoutes string; ContinuedReplyRequests string; ContinuedReplyReturn string }
-`, []string{"competing_source_carrier_field:EntityID", "competing_source_carrier_field:FlowInstance", "competing_source_carrier_field:AlternateOwner", "competing_source_carrier_field:InputPublication", "competing_source_carrier_field:JoinContinuation", "competing_source_carrier_field:JoinRoute", "competing_source_carrier_field:ContinuedFanOutRoutes", "competing_source_carrier_field:ContinuedReplyRequests", "competing_source_carrier_field:ContinuedReplyReturn"}},
+type RunForkSelectedContractSourceEvent struct { SourceEventID string; EntityID string; FlowInstance string; AlternateOwner string; InputPublication string; JoinContinuation string; JoinRoute string; ContinuedFanOutRoutes string; ContinuedReplyRequests string; ContinuedReplyReturn string; AskedAgain string }
+`, []string{"competing_source_carrier_field:EntityID", "competing_source_carrier_field:FlowInstance", "competing_source_carrier_field:AlternateOwner", "competing_source_carrier_field:InputPublication", "competing_source_carrier_field:JoinContinuation", "competing_source_carrier_field:JoinRoute", "competing_source_carrier_field:ContinuedFanOutRoutes", "competing_source_carrier_field:ContinuedReplyRequests", "competing_source_carrier_field:ContinuedReplyReturn", "competing_source_carrier_field:AskedAgain"}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			fset := token.NewFileSet()
