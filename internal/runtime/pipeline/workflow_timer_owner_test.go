@@ -287,15 +287,16 @@ func VerifyNativeWorkflowTimerLifecycleFirstRevisedInitialTimerUsesDynamicReadin
 				t.Fatal(err)
 			}
 			outcome, _, err := projection.fireWakeup(liveCtx, wakeup)
+			// The bus still dispatches with the predecessor's source, which has no such timer.
 			var failure *runtimefailures.Error
-			staleSourceOnly := runtimefailures.OnlyBranches(err, func(cause error) bool {
-				return cause.Error() == "accepted workflow timer declaration revision is stale"
+			missingDeclarationOnly := runtimefailures.OnlyBranches(err, func(cause error) bool {
+				return cause.Error() == fmt.Sprintf("workflow timer declaration %s is unavailable", active[0].Ref.DeclarationKey)
 			})
-			if outcome != WorkflowTimerFireCommitted || !errors.As(err, &failure) || failure.Failure.Class != runtimefailures.ClassInternalFailure || failure.Failure.Detail.Code != "event_interceptor_failed" || failure.Failure.Component != "eventbus" || failure.Failure.Operation != "run_interceptor" || !staleSourceOnly {
-				t.Fatalf("prospective fire must commit publication but refuse stale-source admission: outcome=%q err=%v", outcome, err)
+			if outcome != WorkflowTimerFireCommitted || !errors.As(err, &failure) || failure.Failure.Class != runtimefailures.ClassInternalFailure || failure.Failure.Detail.Code != "event_interceptor_failed" || failure.Failure.Component != "eventbus" || failure.Failure.Operation != "run_interceptor" || !missingDeclarationOnly {
+				t.Fatalf("prospective fire must commit publication but refuse a source without the timer: outcome=%q err=%v", outcome, err)
 			}
 			if bus.publishedCount() != 0 {
-				t.Fatalf("stale-source event dispatched successfully %d times, want zero", bus.publishedCount())
+				t.Fatalf("event without a declaration dispatched successfully %d times, want zero", bus.publishedCount())
 			}
 			persisted, readErr := fixture.PublishedEvent(liveCtx, timeridentity.WorkflowTimerOccurrenceEventID(active[0].occurrence()))
 			if readErr != nil || persisted.ExecutionMode() != executionmode.Mock {

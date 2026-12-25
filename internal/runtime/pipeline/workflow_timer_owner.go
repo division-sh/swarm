@@ -1239,15 +1239,6 @@ func (l *WorkflowTimerLifecycle) AuthorizeAcceptedEvent(ctx context.Context, evt
 	if !found || activation.Ref != occurrence.Activation {
 		return WorkflowTimerActivation{}, occurrence, true, fmt.Errorf("accepted workflow timer activation is missing or mismatched")
 	}
-	current, err := l.workflowTimerActivationDeclarationCurrent(ctx, activation)
-	if err != nil {
-		return WorkflowTimerActivation{}, occurrence, true, err
-	}
-	if !current {
-		return WorkflowTimerActivation{}, occurrence, true, fmt.Errorf(
-			"accepted workflow timer declaration revision is stale",
-		)
-	}
 	if _, err := activation.ValidatePublishedOccurrence(evt); err != nil {
 		return WorkflowTimerActivation{}, occurrence, true, err
 	}

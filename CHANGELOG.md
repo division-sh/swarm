@@ -60,6 +60,8 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   the next start and runs once. If a step can't be claimed or its end can't be
   stored, the error is in the server's log and the step is taken up again while
   the server runs. (#3304)
+- The server also starts after a change to a timer's delay if the timer had gone
+  off just before the stop. What it sent is handled once. (#3304)
 - A message an agent has just taken up when the server is stopped is handled once
   instead of being lost. (#3304)
 - The first `swarm serve` of a project with sub-flows no longer ends now and then
