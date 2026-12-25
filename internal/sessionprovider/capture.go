@@ -2,6 +2,7 @@ package sessionprovider
 
 import (
 	"context"
+	"sync"
 
 	runtimeinbound "github.com/division-sh/swarm/internal/runtime/inboundpublication"
 	capturedata "github.com/division-sh/swarm/internal/sessioncapture"
@@ -26,6 +27,7 @@ var errCapturePublicationPending = capturedata.ErrCapturePublicationPending
 type captureStore struct {
 	owner        *sessionstate.Capture
 	connectionID string
+	publishing   sync.Mutex // held until a message is stored, not until it is answered
 }
 
 func newCaptureStore(ctx context.Context, owner *sessionstate.Owner, connectionID string) (*captureStore, error) {

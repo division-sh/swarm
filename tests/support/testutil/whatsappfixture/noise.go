@@ -80,6 +80,9 @@ func (p *Transport) ClientPayload() *waWa6.ClientPayload {
 	return proto.Clone(p.payload).(*waWa6.ClientPayload)
 }
 
+// Close drops this one connection like a network break.
+func (p *Transport) Close() error { return p.conn.CloseNow() }
+
 var ErrMalformedNode = errors.New("SDK test peer received malformed encrypted node")
 
 type noiseCipher struct {

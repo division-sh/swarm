@@ -5,35 +5,27 @@ package sessionprovider
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/division-sh/swarm/internal/channelonboarding"
 )
 
 func (i *runtimeIncoming) drain(ctx context.Context) error {
-	i.mu.Lock()
-	defer i.mu.Unlock()
+	if i.registered != nil {
+		return i.handoff.drain(ctx) // The operator's messages belong to the connection's own runtimeIncoming.
+	}
 	rows, err := i.connection.captures.pendingPublications(ctx)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
-		if row.event.Scope.Kind != channelonboarding.SessionInputOnboarding {
-			continue
-		}
-		if i.connection.operation.DeploymentRegistration && i.connection.operatorAccount.Account != "" {
-			settled, err := i.settleDeploymentOperator(ctx, row.event)
-			if err != nil {
+		if row.event.Scope.Kind == channelonboarding.SessionInputOnboarding {
+			if err := i.settleOnboarding(ctx, row); err != nil {
 				return err
 			}
-			if settled {
-				continue
-			}
-		}
-		if err := i.settleClaim(ctx, row.event); err != nil {
-			return err
 		}
 	}
-	if i.connection.operation.DeploymentRegistration && i.registered == nil {
+	if i.connection.operation.DeploymentRegistration {
 		for _, row := range rows {
 			if row.event.Scope.Kind == channelonboarding.SessionInputBusiness {
 				if err := i.connection.reconcileRegisteredBusiness(ctx, row.event); err != nil {
@@ -44,6 +36,25 @@ func (i *runtimeIncoming) drain(ctx context.Context) error {
 		return nil
 	}
 	return i.handoff.drain(ctx)
+}
+
+// settleOnboarding shares the lock of the customers' messages. All of these
+// messages are settled under it, so one that waits no longer is done.
+func (i *runtimeIncoming) settleOnboarding(ctx context.Context, row pendingCapture) error {
+	spool := i.connection.captures
+	spool.publishing.Lock()
+	defer spool.publishing.Unlock()
+	rows, err := spool.pendingPublications(ctx)
+	if err != nil || !slices.ContainsFunc(rows, func(waiting pendingCapture) bool { return waiting.sequence == row.sequence }) {
+		return err
+	}
+	if i.connection.operation.DeploymentRegistration && i.connection.operatorAccount.Account != "" {
+		settled, err := i.settleDeploymentOperator(ctx, row.event)
+		if err != nil || settled {
+			return err
+		}
+	}
+	return i.settleClaim(ctx, row.event)
 }
 
 func (i *runtimeIncoming) settleClaim(ctx context.Context, event capturedEvent) error {

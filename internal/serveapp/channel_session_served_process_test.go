@@ -133,6 +133,7 @@ func TestServedWhatsAppSDKProcessHelper(t *testing.T) {
 	opts.SwarmDir, opts.SwarmDirSet = config.SwarmDir, true
 	opts.WorkspaceBackend, opts.WorkspaceBackendSet = "host", true
 	opts.APIListenAddr, opts.MCPListenAddr = "127.0.0.1:0", "127.0.0.1:0"
+	opts.TestLifecycleProbe = newHeldServer(t)
 	opts.SelfCheck = true
 	opts.Output, opts.ErrorOutput = os.Stdout, os.Stderr
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

@@ -33,6 +33,7 @@ type preparedSessionBusiness struct {
 	plan    bus.InboundDeliveryPlan
 	command inbound.CommitCommand
 	history *inbound.Record
+	stored  func() // called before the dispatch, may be nil
 }
 
 func prepareSessionBusinessPublication(ctx context.Context, input input.Admission, trigger providertriggers.InboundAdmissionPlan, alias string, eventBus *bus.EventBus, store sessionBusinessStore, posture executionposture.Posture, channel packs.SatisfactionPlan) (preparedSessionBusiness, error) {
@@ -229,6 +230,9 @@ func (p preparedSessionBusiness) commitAndDispatch() (inbound.CommitResult, erro
 	cleanupContext := context.WithoutCancel(p.ctx)
 	if !result.Acknowledged || !result.Record.Created {
 		return result, errors.Join(commitErr, p.bus.AbandonInboundDeliveryPlan(cleanupContext, p.plan))
+	}
+	if p.stored != nil {
+		p.stored()
 	}
 	prepared, err := p.bus.ApplyInboundDeliveryCommit(cleanupContext, p.plan, result.Publications)
 	if err != nil {

@@ -32,7 +32,6 @@ type runtimeIncomingStore interface {
 }
 
 type runtimeIncoming struct {
-	mu         sync.Mutex
 	connection *RuntimeConnection
 	store      runtimeIncomingStore
 	handoff    *sessionBusinessHandoff
