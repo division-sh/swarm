@@ -67,6 +67,16 @@ func (s *changingShop) goesOn(run, customer string, seen int) {
 	s.wantReplies(customer+" gets one answer", run, replies+1)
 }
 
+// refusesFork wants the sentence for a record that contradicts itself, and
+// whether the run that gets the messages is paused now.
+func (s *changingShop) refusesFork(run string, options ...string) {
+	s.t.Helper()
+	out, diagnostic, code := runServedCLICommand(s.t, s.endpoint, append([]string{"run", "fork", run, "--idempotency-key", s.key()}, options...))
+	if code != 3 || !strings.Contains(diagnostic, "Swarm can't confirm its own records of this run, so it made no fork.") || !strings.Contains(diagnostic, " was not paused by this command.") {
+		s.t.Fatalf("fork: exit=%d %s%s", code, out, diagnostic)
+	}
+}
+
 func (s *changingShop) count(run, prefix string) (found int) {
 	s.t.Helper()
 	for name := range s.instances(run) {
@@ -327,10 +337,7 @@ func TestForkOfForkWaitingMessageBothStores(t *testing.T) {
 				usual := log.Writer()
 				log.SetOutput(io.MultiWriter(usual, &logs))
 				defer log.SetOutput(usual)
-				out, diagnostic, code := runServedCLICommand(t, s.endpoint, []string{"run", "fork", rang, "--source", s.root, "--idempotency-key", s.key()})
-				if code == 0 {
-					t.Fatalf("fork: %s%s", out, diagnostic)
-				}
+				s.refusesFork(rang, "--source", s.root)
 				hal := s.instances(rang)["hal"].Path
 				if said := logs.String(); hal == "" || !strings.Contains(said, "fork refused: these flow instances have waiting messages") || !strings.Contains(said, hal) {
 					t.Fatalf("the log doesn't name %q: %s", hal, said)
@@ -365,10 +372,7 @@ func TestForkOfForkRefusesDamagedRecordBothStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.start()
-			out, diagnostic, code := runServedCLICommand(t, s.endpoint, []string{"run", "fork", first, "--idempotency-key", s.key()})
-			if code == 0 {
-				t.Fatalf("a damaged record was forked: %s%s", out, diagnostic)
-			}
+			s.refusesFork(first)
 			s.control("pause", first)
 			s.control("continue", first)
 			s.goesOn(first, "one", 3)

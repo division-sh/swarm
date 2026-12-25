@@ -205,6 +205,11 @@ func TestForkRefusalGroupingAndMissingLanding(t *testing.T) {
 		{"unlisted alone", unlisted, false, "internal error\n" + unknown},
 		{"unrevisioned lookalike", errors.New("unsupported unrevisioned " + unrevisionedEventFacts), false, "internal error\n" + unknown},
 		{"unrevisioned suffix lookalike", errors.New(unrevisionedEventFacts + "; unrelated error"), false, "internal error\n" + unknown},
+		{"captured construction", errors.New("fixed constructor and selector have foreign source bundles"), false, records + "fixed constructor" + report + "\n" + unknown},
+		{"captured receiver", errors.New("fixed receiver lacks structural parent"), false, records + "fixed receiver" + report + "\n" + unknown},
+		{"captured selector", errors.New("fixed selector has no exact constructed source"), false, records + "fixed selector" + report + "\n" + unknown},
+		{"captured topology", errors.New("fixed topology lost captured constructor"), false, records + "fixed topology" + report + "\n" + unknown},
+		{"captured create", errors.New("historical create selector does not own the captured constructor"), false, records + "historical create selector does not own the captured constructor" + report + "\n" + unknown},
 		{"corrupt activation frontier", errors.New("fork activation source revision frontier is corrupt; recreate the store and retry"), false, records + "fork activation source revision frontier is corrupt" + report + "\n" + unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
