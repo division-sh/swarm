@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"sort"
 	"sync"
@@ -218,6 +219,26 @@ func observeDeploymentAccountHolder(ctx context.Context, manager *runtime.Runtim
 		status.State, status.Reason = "refused", "competing_holders"
 	}
 	return nil
+}
+
+// awaitServeRuns holds a message that arrives between the login and the release
+// of the runs. WhatsApp won't hand it over again, so a start that ends before
+// the release says that it is lost.
+func awaitServeRuns(released <-chan struct{}, output io.Writer) func(context.Context, string) error {
+	return func(ctx context.Context, account string) error {
+		select {
+		case <-released:
+			return nil
+		default:
+		}
+		select {
+		case <-released:
+			return nil
+		case <-ctx.Done():
+		}
+		fmt.Fprintf(output, "WhatsApp: a message to %s arrived during the start and was not stored; it will not come again, look for it on the phone\n", account)
+		return context.Cause(ctx)
+	}
 }
 
 // The source/run use is acquired for this delivery, not retained as pairing

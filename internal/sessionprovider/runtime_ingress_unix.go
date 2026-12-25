@@ -66,11 +66,18 @@ func newRuntimeIncoming(c *RuntimeConnection, opts RuntimeIncomingOptions) (*run
 		input: input, trigger: opts.Trigger, alias: opts.Alias, bus: opts.Bus, store: store, posture: opts.Posture, channel: c.plan}}, nil
 }
 
-func (c *RuntimeConnection) receive(ctx context.Context, raw any) (err error) {
+func (c *RuntimeConnection) receive(ctx context.Context, raw any) error {
 	message, ok := raw.(*events.Message)
 	if !ok {
 		return nil
 	}
+	if !message.Info.IsFromMe && c.awaitReleasedRuns() != nil {
+		return errIncomingAdmissionPending
+	}
+	return c.receiveMessage(ctx, message)
+}
+
+func (c *RuntimeConnection) receiveMessage(ctx context.Context, message *events.Message) (err error) {
 	if c.incoming == nil {
 		if c.operation.DeploymentRegistration {
 			return errIncomingAdmissionPending
@@ -130,6 +137,22 @@ func (c *RuntimeConnection) receive(ctx context.Context, raw any) (err error) {
 		ctx = work.Context()
 	}
 	return c.captureIncomingMessage(ctx, incoming, message, phone)
+}
+
+// The login precedes the release of the runs. Until then a message would count
+// as unclaimed, or enter a run whose recovery is still going on and stop it.
+func (c *RuntimeConnection) awaitReleasedRuns() error {
+	if c.awaitRuns == nil {
+		return nil
+	}
+	occurrence := c.state.currentOccurrence()
+	if occurrence == nil {
+		return errClientOccurrenceFenced
+	}
+	occurrence.mu.Lock()
+	callbacks := occurrence.callbacks
+	occurrence.mu.Unlock()
+	return c.awaitRuns(callbacks.waiting, c.operation.AccountReference)
 }
 
 func (c *RuntimeConnection) readSenderPhoneMap(ctx context.Context, jid types.JID) (types.JID, error) {

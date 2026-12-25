@@ -11728,8 +11728,12 @@ tool_model:
         V1 WhatsApp disables the SDK decrypted-event buffer and its persistent outgoing retry store. Their store
         methods refuse instead of creating hidden plaintext or resend spools. Decryption may advance provider ratchet
         state before Swarm's incoming capture; pre-capture redelivery and decryption-failure acknowledgments are not
-        claimed durably recoverable. This limitation never grants a successful Swarm capture acknowledgment. The
-        bounded incoming-only capture owner must prove its separate commit, publication and acknowledgment boundaries.
+        claimed durably recoverable. During a start this can be one message per account: the login precedes the
+        release of the runs, and an incoming message waits in memory, unacknowledged, until they take messages. If
+        that start is killed, stopped or fails, the message is lost; a stopped or failed start prints one line that
+        names the account, not the message or its sender. This limitation never grants a successful Swarm capture
+        acknowledgment. The bounded incoming-only capture owner must prove its separate commit, publication and
+        acknowledgment boundaries.
       session_provider_state_lifetime: >
         The concrete WhatsApp state owner opens the SDK database only while its stable connection directory is
         exclusively possessed, after the caller reserves onboarding or retained enabled responsibility. Provider

@@ -30,6 +30,8 @@ type callbackGuard struct {
 	failure      error
 	inFlight     int
 	drained      chan struct{}
+	waiting      context.Context // ends when the open callbacks are joined
+	endWaiting   context.CancelFunc
 }
 
 func newCallbackGuard(ctx context.Context, connectionID, occurrenceID string,
@@ -38,8 +40,9 @@ func newCallbackGuard(ctx context.Context, connectionID, occurrenceID string,
 	if ctx == nil || uuid.Validate(connectionID) != nil || uuid.Validate(occurrenceID) != nil || handle == nil || record == nil {
 		return nil, fmt.Errorf("WhatsApp callback requires exact connection/occurrence and handler/failure owners")
 	}
+	waiting, endWaiting := context.WithCancel(ctx)
 	return &callbackGuard{ctx: ctx, connectionID: connectionID, occurrenceID: occurrenceID,
-		handle: handle, record: record, drained: make(chan struct{})}, nil
+		handle: handle, record: record, drained: make(chan struct{}), waiting: waiting, endWaiting: endWaiting}, nil
 }
 
 func (g *callbackGuard) install(client *whatsmeow.Client) (uint32, error) {
@@ -126,6 +129,7 @@ func (g *callbackGuard) fence() {
 // refuses new callbacks but is not proof that an admitted callback has finished.
 func (g *callbackGuard) join(ctx context.Context) error {
 	g.fence()
+	g.endWaiting()
 	select {
 	case <-g.drained:
 		return nil
