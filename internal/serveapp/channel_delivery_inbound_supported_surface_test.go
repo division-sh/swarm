@@ -330,6 +330,86 @@ func (r telegramLongNoticeLLMRuntime) ContinueManagedSession(ctx context.Context
 	return response, nil
 }
 
+// addElectedDecisionOutcome routes the retire outcome to a customer that a
+// second event can construct first.
+func addElectedDecisionOutcome(t *testing.T, root string) {
+	t.Helper()
+	path := filepath.Join(root, "schema.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := string(raw)
+	for _, change := range [][2]string{
+		{"          advances_to: done\n", "          advances_to: done\n          emit: {event: service.retired, fields: {customer: \"ann\"}}\n"},
+		{"inputs:\n", "inputs:\n  - visit.booked\n"},
+		{"outputs:\n", "outputs:\n  - visit.booked\n  - service.retired\n"},
+		{"connect:\n", "connect:\n  - {event: visit.booked, from: ., to: customers, resolution: select-or-create}\n  - {event: service.retired, from: ., to: customers, resolution: select-or-create}\n"},
+	} {
+		if strings.Count(schema, change[0]) != 1 {
+			t.Fatalf("decision fixture lacks one %q", change[0])
+		}
+		schema = strings.Replace(schema, change[0], change[1], 1)
+	}
+	const count = "    data_accumulation:\n      writes: [{target_field: seen, value: state.seen + 1}]\n"
+	for name, body := range map[string]string{
+		"schema.yaml": schema, "events.yaml": "visit.booked:\n  customer: text\nservice.retired:\n  customer: text\n",
+		"customers/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
+		"customers/schema.yaml":   "instance: customer\nstages: []\ninputs: [visit.booked, service.retired]\n",
+		"customers/state.yaml":    "customer: text\nseen: 0\n",
+		"customers/nodes.yaml":    "desk:\n  visit.booked:\n" + count + "  service.retired:\n" + count,
+	} {
+		writeWorkflowValidationFixtureFile(t, filepath.Join(root, name), body)
+	}
+}
+
+// competeForDecisionOutcome constructs the outcome's customer after the pressed
+// decision planned it and before that outcome commits. The returned check
+// waits for both events and requires the decision to have lost once.
+func competeForDecisionOutcome(t *testing.T, rt *runtimepkg.Runtime, endpoint, sourceRoot string, election *firstEventsBarrier) func() {
+	t.Helper()
+	runs, err := readServedLandingRuns(t.Context(), rt)
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("landing run=%+v err=%v", runs, err)
+	}
+	visit := map[string]any{"run_id": runs[0].RunID, "bundle_hash": servedEventPublishFixtureBundleHash(t, sourceRoot), "event_name": "visit.booked",
+		"payload": map[string]any{"customer": "ann"}, "idempotency_key": "competing-visit"}
+	competed := make(chan struct{})
+	go func() {
+		defer close(competed)
+		election.between(t, func() {
+			if response := requestServedJSONRPCWithTimeout(t, endpoint, "event.publish", visit, 30*time.Second); response.Error != nil {
+				t.Errorf("competing first event was refused: %+v", response.Error)
+			}
+		})
+	}()
+	return func() {
+		t.Helper()
+		<-competed
+		var seen []any
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			instances, err := rt.Pipeline.ListWorkflowInstances(t.Context(), runs[0].RunID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen = nil
+			for _, instance := range instances {
+				if instance.WorkflowName == "customers" {
+					var entity operatorread.OperatorEntityFull
+					requireServedJSONRPCResult(t, endpoint, "entity.get", map[string]any{"run_id": runs[0].RunID, "entity_id": instance.EntityID}, &entity)
+					seen = append(seen, entity.Fields["seen"])
+				}
+			}
+			if len(seen) == 1 && seen[0] == float64(2) || time.Now().After(deadline) {
+				break
+			}
+		}
+		if losers, _ := election.outcome(); len(seen) != 1 || seen[0] != float64(2) || losers != 1 {
+			t.Fatalf("decision outcome lost: customers=%v losers=%d, want one customer with both events and one loser", seen, losers)
+		}
+	}
+}
+
 func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario string) {
 	t.Helper()
 	var takeover *issue3214Takeover
@@ -404,6 +484,14 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 	}
 	if takeover != nil || crashTakeover {
 		addIssue3214HandledOutcome(t, sourceRoot)
+	}
+	// The plain button press also loses the election for its outcome's receiver.
+	electedOutcome := scenario == "verdict" && deploymentTransport && !unheld && !rollback && takeover == nil && !crashTakeover
+	election := &firstEventsBarrier{}
+	if electedOutcome {
+		addElectedDecisionOutcome(t, sourceRoot)
+		election.expect(1)
+		election.install(t)
 	}
 	if scenario == "required_input" || scenario == "invalid_input" || scenario == "ordered_input" || scenario == "edit_loss_resend" ||
 		scenario == "cancel_input" || scenario == "skip_input" || scenario == "draft_chooser" || scenario == "quoted_two" {
@@ -1113,6 +1201,10 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 		rt := servedTestProcessRuntime(t, process)
 		proveDeploymentCallbackRollback(t, worklifetime.WithProcess(t.Context(), rt.Options.ProcessWorkOwner), rt.Bus.Store(), provider, callbackURL, signing, update, requestBody)
 	}
+	var requireElected func()
+	if electedOutcome {
+		requireElected = competeForDecisionOutcome(t, servedTestProcessRuntime(t, process), endpoint+"/v1/rpc", sourceRoot, election)
+	}
 	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost, callbackURL, strings.NewReader(string(requestBody)))
 	if err != nil {
 		t.Fatal(err)
@@ -1234,6 +1326,14 @@ func runChannelDeliveryInboundDispositionE2E(t *testing.T, backend, scenario str
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		if (scenario == "verdict" || scenario == "verdict_ack_loss") && len(provider.Acknowledgments()) > 0 && len(provider.Edits()) > 0 {
+			if requireElected != nil {
+				requireElected()
+				acknowledgments, edits := provider.Acknowledgments(), provider.Edits()
+				if len(acknowledgments) != 1 || acknowledgments[0]["text"] != nil || len(edits) != 1 ||
+					!strings.Contains(fmt.Sprint(edits[0]["text"]), "\nDecision: retire\n") || fmt.Sprint(edits[0]["reply_markup"]) != "map[inline_keyboard:[]]" {
+					t.Fatalf("elected decision answered the person with acknowledgments=%v edits=%v", acknowledgments, edits)
+				}
+			}
 			if deploymentTransport {
 				reader, err := storetest.OpenChannelObservation(backend, observerDSN)
 				if err != nil {
