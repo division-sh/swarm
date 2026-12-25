@@ -293,6 +293,39 @@ func TestEmbeddedConnectorPublicJourneysBothStores(t *testing.T) {
 						status(t, reason.provider, "connected", reason.shown)
 					})
 				}
+				t.Run("approved call", func(t *testing.T) {
+					for i, answer := range []http.HandlerFunc{
+						answerRenewal(503, "", "", `{"error":"unavailable"}`),
+						answerRenewal(400, "", "", `{"error":"invalid_request"}`),
+					} {
+						gate.next(1, answer)
+						before := gate.count()
+						request(t, "microsoft_graph_approved", fmt.Sprintf("approved %d", i))
+						var list struct {
+							Items []struct {
+								Card struct {
+									ID string `json:"card_id"`
+								} `json:"decision_card"`
+							}
+						}
+						if err := pollReleaseCondition(ctx, 75*time.Millisecond, func() (bool, error) {
+							err := process.rpc.call(ctx, "mailbox.list", map[string]any{"run_id": runID, "status": "pending"}, &list)
+							return len(list.Items) == 1, err
+						}); err != nil {
+							t.Fatal(err)
+						}
+						card, server := list.Items[0].Card.ID, []string{"--api-server", process.apiBase, "--api-token-file", token}
+						command("", append([]string{"mailbox", "decide", card, "approve"}, server...)...)
+						waitConnectorPublicResult(t, process, runID, "send_microsoft_graph_approved.failed", i+1, secrets)
+						if shown := command("", append([]string{"mailbox", "view", card}, server...)...); !strings.Contains(shown, "\nFailed: the login for this tool couldn't be renewed, so the call wasn't carried out.\n") {
+							t.Fatalf("the card doesn't name the login:\n%s", shown)
+						}
+						// The gate refused the only call, and the provider got none.
+						if len(gate.refused) != 1 || len(graph.SideEffects) != 0 || gate.count() != before+1 {
+							t.Fatalf("refused %d, carried out %d, renewals %d", len(gate.refused), len(graph.SideEffects), gate.count()-before)
+						}
+					}
+				})
 				for provider := range logins {
 					t.Run(provider+" works again", func(t *testing.T) {
 						gate.next(1, nil)
@@ -760,7 +793,7 @@ func answerRenewal(status int, header, value, body string) http.HandlerFunc {
 func writeConnectorPublicSource(t *testing.T, root string, endpoints map[string]string, githubInput map[string]any, command func(string, ...string) string) {
 	t.Helper()
 	writeReleaseFile(t, filepath.Join(root, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
-	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [slack.requested, notion.requested, microsoft_graph.requested, microsoft_graph_second.requested, github.requested, inbound.github.issue_opened, inbound.slack.app_mention]\n")
+	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [slack.requested, notion.requested, microsoft_graph.requested, microsoft_graph_second.requested, microsoft_graph_approved.requested, github.requested, inbound.github.issue_opened, inbound.slack.app_mention]\n")
 	inputs := map[string]any{}
 	nodes := map[string]any{}
 	literal := func(value any) *yaml.Node {
@@ -816,6 +849,11 @@ func writeConnectorPublicSource(t *testing.T, root string, endpoints map[string]
 	}
 	inputs["microsoft_graph_second.requested"] = map[string]any{"text": "text"}
 	nodes["microsoft_graph-second-worker"] = map[string]any{"microsoft_graph_second.requested": map[string]any{"activity": map[string]any{"id": "send_microsoft_graph_second", "tool": "microsoft_graph.send_mail", "input": activities["microsoft_graph"].input}}}
+	inputs["microsoft_graph_approved.requested"] = map[string]any{"text": "text"}
+	nodes["microsoft_graph-approved-worker"] = map[string]any{
+		"microsoft_graph_approved.requested":               map[string]any{"activity": map[string]any{"id": "send_microsoft_graph_approved", "tool": "microsoft_graph.send_mail", "input": activities["microsoft_graph"].input, "approval": map[string]any{"decision": "send_mail"}}},
+		"send_microsoft_graph_approved.revision_requested": map[string]any{"guard": true},
+	}
 	nodes["github-webhook-worker"] = map[string]any{"inbound.github.issue_opened": map[string]any{"activity": map[string]any{"id": "send_github_webhook", "tool": "github.create_issue", "input": githubValues}}}
 	// The shipped raw body is opaque JSON; acknowledge its typed delivery ID without selecting body members.
 	nodes["slack-webhook-worker"] = map[string]any{"inbound.slack.app_mention": map[string]any{"activity": map[string]any{"id": "send_slack_webhook", "tool": "slack.post_message", "input": map[string]any{"channel": literal("C-INBOUND"), "text": "payload.provider_event_id"}}}}
