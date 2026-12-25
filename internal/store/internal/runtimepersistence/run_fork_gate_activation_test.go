@@ -327,15 +327,15 @@ func TestMaterializeRunForkRootAuthoritiesExecuteWithForkIdentitySelectedStorePa
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := forkActivation.CommitDecision(stageDecisionEventID, decisionAt); err != nil {
+			// The source's decision has no effect yet. The fork decides for itself.
+			forkDecisionEventID, decided := uuid.NewString(), forkActivation
+			if err := decided.CommitDecision(forkDecisionEventID, now.Add(3*time.Minute)); err != nil {
 				t.Fatal(err)
 			}
 			buckets := map[string]map[string]any{}
-			if err := gateruntime.Store(buckets, forkActivation); err != nil {
+			if err := gateruntime.Store(buckets, decided); err != nil {
 				t.Fatal(err)
 			}
-			// This component executes the inherited decision, so construction
-			// must retain its buckets rather than open a fresh child approval.
 			commitPreparedWorkflowAggregateFixture(t, ctx, selected.(agentFixtureFlowStore), forkRunID, runtimepipeline.WorkflowInstance{
 				InstanceID: forkRunID, StorageRef: forkRunID, EntityID: forkRunID,
 				WorkflowName: ".", WorkflowVersion: target.WorkflowVersion, Mode: "static", StageDefined: true,
@@ -381,16 +381,22 @@ func TestMaterializeRunForkRootAuthoritiesExecuteWithForkIdentitySelectedStorePa
 			if coordinator == nil {
 				t.Fatal("construct fork root gate coordinator")
 			}
-			// Consume the inherited committed decision, never a fresh child approval.
-			if forkStageCard.Status != decisioncard.StatusDecided || forkStageCard.DecisionEventID != stageDecisionEventID {
-				t.Fatalf("fork lost committed parent decision: %+v", forkStageCard)
+			if forkStageCard.Status != decisioncard.StatusPending || forkStageCard.DecisionEventID != "" {
+				t.Fatalf("fork took over the source's decision: %+v", forkStageCard)
+			}
+			if _, err := DecisionCardDomainForTest(selected).ApplyDecisionForTest(ctx, decisioncard.DecideRequest{
+				CardID: forkStageCard.CardID, Verdict: "approve", Fields: admitDecisionCardTestObject(t, map[string]any{}),
+				PrincipalID: "operator", ObservedContentHash: forkStageCard.CardContentHash,
+				DecisionEventID: forkDecisionEventID, Now: now.Add(3 * time.Minute),
+			}); err != nil {
+				t.Fatalf("decide in the fork: %v", err)
 			}
 			decisionPayload, err := canonicaljson.Bytes(map[string]any{"card_id": forkStageCard.CardID})
 			if err != nil {
 				t.Fatal(err)
 			}
 			decisionEvent := eventtest.RuntimeControl(
-				stageDecisionEventID,
+				forkDecisionEventID,
 				events.EventType("mailbox.card_decided"),
 				"platform",
 				"",
@@ -399,7 +405,7 @@ func TestMaterializeRunForkRootAuthoritiesExecuteWithForkIdentitySelectedStorePa
 				forkRunID,
 				"",
 				events.EnvelopeForFlowInstance(events.EnvelopeForEntityID(events.EventEnvelope{}, forkRunID), forkRunID),
-				decisionAt,
+				now.Add(3*time.Minute),
 			)
 			if err := commitSemanticEventFixture(pipelineCtx, selected, decisionEvent); err != nil {
 				t.Fatalf("commit fork root gate decision event: %v", err)
@@ -424,7 +430,7 @@ func TestMaterializeRunForkRootAuthoritiesExecuteWithForkIdentitySelectedStorePa
 			if stateErr != nil || currentState != "done" {
 				t.Fatalf("fork root gate state=%q state_err=%v activation=%#v output_count=%d output_err=%v intercept_outcome=%#v, want done/routed/one", currentState, stateErr, routedActivation, outputCount, outputErr, outcome)
 			}
-			if routedActivation.Status != gateruntime.StatusRouted || routedActivation.DecisionEventID != stageDecisionEventID {
+			if routedActivation.Status != gateruntime.StatusRouted || routedActivation.DecisionEventID != forkDecisionEventID {
 				t.Fatalf("fork root routed activation = %#v", routedActivation)
 			}
 			var outputEventID, outputRunID, outputEntityID, outputFlowInstance, outputParentID string
@@ -443,7 +449,7 @@ func TestMaterializeRunForkRootAuthoritiesExecuteWithForkIdentitySelectedStorePa
 			if err := db.QueryRowContext(pipelineCtx, outputQuery, "run_fork.compiled_root_gate_approved", forkRunID).Scan(&outputEventID, &outputRunID, &outputEntityID, &outputFlowInstance, &outputParentID); err != nil {
 				t.Fatalf("load fork root gate output: %v", err)
 			}
-			if outputEventID == "" || outputRunID != forkRunID || outputEntityID != forkRunID || outputFlowInstance != forkRunID || outputParentID != stageDecisionEventID {
+			if outputEventID == "" || outputRunID != forkRunID || outputEntityID != forkRunID || outputFlowInstance != forkRunID || outputParentID != forkDecisionEventID {
 				t.Fatalf("fork root gate output retained source identity: event=%q run=%q entity=%q flow=%q parent=%q", outputEventID, outputRunID, outputEntityID, outputFlowInstance, outputParentID)
 			}
 			if _, _, _, err := coordinator.Intercept(pipelineCtx, decisionEvent); err != nil {
@@ -639,11 +645,17 @@ func TestMaterializeRunForkDecisionCardsPreservesCommittedSemanticFields(t *test
 	if err := sourceActivation.CommitDecision(decisionEventID, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
+	if err := sourceActivation.Route(decisionEventID, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
 	forkActivation, err := gateruntime.New(forkRunID, "launch/review", entityID, "launch", "awaiting_review", "launch_review", sourceActivation.BundleHash, sourceActivation.RoutesJSON, sourceActivation.StartedByEvent, sourceActivation.OpenedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := forkActivation.CommitDecision(decisionEventID, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := forkActivation.Route(decisionEventID, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	projection, err := projectRunForkEntityOwnership(sourceRunID, forkRunID, entityID, "launch/review")

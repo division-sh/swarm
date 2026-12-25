@@ -130,11 +130,8 @@ func forkGateActivationState(raw map[string]any, forkRunID, flowInstance, entity
 			return nil, nil, err
 		}
 		switch source.Status {
-		case gateruntime.StatusOpen:
-		case gateruntime.StatusDecisionCommitted:
-			if err := forked.CommitDecision(source.DecisionEventID, source.UpdatedAt); err != nil {
-				return nil, nil, err
-			}
+		case gateruntime.StatusOpen, gateruntime.StatusDecisionCommitted:
+			// The fork asks again for a decision that hasn't taken effect.
 		case gateruntime.StatusRouted:
 			if err := forked.CommitDecision(source.DecisionEventID, source.UpdatedAt); err != nil {
 				return nil, nil, err

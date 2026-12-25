@@ -13,6 +13,7 @@ import (
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	"github.com/division-sh/swarm/internal/runtime/gateruntime"
 	"github.com/division-sh/swarm/internal/runtime/runfork"
+	"github.com/division-sh/swarm/internal/runtime/semanticvalue"
 	"github.com/division-sh/swarm/tests/support/testutil"
 	"github.com/google/uuid"
 )
@@ -117,7 +118,12 @@ func Test2376ForkDecisionExecutionSourceBothStores(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(bindings) != 1 || bindings[0].Fork.Status != status || bindings[0].Fork.BundleHash != targetHash || !reflect.DeepEqual(bindings[0].Source, activation) || bindings[0].Fork.RoutesJSON != activation.RoutesJSON {
+				// A decision that hasn't taken effect is asked again in the fork.
+				forkStatus, disposition := status, card
+				if status == gateruntime.StatusDecisionCommitted {
+					forkStatus, disposition = gateruntime.StatusOpen, decisioncard.Card{Status: decisioncard.StatusPending, Fields: semanticvalue.EmptyObject()}
+				}
+				if len(bindings) != 1 || bindings[0].Fork.Status != forkStatus || bindings[0].Fork.BundleHash != targetHash || !reflect.DeepEqual(bindings[0].Source, activation) || bindings[0].Fork.RoutesJSON != activation.RoutesJSON {
 					t.Fatal("child activation changed frozen evidence or retained parent authority")
 				}
 				childActivation := bindings[0].Fork
@@ -194,7 +200,7 @@ func Test2376ForkDecisionExecutionSourceBothStores(t *testing.T) {
 						if err != nil || afterErr != nil || !before.Equal(after) || child.CardContentHash != card.CardContentHash || child.DecisionSchemaHash != card.DecisionSchemaHash {
 							t.Fatal("frozen stage snapshot was rewritten")
 						}
-						if child.Status != card.Status || child.Verdict != card.Verdict || child.DecisionEventID != card.DecisionEventID || child.SupersededReason != card.SupersededReason || !child.Fields.Equal(card.Fields) {
+						if child.Status != disposition.Status || child.Verdict != disposition.Verdict || child.DecisionEventID != disposition.DecisionEventID || child.SupersededReason != disposition.SupersededReason || !child.Fields.Equal(disposition.Fields) {
 							t.Fatal("child gate disposition lost frozen semantic evidence")
 						}
 					}
