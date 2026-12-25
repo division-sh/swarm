@@ -155,7 +155,7 @@ func planRunForkSnapshotWithActivityOrigins(
 		at = req.ResolvedPoint.Input
 	}
 
-	plan := runfork.RunForkPlan{SourceRunID: runID}
+	plan := runfork.RunForkPlan{SourceRunID: runID, PublicationCut: req.PublicationID != ""}
 	if err := loadRunForkSourceSummary(ctx, tx, &plan); err != nil {
 		return runfork.RunForkPlan{}, err
 	}

@@ -390,8 +390,7 @@ func materializeRunForkForSelectedContractExecution(ctx context.Context, req run
 				return err
 			}
 		}
-		historical := plan.ForkPoint.Kind != runfork.RunForkPointStateRevision || planRequest.PublicationID != ""
-		if err := materializeRunForkHumanTasks(forkCtx, attempt, port.humanTasks, plan, projection, forkRunID, target, now, historical, &changes); err != nil {
+		if err := materializeRunForkHumanTasks(forkCtx, attempt, port.humanTasks, plan, projection, forkRunID, target, now, &changes); err != nil {
 			return err
 		}
 		if _, err := materializeRunForkWorkflowTimers(forkCtx, attempt, plan, forkRunID, req.Readiness, port.workflowTimers, now); err != nil {

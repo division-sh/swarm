@@ -20,8 +20,8 @@ import (
 
 func TestRunForkProposedEffectStartCutExcludesLaterCardsBothStores(t *testing.T) {
 	for _, backend := range eventRecordContractBackends() {
-		for _, offset := range []time.Duration{-time.Microsecond, 0, time.Microsecond} {
-			t.Run(backend.name+"/"+offset.String(), func(t *testing.T) {
+		for _, asked := range []string{"in the cut", "after the cut", "withdrawn at an unknown point"} {
+			t.Run(backend.name+"/"+asked, func(t *testing.T) {
 				opened := backend.open(t)
 				f := newReceiverConfigActivationFixtureForStore(t, opened.store.(agentFixtureFlowStore), false,
 					map[string]string{"schema.yaml": "stages:\n  operating: {}\n", "manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n"}, nil, ownStoreTestAgentManager, nil)
@@ -45,7 +45,7 @@ func TestRunForkProposedEffectStartCutExcludesLaterCardsBothStores(t *testing.T)
 				for _, run := range []string{source, child} {
 					constructHistoricalSourceFixture(t, correlation.WithRunID(ctx, run), f.store, sqliteFlowActivationRequest(f.bundle, ".", run, "", run))
 				}
-				card, effect := newProposedEffectTestCard(t, source, header.StartedAt.Add(offset), attemptgeneration.Generation{})
+				card, effect := newProposedEffectTestCard(t, source, header.StartedAt, attemptgeneration.Generation{})
 				effect.ReplyContextID = ""
 				effect.EntityID, effect.FlowInstance = source, source
 				effect.BundleHash, effect.WorkflowVersion = target.BundleHash, target.WorkflowVersion
@@ -80,8 +80,26 @@ func TestRunForkProposedEffectStartCutExcludesLaterCardsBothStores(t *testing.T)
 				if err != nil {
 					t.Fatal(err)
 				}
-				plan := runfork.RunForkPlan{SourceRunID: source, SourceRunStartedAt: &header.StartedAt,
-					ForkPoint: runfork.RunForkPoint{Kind: runfork.RunForkPointRunStart, Revision: 1}}
+				var events []string
+				want := 0
+				if asked != "after the cut" {
+					events = []string{effect.SourceEventID}
+				}
+				if asked == "in the cut" {
+					want = 1
+				}
+				if asked == "withdrawn at an unknown point" {
+					for _, query := range []string{
+						`UPDATE proposed_effect_continuations SET state='superseded', superseded_reason='loop_generation_superseded' WHERE card_id=$1`,
+						`UPDATE decision_cards SET status='superseded', superseded_reason='loop_generation_superseded' WHERE card_id=$1`,
+					} {
+						if _, err := opened.db.ExecContext(ctx, query, card.CardID); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				plan := (runfork.RunForkPlan{SourceRunID: source, SourceRunStartedAt: &header.StartedAt,
+					ForkPoint: runfork.RunForkPoint{Kind: runfork.RunForkPointRunStart, Revision: 1}}).WithHistoricalEvents(1, events)
 				if err := runSelectedFixtureMutation(ctx, opened.store, "project pending effects at creation cut", func(ctx context.Context, attempt *mutationprotocol.Attempt) error {
 					if native, ok := opened.store.(*PostgresStore); ok {
 						return native.runForkPostgresOwner.MaterializeRunForkProposedEffectCardsTx(ctx, attempt, plan, child, target, projection, correspondence, header.StartedAt.Add(time.Minute), nil)
@@ -91,12 +109,13 @@ func TestRunForkProposedEffectStartCutExcludesLaterCardsBothStores(t *testing.T)
 					t.Fatal(err)
 				}
 				projected, cursor, err := cards.ListDecisionCards(ctx, decisioncard.ListOptions{RunID: child, Limit: 10})
-				want := 1
-				if offset > 0 {
-					want = 0
-				}
 				if err != nil || cursor != "" || len(projected) != want {
 					t.Fatalf("creation-cut pending cards=%+v, want count%d cursor=%q error=%v", projected, want, cursor, err)
+				}
+				if asked == "withdrawn at an unknown point" {
+					if original, err := cards.GetDecisionCard(ctx, card.CardID); err != nil || original.Status != decisioncard.StatusSuperseded {
+						t.Fatalf("the original's withdrawn card = %+v, %v", original, err)
+					}
 				}
 				if want == 1 {
 					pending, err := cards.LoadProposedEffectContinuation(ctx, projected[0].CardID)

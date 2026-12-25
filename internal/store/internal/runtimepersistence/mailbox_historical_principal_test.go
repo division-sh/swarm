@@ -32,7 +32,7 @@ func TestForkMaterializedDecisionPrincipalBothStores(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, status := range []string{"open", "committed", "superseded"} {
+			for _, status := range []string{"open", "routed", "superseded"} {
 				t.Run(status, func(t *testing.T) {
 					forkRunID, entityID := uuid.NewString(), uuid.NewString()
 					if err := ensureEphemeralRunForTest(ctx, selected, forkRunID, now); err != nil {
@@ -60,7 +60,7 @@ func TestForkMaterializedDecisionPrincipalBothStores(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if status == "committed" {
+					if status == "routed" {
 						eventID := uuid.NewString()
 						if _, err := DecisionCardDomainForTest(selected).ApplyDecisionForTest(ctx, decisioncard.DecideRequest{CardID: card.CardID, Verdict: "approve", PrincipalID: principal.ID, ObservedContentHash: card.CardContentHash, DecisionEventID: eventID, Now: now.Add(time.Second)}); err != nil {
 							t.Fatal(err)
@@ -68,7 +68,13 @@ func TestForkMaterializedDecisionPrincipalBothStores(t *testing.T) {
 						if err := source.CommitDecision(eventID, now.Add(time.Second)); err != nil {
 							t.Fatal(err)
 						}
+						if err := source.Route(eventID, now.Add(time.Second)); err != nil {
+							t.Fatal(err)
+						}
 						if err := fork.CommitDecision(eventID, now.Add(time.Second)); err != nil {
+							t.Fatal(err)
+						}
+						if err := fork.Route(eventID, now.Add(time.Second)); err != nil {
 							t.Fatal(err)
 						}
 					} else if status == "superseded" {
@@ -119,7 +125,7 @@ func TestForkMaterializedDecisionPrincipalBothStores(t *testing.T) {
 					if copied.Status != before.Status || copied.DecidedBy != before.DecidedBy || copied.Verdict != before.Verdict || copied.SupersededReason != before.SupersededReason || copied.DecisionEventID != before.DecisionEventID {
 						t.Fatalf("historical semantic actor/state changed: source=%+v copied=%+v", before, copied)
 					}
-					if status == "committed" && copied.DecidedBy != principal.ID {
+					if status == "routed" && copied.DecidedBy != principal.ID {
 						t.Fatal("historical principal was replaced by transport or fork identity")
 					}
 					after, err := selected.GetDecisionCard(ctx, card.CardID)

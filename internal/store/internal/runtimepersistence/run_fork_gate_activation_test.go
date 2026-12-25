@@ -205,7 +205,8 @@ func TestMaterializeRunForkGateAuthoritiesSelectedStoreParity(t *testing.T) {
 
 func materializeRunForkGateAuthoritiesForTest(ctx context.Context, selected runForkGateSelectedStore, sourceRunID, forkRunID string, target runtimecontracts.BundleIdentity, decisionProjection, effectProjection runForkEntityProjection, sourceActivation, forkActivation gateruntime.Activation, point runfork.RunForkPoint, now time.Time) error {
 	// These fixtures explicitly have no source loops or generation-bearing effect.
-	plan := runfork.RunForkPlan{SourceRunID: sourceRunID, ForkPoint: point}
+	point.Kind, point.Revision = runfork.RunForkPointStateRevision, 1
+	plan := (runfork.RunForkPlan{SourceRunID: sourceRunID, ForkPoint: point}).WithHistoricalEvents(1, nil)
 	correspondence, err := loopruntime.NewForkCorrespondence(nil, forkRunID, effectProjection.Fork.EntityID)
 	if err != nil {
 		return err
@@ -727,8 +728,8 @@ func TestMaterializeRunForkProposedEffectCreatesFreshPendingAuthority(t *testing
 				if err := cards.CreateProposedEffectCard(ctx, sourceCard, sourceContinuation); err != nil {
 					t.Fatal(err)
 				}
-				point := runfork.RunForkPoint{EventID: uuid.NewString(), Timestamp: now.Add(time.Minute)}
-				plan := runfork.RunForkPlan{SourceRunID: sourceRunID, ForkPoint: point}
+				point := runfork.RunForkPoint{Kind: runfork.RunForkPointStateRevision, Revision: 1, EventID: uuid.NewString(), Timestamp: now.Add(time.Minute)}
+				plan := (runfork.RunForkPlan{SourceRunID: sourceRunID, ForkPoint: point}).WithHistoricalEvents(1, nil)
 				projection, err := projectRunForkEntityOwnership(sourceRunID, forkRunID, sourceContinuation.EntityID, sourceContinuation.FlowInstance)
 				if err != nil {
 					t.Fatal(err)
@@ -812,6 +813,7 @@ func TestPrepareRunForkApprovedProposedEffectRequiresUnambiguousTerminalEvidence
 			{name: "uncertain", status: "uncertain", wantErr: "ambiguous dispatch evidence"},
 			{name: "started", status: "started", wantErr: "recorded evidence is not terminal"},
 			{name: "missing", status: "missing", wantErr: "cannot authorize a fork-local call"},
+			{name: "unstarted_without_own_proposal", status: "unstarted", wantErr: "cannot authorize a fork-local call"},
 			{name: "foreign_request_run", status: "succeeded", requestFault: "source_run_id", wantErr: "foreign request coordinates"},
 			{name: "changed_request_input", status: "succeeded", requestFault: "input", wantErr: "changed its exact released request"},
 		} {
@@ -820,6 +822,10 @@ func TestPrepareRunForkApprovedProposedEffectRequiresUnambiguousTerminalEvidence
 				db := fixture.db
 				sourceRunID := uuid.NewString()
 				now := time.Date(2026, 7, 14, 19, 0, 0, 0, time.UTC)
+				if tc.status == "unstarted" {
+					// The fork copies this approval as open, with its deadlines.
+					now = time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+				}
 				cards := fixture.store.(interface {
 					selectedActivityProjectionStore
 					storeTestDurableEventBusStore
@@ -890,7 +896,7 @@ func TestPrepareRunForkApprovedProposedEffectRequiresUnambiguousTerminalEvidence
 				case "started":
 					storedResultEventID, resultEventType, resultPayload, failure, completedAt = nil, nil, nil, nil, nil
 				}
-				if tc.status != "missing" {
+				if tc.status != "missing" && tc.status != "unstarted" {
 					record := runtimepipeline.ActivityAttemptRecord{
 						RequestEventID: continuation.RequestEventID, RunID: sourceRunID, ExecutionMode: executionmode.Live,
 						SourceEventID: continuation.SourceEventID, EntityID: continuation.EntityID, FlowInstance: continuation.FlowInstance,
@@ -957,8 +963,12 @@ func TestPrepareRunForkApprovedProposedEffectRequiresUnambiguousTerminalEvidence
 				if err != nil {
 					t.Fatal(err)
 				}
-				disposition := pipelineobligation.Acknowledged("pipeline_persisted")
-				if _, err := commitAdmittedSemanticEventFixtureOutcomeWithDisposition(ctx, cards, admitted, nil, pipelineobligation.ScopeDirect, &disposition); err != nil {
+				acknowledged := pipelineobligation.Acknowledged("pipeline_persisted")
+				disposition := &acknowledged
+				if tc.status == "unstarted" {
+					disposition = nil
+				}
+				if _, err := commitAdmittedSemanticEventFixtureOutcomeWithDisposition(ctx, cards, admitted, nil, pipelineobligation.ScopeDirect, disposition); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := cards.CompleteProposedEffectRoute(ctx, card.CardID, decisionEventID, now.Add(2*time.Minute)); err != nil {
@@ -1019,6 +1029,15 @@ func TestPrepareRunForkApprovedProposedEffectRequiresUnambiguousTerminalEvidence
 					t.Fatal("recorded-result fork did not consume independent target C")
 				}
 				forkRunID := child.ForkRunID
+				if tc.status == "unstarted" {
+					removed, err := db.ExecContext(ctx, `DELETE FROM proposed_effect_continuations WHERE run_id=$1`, forkRunID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if rows, err := removed.RowsAffected(); err != nil || rows != 1 {
+						t.Fatalf("the fork's own proposals = %d, want one: %v", rows, err)
+					}
+				}
 				if tc.requestFault == "" {
 					requireOriginalActivityProposalComparisonControls(t, ctx, cards, request, card.CardID, continuation.BundleHash, targetBundle.SourceArtifact.BundleHash())
 				}
@@ -1053,7 +1072,7 @@ func TestPrepareRunForkApprovedProposedEffectRequiresUnambiguousTerminalEvidence
 				var prepared runfork.RunForkSelectedContractSourceEvent
 				sourceEventBefore := selectedActivityPersistedSourceEvidence(t, db, request.ID())
 				sourceAttemptBefore, sourceAttemptFound, err := fixture.store.(activityTimestampJournal).LoadActivityAttempt(ctx, request.ID())
-				if err != nil || sourceAttemptFound == (tc.status == "missing") {
+				if err != nil || sourceAttemptFound == (tc.status == "missing" || tc.status == "unstarted") {
 					t.Fatalf("original journal inventory: found=%t error=%v", sourceAttemptFound, err)
 				}
 				beforePrepare := historicalContextDatabaseRows(t, db, backend.name == "postgres")

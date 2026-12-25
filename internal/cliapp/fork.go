@@ -373,17 +373,19 @@ func writeRunForkHuman(w io.Writer, result runForkResult, opts forkCommandOption
 	if result.MemoryNotice != "" {
 		fmt.Fprintln(w, result.MemoryNotice)
 	}
-	condition := ""
-	if opts.publicationSet || opts.publication != "" || point == runfork.RunForkPointEvent || point == runfork.RunForkPointDeploymentRevision {
-		condition = "Swarm could tell that they were open at that point"
-	}
-	if opts.sourceSet {
-		if condition != "" {
-			condition += ", and only if "
+	earlier := opts.publicationSet || opts.publication != "" || point == runfork.RunForkPointEvent || point == runfork.RunForkPointDeploymentRevision
+	const requester = "only if the agent that asked is still in the fork's files"
+	notice := ""
+	switch {
+	case earlier:
+		notice = "Tasks for a person and approvals came along only if Swarm could tell that they were open at that point"
+		if opts.sourceSet {
+			notice += "; tasks also " + requester
 		}
-		condition += "the agent that asked is still in the fork's files"
+	case opts.sourceSet:
+		notice = "Tasks for a person came along " + requester
+	default:
+		return
 	}
-	if condition != "" {
-		fmt.Fprintf(w, "Tasks for a person came along only if %s. To see all tasks of the original: swarm mailbox list --all --run-id %s\n", condition, result.SourceRunID)
-	}
+	fmt.Fprintf(w, "%s. To see all cards of the original: swarm mailbox list --all --run-id %s\n", notice, result.SourceRunID)
 }

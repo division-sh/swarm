@@ -160,7 +160,9 @@ func proveForkHumanTaskChangedSource(t *testing.T, backend servedparity.Backend,
 		requireProviderMemoryDelivery(t, endpoint, []string{onlyEvent(run, "human_task.approved")})
 	}
 	args := []string{"run", "fork", parent, "--source", target}
-	condition := "the agent that asked is still in the fork's files"
+	const requester = "only if the agent that asked is still in the fork's files"
+	const atPoint = "Tasks for a person and approvals came along only if Swarm could tell that they were open at that point"
+	sentence := "Tasks for a person came along " + requester
 	trigger := publish(parent, "review.requested")
 	requireProviderMemoryDelivery(t, endpoint, []string{trigger})
 	if scenario == "earlier_trigger" {
@@ -171,7 +173,7 @@ func proveForkHumanTaskChangedSource(t *testing.T, backend servedparity.Backend,
 		args = append(args, "--at-event", onlyEvent(parent, "turn.marker"))
 	}
 	if strings.HasPrefix(scenario, "earlier_") {
-		condition = "Swarm could tell that they were open at that point, and only if " + condition
+		sentence = atPoint + "; tasks also " + requester
 	}
 	original := cards(parent, "pending")
 	if len(original) != 1 || original[0] == "" {
@@ -192,11 +194,11 @@ func proveForkHumanTaskChangedSource(t *testing.T, backend servedparity.Backend,
 		if receipt.ID == "" {
 			t.Fatal("no rows publication")
 		}
-		condition = "Swarm could tell that they were open at that point, and only if " + condition
+		sentence = atPoint + "; tasks also " + requester
 		if scenario == "rows" {
 			target = source
 			args = []string{"run", "fork", parent}
-			condition = "Swarm could tell that they were open at that point"
+			sentence = atPoint
 		}
 		args = append(args, "--publication", receipt.ID)
 	}
@@ -226,7 +228,7 @@ func proveForkHumanTaskChangedSource(t *testing.T, backend servedparity.Backend,
 		return
 	}
 	out := cli(args...)
-	notice := "Tasks for a person came along only if " + condition + ". To see all tasks of the original: swarm mailbox list --all --run-id " + parent + "\n"
+	notice := sentence + ". To see all cards of the original: swarm mailbox list --all --run-id " + parent + "\n"
 	match := regexp.MustCompile(`fork_run_id=([0-9a-f-]{36})`).FindStringSubmatch(out)
 	if len(match) != 2 || !strings.HasSuffix(out, notice) || strings.Count(out, "Tasks for a person") != 1 {
 		t.Fatalf("fork output: %s", out)

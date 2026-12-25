@@ -81,8 +81,13 @@ func Test2376ForkRejectedEffectHistoricalBoundaryBothStores(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				point := runfork.RunForkPoint{EventID: uuid.NewString(), Timestamp: now.Add(time.Minute)}
-				plan := runfork.RunForkPlan{SourceRunID: sourceRun, ForkPoint: point}
+				// The cut's events decide, not the time.
+				inCut := []string{effect.SourceEventID}
+				if !afterPoint {
+					inCut = append(inCut, decisioncard.ProposedEffectOutcomeEventID(card.CardID, effect.DecisionEventID, "reject"))
+				}
+				point := runfork.RunForkPoint{Kind: runfork.RunForkPointEvent, Revision: 1, EventID: uuid.NewString(), Timestamp: now.Add(time.Minute)}
+				plan := (runfork.RunForkPlan{SourceRunID: sourceRun, ForkPoint: point}).WithHistoricalEvents(1, inCut)
 				apply := func(c *loopruntime.ForkCorrespondence) error {
 					return runSelectedFixtureMutation(targetCtx, selected, "materialize rejected effect history", func(ctx context.Context, attempt *mutationprotocol.Attempt) error {
 						switch s := selected.(type) {

@@ -89,7 +89,7 @@ func TestHistoricalHumanTaskSelectionBothStores(t *testing.T) {
 					t.Fatal(err)
 				}
 				plan := (runfork.RunForkPlan{ForkPoint: runfork.RunForkPoint{Revision: revision}, PendingWork: work}).WithHistoricalEvents(revision, []string{board, trigger})
-				cut, err := newHumanTaskForkCut(plan)
+				cut, err := newRunForkCardCut(plan)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -150,7 +150,7 @@ func TestHistoricalHumanTaskUsesOnlyExactSettledDeliveryAtCut(t *testing.T) {
 					SourceExecution: deliverylifecycle.SourceExecutionAtCut{Started: tc.status != "pending" && tc.name != "terminal_without_attempt"},
 				})
 			}
-			cut, err := newHumanTaskForkCut(plan)
+			cut, err := newRunForkCardCut(plan)
 			if err != nil || cut.certainlyOpen(card, continuation) != tc.want {
 				t.Fatalf("certainly open = %t, want %t (cut error %v)", cut.certainlyOpen(card, continuation), tc.want, err)
 			}

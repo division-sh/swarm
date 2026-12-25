@@ -309,6 +309,7 @@ type RunForkPlan struct {
 	PendingWork               []RunForkPendingWork                            `json:"pending_work,omitempty"`
 	FanOutObligations         []RunForkFanOutObligation                       `json:"fan_out_obligations,omitempty"`
 	UnsupportedBlockers       []RunForkUnsupportedBlocker                     `json:"unsupported_blockers,omitempty"`
+	PublicationCut            bool                                            `json:"-"`
 	historicalRevision        int64
 	historicalEventIDs        []string
 	historicalInputs          map[string]InputPublication
@@ -317,6 +318,12 @@ type RunForkPlan struct {
 	historicalReplyReturns    *historicalReplyReturns
 	historicalRouteSelectors  *historicalRouteSelectors
 	activityRequestOrigins    []semanticview.ActivityRequestOrigin
+}
+
+// CurrentState reports a fork from now. Every other point, including the state
+// revision of a feed publication, is an earlier cut.
+func (p RunForkPlan) CurrentState() bool {
+	return p.ForkPoint.Kind == RunForkPointStateRevision && !p.PublicationCut
 }
 
 // RunForkFanOutObligation is the exact semantic fan-out progress visible at a
@@ -1452,6 +1459,7 @@ type RunForkSelectedContractSourceEvent struct {
 	Scope                    string                               `json:"scope,omitempty"`
 	RoutingSource            events.RoutingSource                 `json:"routing_source"`
 	Payload                  json.RawMessage                      `json:"payload,omitempty"`
+	AskedAgain               bool                                 `json:"-"` // the fork has its own open approval for this request
 }
 
 type RunForkSelectedContractExecutionLineage struct {
