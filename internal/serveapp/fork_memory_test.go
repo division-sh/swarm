@@ -212,7 +212,7 @@ func proveInterruptedForkMemory(t *testing.T, store, cut string) {
 func TestForkMemoryNoticeBothStores(t *testing.T) {
 	for _, store := range []string{"sqlite", "postgres"} {
 		t.Run(store, func(t *testing.T) {
-			for _, scenario := range []string{"prior", "stateless", "later"} {
+			for _, scenario := range []string{"prior", "stateless", "later", "inherited", "start"} {
 				t.Run(scenario, func(t *testing.T) {
 					denyProviderJourneyExternalNetwork(t)
 					const key = "fork-notice-fixture"
@@ -221,7 +221,8 @@ func TestForkMemoryNoticeBothStores(t *testing.T) {
 					})
 					redirectExternalHosts(t, map[string]string{"api.anthropic.com": model.URL})
 					setDoctorProviderSecret(t, "ANTHROPIC_API_KEY", key)
-					root := writeForkMemorySource(t, "Observe.", false)
+					keyed := scenario == "inherited" || scenario == "start"
+					root := writeForkMemorySource(t, "Observe.", keyed)
 					if scenario == "stateless" {
 						path := filepath.Join(root, "account/agents.yaml")
 						raw, err := os.ReadFile(path)
@@ -260,12 +261,37 @@ func TestForkMemoryNoticeBothStores(t *testing.T) {
 						payload := map[string]any{}
 						if event == "account.asked" {
 							payload = map[string]any{"account_id": "a", "note": marker}
+							if marker == "other" {
+								payload["account_id"] = "b"
+							}
 						}
 						result := requireServedEventPublishRPCResult(t, rt.Endpoint, map[string]any{
 							"run_id": run, "event_name": event, "payload": payload, "idempotency_key": marker,
 						})
 						waitServedRunDeliveryQuiescence(t, rt.persistence.deps.DeliveryStore.SummarizeRun, run)
 						return result.EventID
+					}
+					if keyed {
+						publish(parent, "account.asked", "parent-memory")
+						publish(parent, "account.asked", "other")
+						first := requireSelectedForkExecutionRPCResult(t, rt.Endpoint, map[string]any{
+							"source_run_id": parent, "idempotency_key": "latest",
+						})
+						if first.MemoryNotice != "" || first.InheritedMemoryNotice != "" || len(model.Requests()) != 2 {
+							t.Fatalf("latest fork: %+v", first)
+						}
+						var cut, named string
+						if scenario == "inherited" {
+							publish(first.ForkRunID, "account.asked", "child-first")
+							cut = publish(first.ForkRunID, "account.asked", "child-later")
+							named = "Agents starting without their earlier conversation: clerk (account/a)."
+							if calls := model.Requests(); len(calls) != 4 || !strings.Contains(string(calls[2].Body), "parent-memory") {
+								t.Fatal("first customer did not continue its conversation")
+							}
+						}
+						general := first.ForkRunID + " is a fork itself. Agents that hadn't spoken in it by that point also start without the conversation they brought along."
+						checkForkNotices(t, rt.Endpoint, first.ForkRunID, cut, named, general)
+						return
 					}
 					if scenario != "later" {
 						publish(parent, "account.asked", "before-cut")
@@ -290,7 +316,7 @@ func TestForkMemoryNoticeBothStores(t *testing.T) {
 						want = sentence
 						wantCount = 1
 					}
-					if code != 0 || !strings.Contains(out, fork.ForkRunID) || fork.MemoryNotice != want ||
+					if code != 0 || !strings.Contains(out, fork.ForkRunID) || fork.MemoryNotice != want || fork.InheritedMemoryNotice != "" || strings.Contains(out, "is a fork itself") ||
 						strings.Count(out, "Agents starting without their earlier conversation:") != wantCount ||
 						!strings.Contains(out, want) {
 						t.Fatalf("notice %q, want %q; cli %d: %s %s", fork.MemoryNotice, want, code, out, diag)
@@ -301,9 +327,40 @@ func TestForkMemoryNoticeBothStores(t *testing.T) {
 						strings.Contains(string(requests[1].Body), "before-cut") || strings.Contains(string(requests[1].Body), "after-cut") {
 						t.Fatalf("historical fork did not start empty: %d calls", len(requests))
 					}
+					if scenario == "prior" {
+						checkForkNotices(t, rt.Endpoint, fork.ForkRunID, publish(fork.ForkRunID, "cut.marker", "second-cut"), sentence, "")
+					}
 				})
 			}
 		})
+	}
+}
+
+func checkForkNotices(t *testing.T, endpoint, source, cut, named, general string) {
+	t.Helper()
+	params := map[string]any{"source_run_id": source, "idempotency_key": "second"}
+	args := []string{"run", "fork", source, "--idempotency-key", "second"}
+	if cut == "" {
+		params["at_start"] = true
+		args = append(args, "--at-start")
+	} else {
+		params["fork_event_id"] = cut
+		args = append(args, "--at-event", cut)
+	}
+	var id string
+	for range 2 {
+		result := requireSelectedForkExecutionRPCResult(t, endpoint, params)
+		out, diag, code := runServedCLICommand(t, endpoint, args)
+		if id == "" {
+			id = result.ForkRunID
+		}
+		if code != 0 || id == "" || result.ForkRunID != id || !strings.Contains(out, id) ||
+			result.MemoryNotice != named || result.InheritedMemoryNotice != general ||
+			!strings.Contains(out, named) || !strings.Contains(out, general) ||
+			strings.Contains(out, "Agents starting without their earlier conversation:") != (named != "") ||
+			strings.Contains(out, "is a fork itself") != (general != "") {
+			t.Fatalf("fork notices: %+v; cli %d: %s %s", result, code, out, diag)
+		}
 	}
 }
 
@@ -448,10 +505,14 @@ func TestForkMemoryBothStores(t *testing.T) {
 					stop()
 					process, rt = start()
 					turn(childID, "a", "fact-four", "fact-one fact-two fact-three fact-four")
-					live := childID
-					if !keyed {
-						live = requireSelectedForkExecutionRPCResult(t, rt.Endpoint, map[string]any{"source_run_id": childID, "bundle_hash": rt.BundleHash, "idempotency_key": "grandchild"}).ForkRunID
-						turn(live, "a", "fact-grand", "fact-one fact-two fact-three fact-four fact-grand")
+					grandchild := requireSelectedForkExecutionRPCResult(t, rt.Endpoint, map[string]any{"source_run_id": childID, "bundle_hash": rt.BundleHash, "idempotency_key": "grandchild"})
+					if grandchild.MemoryNotice != "" || grandchild.InheritedMemoryNotice != "" {
+						t.Fatalf("unexpected latest notice: %+v", grandchild)
+					}
+					live := grandchild.ForkRunID
+					turn(live, "a", "fact-grand", "fact-one fact-two fact-three fact-four fact-grand")
+					if keyed {
+						turn(live, "b", "fact-grandother", "fact-other fact-otherchild fact-grandother")
 					}
 					requireServedOKJSONRPC(t, rt.Endpoint, "run.pause", map[string]any{"run_id": live, "idempotency_key": "pause-current"})
 					requireServedOKJSONRPC(t, rt.Endpoint, "run.continue", map[string]any{"run_id": parent, "idempotency_key": "continue-parent"})
@@ -474,7 +535,7 @@ func TestForkMemoryBothStores(t *testing.T) {
 							t.Fatal("fork did not use the target prompt")
 						}
 					}
-					if len(standIn.Requests()) != map[bool]int{true: 7, false: 8}[keyed] {
+					if len(standIn.Requests()) != map[bool]int{true: 9, false: 8}[keyed] {
 						t.Fatalf("unexpected model calls: %d", len(standIn.Requests()))
 					}
 				})

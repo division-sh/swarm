@@ -17,14 +17,16 @@ const (
 	retainedForkSource
 	freshSelectedSource
 	retainedFanOutSource
+	recordedSelectedSource
 )
 
 // These are responsibility selectors, not grants. Only the selected-store
 // owners can restore the opaque source returned to the compiler.
 type SelectedSourceResponsibility struct {
-	kind selectedSourceKind
-	key  string
-	root sourceartifact.RootAdmission
+	kind      selectedSourceKind
+	key       string
+	root      sourceartifact.RootAdmission
+	reference sourceartifact.RootAdmissionReference
 }
 
 func OriginalRunSource(runID string) SelectedSourceResponsibility {
@@ -37,6 +39,10 @@ func RetainedForkSource(forkRunID string) SelectedSourceResponsibility {
 
 func FreshSelectedSource(hash string) SelectedSourceResponsibility {
 	return SelectedSourceResponsibility{kind: freshSelectedSource, key: hash}
+}
+
+func RecordedSelectedSource(reference sourceartifact.RootAdmissionReference) SelectedSourceResponsibility {
+	return SelectedSourceResponsibility{kind: recordedSelectedSource, reference: reference}
 }
 
 func retainedFanOutExecutionSource(source sourceartifact.RootedSource) SelectedSourceResponsibility {
@@ -61,6 +67,9 @@ func (r SelectedSourceResponsibility) load(ctx context.Context, store SourceArti
 }
 
 func (r SelectedSourceResponsibility) resolve(ctx context.Context, store SourceArtifactSelectedContractSourceStore) (sourceartifact.RootedSource, error) {
+	if r.kind == recordedSelectedSource {
+		return store.GetRootedSource(ctx, r.reference)
+	}
 	if r.kind == retainedFanOutSource {
 		if err := r.root.Validate(); err != nil {
 			return sourceartifact.RootedSource{}, err

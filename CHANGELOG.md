@@ -47,7 +47,8 @@ release approval or a promise of old-store migration.
   for Anthropic, OpenAI-compatible and OpenAI Responses. The original and fork
   then keep separate histories. Agents using `claude_cli` still start without
   their conversation, as do all agents in forks from earlier points. The fork
-  response names the agents whose conversations had already begun. (#3242)
+  response names the agents whose conversations had already begun. An earlier
+  fork of a fork also warns about inherited conversations without turns. (#3242)
 - Declared typed events emitted from nested keyed or keyless flow instances now
   undergo their declared payload-schema validation. Payloads previously admitted
   as schema-less because of the owner lookup defect are refused if they do not
