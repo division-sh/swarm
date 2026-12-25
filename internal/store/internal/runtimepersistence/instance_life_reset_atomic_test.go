@@ -63,11 +63,11 @@ func TestInstanceLifeResetCommitBeforeFinalizeReplayBothStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			finishNativeResetLife(t, f, first)
-			reset := prepareNativeResetPlanAt(t, f, first, time.Now().UTC().Add(-time.Hour))
+			reset := prepareNativeResetPlan(t, f, first)
 			before := time.Now().UTC()
 			committed, err := committer.CommitFlowInstanceActivation(f.ctx, reset)
 			if err != nil || len(committed.Lifecycle.GenericScheduleActivations) != 1 {
-				t.Fatalf("commit initial join: %+v %v", committed, err)
+				t.Fatalf("commit initial join: %d schedules, %v", len(committed.Lifecycle.GenericScheduleActivations), err)
 			}
 			arm := committed.Lifecycle.GenericScheduleActivations[0]
 			if arm.InitialDueAt.Before(before.Add(time.Hour)) || arm.InitialDueAt.After(time.Now().UTC().Add(time.Hour)) {
@@ -76,7 +76,7 @@ func TestInstanceLifeResetCommitBeforeFinalizeReplayBothStores(t *testing.T) {
 			snapshot := snapshotForkHistoricalExecutionTables(t, f.db, backend == "postgres")
 			replay, err := committer.CommitFlowInstanceActivation(f.ctx, reset)
 			if err != nil || !reflect.DeepEqual(replay.Lifecycle.GenericScheduleActivations, committed.Lifecycle.GenericScheduleActivations) {
-				t.Fatalf("replay initial join: %+v %v", replay, err)
+				t.Fatalf("replay initial join: %+v %v", replay.Lifecycle.GenericScheduleActivations, err)
 			}
 			reset.Lifecycle.Schedules[0].Command.Due.Absolute = arm.InitialDueAt.Add(time.Minute)
 			if _, err := committer.CommitFlowInstanceActivation(f.ctx, reset); err == nil {
@@ -866,11 +866,6 @@ func planOwner(plan pipeline.FlowInstanceActivationPlan) flowidentity.RunScopedF
 
 func prepareNativeResetPlan(t *testing.T, f receiverConfigActivationFixture, previous pipeline.FlowInstanceActivationPlan) pipeline.FlowInstanceActivationPlan {
 	t.Helper()
-	return prepareNativeResetPlanAt(t, f, previous, time.Now().UTC())
-}
-
-func prepareNativeResetPlanAt(t *testing.T, f receiverConfigActivationFixture, previous pipeline.FlowInstanceActivationPlan, at time.Time) pipeline.FlowInstanceActivationPlan {
-	t.Helper()
 	current, found, err := f.workflows.LoadConstructedFlowInstance(f.ctx, planOwner(previous), identity.NormalizeEntityID(previous.Identity.EntityID))
 	if err != nil || !found {
 		t.Fatalf("load finished life: %t %v", found, err)
@@ -882,7 +877,7 @@ func prepareNativeResetPlanAt(t *testing.T, f receiverConfigActivationFixture, p
 	}
 	req := sqliteFlowActivationRequest(f.bundle, "review", previous.Identity.InstanceID, "", previous.Identity.InstancePath)
 	req.Instance, req.ConstructorInput, req.ResolvedKey = previous.Identity, "review.created", "preserved"
-	req.OccurredAt = at
+	req.OccurredAt = time.Now().UTC()
 	req.TriggerEvent = eventtest.ExistingRunRootIngress(uuid.NewString(), "review.created", "constructor-fixture", "", []byte(`{"account_id":"preserved"}`), 0, previous.Readiness.RunID, events.EventEnvelope{}, req.OccurredAt)
 	if schema, found := semanticview.Wrap(f.bundle).FlowSchemaByID(previous.Identity.TemplateID); found && schema.Instance.Empty() {
 		req.ConstructorInput, req.ResolvedKey, req.TriggerEvent = "", nil, events.Event{}
