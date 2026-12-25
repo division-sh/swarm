@@ -121,9 +121,10 @@ func TestNativeAPIAdjacentCounterCallerInventoryIsComplete(t *testing.T) {
 		}
 	}
 	expected := map[string][]string{
-		"TestOperatorReplayMockOnlyRejectsLiveOriginalBeforeMutation":      {"countOperatorReplayEvents(t, ctx, pg)", "countOperatorReplayEvents(t, ctx, pg)"},
-		"TestOperatorEventReplayDispatchesCompleteCanonicalSnapshotParity": {"countOperatorReplayEvents(t, ctx, f.store)"},
-		"TestOperatorAgentSendDirectivePersistsDirectiveEventOnceOnReplay": {"countDirectiveEvents(t, pg)", "countDirectiveEvents(t, pg)"},
+		"TestOperatorReplayMockOnlyRejectsLiveOriginalBeforeMutation":                 {"countOperatorReplayEvents(t, ctx, pg)", "countOperatorReplayEvents(t, ctx, pg)"},
+		"TestOperatorEventReplayDispatchesCompleteCanonicalSnapshotParity":            {"countOperatorReplayEvents(t, ctx, f.store)"},
+		"TestOperatorReplayPreservesFailedEligibilityAndEveryExactRouteSiblingParity": {"countOperatorReplayEvents(t, ctx, f.store)", "countOperatorReplayEvents(t, ctx, f.store)", "countOperatorReplayEvents(t, ctx, f.store)", "countOperatorReplayEvents(t, ctx, f.store)"},
+		"TestOperatorAgentSendDirectivePersistsDirectiveEventOnceOnReplay":            {"countDirectiveEvents(t, pg)", "countDirectiveEvents(t, pg)"},
 	}
 	if !reflect.DeepEqual(actual, expected) {
 		t.Fatalf("adjacent counter callers differ: got=%v want=%v", actual, expected)
