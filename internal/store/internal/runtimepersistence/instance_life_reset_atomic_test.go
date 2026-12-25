@@ -42,6 +42,53 @@ import (
 
 func TestInstanceLifeResetCommitBeforeFinalizeReplayBothStores(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend+"/initial_join", func(t *testing.T) {
+			f, first := newWorkflowTargetConstructionFixtureDocuments(t, backend, true, map[string]string{
+				"review/events.yaml": "review.created: {account_id: text}\nfinish.requested:\ntimer.elapsed:\ntask.started:\narrived: {member: text, value: text}\n",
+				"review/nodes.yaml": `progress:
+  finish.requested: {advances_to: done}
+  arrived:
+    join:
+      stage: active
+      members: {count: 1, by: payload.member}
+      output: payload.value
+      deadline: {after: 1h, from: stage_entry}
+      on_complete: {advances_to: done}
+      on_deadline: {advances_to: done}
+`,
+			})
+			committer := agentFixtureFlowActivationCommitter{store: f.store}
+			initial, err := committer.CommitFlowInstanceActivation(f.ctx, first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.manager.FinalizeCommittedFlowInstanceActivation(f.ctx, initial); err != nil {
+				t.Fatal(err)
+			}
+			finishNativeResetLife(t, f, first)
+			reset := prepareNativeResetPlanAt(t, f, first, time.Now().UTC().Add(-time.Hour))
+			before := time.Now().UTC()
+			committed, err := committer.CommitFlowInstanceActivation(f.ctx, reset)
+			if err != nil || len(committed.Lifecycle.GenericScheduleActivations) != 1 {
+				t.Fatalf("commit initial join: %+v %v", committed, err)
+			}
+			arm := committed.Lifecycle.GenericScheduleActivations[0]
+			if arm.InitialDueAt.Before(before.Add(time.Hour)) || arm.InitialDueAt.After(time.Now().UTC().Add(time.Hour)) {
+				t.Fatalf("wrong initial deadline: %s", arm.InitialDueAt)
+			}
+			snapshot := snapshotForkHistoricalExecutionTables(t, f.db, backend == "postgres")
+			replay, err := committer.CommitFlowInstanceActivation(f.ctx, reset)
+			if err != nil || !reflect.DeepEqual(replay.Lifecycle.GenericScheduleActivations, committed.Lifecycle.GenericScheduleActivations) {
+				t.Fatalf("replay initial join: %+v %v", replay, err)
+			}
+			reset.Lifecycle.Schedules[0].Command.Due.Absolute = arm.InitialDueAt.Add(time.Minute)
+			if _, err := committer.CommitFlowInstanceActivation(f.ctx, reset); err == nil {
+				t.Fatal("changed deadline accepted")
+			}
+			if !reflect.DeepEqual(snapshot, snapshotForkHistoricalExecutionTables(t, f.db, backend == "postgres")) {
+				t.Fatal("join replay changed durable history")
+			}
+		})
 		t.Run(backend+"/field_and_finished_child_history", func(t *testing.T) {
 			proveInstanceResetFieldAndChildHistory(t, backend)
 		})
@@ -822,6 +869,11 @@ func planOwner(plan pipeline.FlowInstanceActivationPlan) flowidentity.RunScopedF
 
 func prepareNativeResetPlan(t *testing.T, f receiverConfigActivationFixture, previous pipeline.FlowInstanceActivationPlan) pipeline.FlowInstanceActivationPlan {
 	t.Helper()
+	return prepareNativeResetPlanAt(t, f, previous, time.Now().UTC())
+}
+
+func prepareNativeResetPlanAt(t *testing.T, f receiverConfigActivationFixture, previous pipeline.FlowInstanceActivationPlan, at time.Time) pipeline.FlowInstanceActivationPlan {
+	t.Helper()
 	current, found, err := f.workflows.LoadConstructedFlowInstance(f.ctx, planOwner(previous), identity.NormalizeEntityID(previous.Identity.EntityID))
 	if err != nil || !found {
 		t.Fatalf("load finished life: %t %v", found, err)
@@ -833,7 +885,7 @@ func prepareNativeResetPlan(t *testing.T, f receiverConfigActivationFixture, pre
 	}
 	req := sqliteFlowActivationRequest(f.bundle, "review", previous.Identity.InstanceID, "", previous.Identity.InstancePath)
 	req.Instance, req.ConstructorInput, req.ResolvedKey = previous.Identity, "review.created", "preserved"
-	req.OccurredAt = time.Now().UTC()
+	req.OccurredAt = at
 	req.TriggerEvent = eventtest.ExistingRunRootIngress(uuid.NewString(), "review.created", "constructor-fixture", "", []byte(`{"account_id":"preserved"}`), 0, previous.Readiness.RunID, events.EventEnvelope{}, req.OccurredAt)
 	if schema, found := semanticview.Wrap(f.bundle).FlowSchemaByID(previous.Identity.TemplateID); found && schema.Instance.Empty() {
 		req.ConstructorInput, req.ResolvedKey, req.TriggerEvent = "", nil, events.Event{}
