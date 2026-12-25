@@ -37,7 +37,9 @@ func (s *DeliveryPostgresOwner) SetContinuationScanColumnUnavailableForTest(ctx 
 }
 
 func (s *DeliverySQLiteOwner) SetContinuationScanColumnUnavailableForTest(ctx context.Context, unavailable bool) error {
-	_, err := s.backend.ExecContext(ctx, continuationScanColumnFaultDDL(unavailable))
+	// SQLite checks a renamed column against the table description that its connection
+	// remembers. The read first makes a connection that still has the old one load it again.
+	_, err := s.backend.ExecContext(ctx, `SELECT 1 FROM event_deliveries LIMIT 0; `+continuationScanColumnFaultDDL(unavailable))
 	return err
 }
 
