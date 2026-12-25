@@ -29,6 +29,7 @@ type deploymentRuntimeOptions struct {
 	sessions          serveSessionBootstrapOwner
 	refresh           func(context.Context, channelonboarding.AccountReference) error
 	ingress           *publicingress.ReadinessOwner
+	awaitRuns         func(ctx context.Context, account string) error
 }
 
 type serveSessionBootstrapOwner interface {

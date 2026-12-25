@@ -42,6 +42,7 @@ type RuntimeConnectionOptions struct {
 	Plan               packs.SatisfactionPlan
 	Incoming           *RuntimeIncomingOptions
 	RegisteredBusiness RegisteredBusinessSelector
+	AwaitRuns          func(ctx context.Context, account string) error // nil: runs already take messages
 	ProcessBinding     processbinding.Binding
 }
 
@@ -67,6 +68,7 @@ type RuntimeConnection struct {
 	claimCodeNotice    atomic.Pointer[claimCodeObservation]
 	incoming           *runtimeIncoming
 	registeredBusiness RegisteredBusinessSelector
+	awaitRuns          func(ctx context.Context, account string) error
 	plan               packs.SatisfactionPlan
 	credentials        operatorchannel.CredentialCurrentness
 	processBinding     processbinding.Binding
@@ -115,7 +117,7 @@ func openOwnedConnection(ctx context.Context, parent sessionWorkParent, opts Run
 	}
 	owned, cancel := context.WithCancel(work.Context())
 	c := &RuntimeConnection{parent: parent, work: work, ctx: owned, cancel: cancel, closed: make(chan struct{}), lifecycle: make(chan struct{}, 1), operations: operations,
-		store: opts.Store, operation: op, plan: opts.Plan, credentials: opts.Credentials, directory: opts.Directory, processBinding: opts.ProcessBinding, registeredBusiness: opts.RegisteredBusiness,
+		store: opts.Store, operation: op, plan: opts.Plan, credentials: opts.Credentials, directory: opts.Directory, processBinding: opts.ProcessBinding, registeredBusiness: opts.RegisteredBusiness, awaitRuns: opts.AwaitRuns,
 		operatorAccount: opts.operatorAccount, operatorBinding: opts.operatorBinding}
 	c.account.Store(&op.SessionAccount)
 	go c.joinRetirement()

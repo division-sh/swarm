@@ -35,6 +35,7 @@ type deploymentChannelSession struct {
 	connection        *sessionprovider.RuntimeConnection
 	offset            int64
 	business          sessionprovider.RegisteredBusinessSelector
+	awaitRuns         func(ctx context.Context, account string) error
 	opened            func(channelonboarding.Operation, *sessionprovider.RuntimeConnection) error
 }
 
@@ -53,6 +54,9 @@ func (c *deploymentChannelSession) AcknowledgeRegisteredOperator(ctx context.Con
 
 func deploymentChannelHandlers(repo, config, directory string, stores *selected.Owner, process *worklifetime.Process, capability startupownership.ProcessCapability, webhook func(context.Context, string, string) bool, runtimeOptions deploymentRuntimeOptions) (apiv1.MethodHandler, publicingress.PendingDeploymentClaim, func(context.Context) error, func() error) {
 	root, rootErr := cliapp.NewInvocationRoot(repo)
+	if owner, ok := runtimeOptions.sessions.(*serveSessionBootstrap); ok {
+		owner.awaitRuns = runtimeOptions.awaitRuns
+	}
 	factory := func(ctx context.Context, opts cliapp.ChannelRegistrationOptions) (cliapp.ChannelRegistrationSession, error) {
 		opts.CurrentWebhook = webhook
 		value, err := OpenChannelRegistration(ctx, opts)
@@ -334,6 +338,7 @@ func configureDeploymentRuntimeSession(value cliapp.ChannelRegistrationSession, 
 	session := value.(*deploymentChannelSession)
 	session.beginWebhookClaim = runtimeOptions.beginWebhookClaim
 	session.business = serveRegisteredBusinessSelector(runtimeOptions.manager)
+	session.awaitRuns = runtimeOptions.awaitRuns
 	if owner, ok := runtimeOptions.sessions.(*serveSessionBootstrap); ok {
 		session.opened = owner.registerDeploymentConnection
 	}
@@ -374,7 +379,7 @@ func (c *deploymentChannelSession) BootstrapSession(ctx context.Context, op chan
 	var err error
 	c.connection, err = sessionprovider.OpenDeploymentConnection(ctx, sessionprovider.DeploymentConnectionOptions{Directory: c.opts.Directory,
 		OperationID: op.OperationID, Principal: c.opts.Principal, Process: c.opts.Process, Operations: c.opts.Operations,
-		Store: c.opts.Store, Credentials: c.opts.Credentials, Plan: c.opts.Plan, Trigger: c.opts.Trigger, RegisteredBusiness: c.business,
+		Store: c.opts.Store, Credentials: c.opts.Credentials, Plan: c.opts.Plan, Trigger: c.opts.Trigger, RegisteredBusiness: c.business, AwaitRuns: c.awaitRuns,
 		OperatorAccount: c.opts.OperatorAccount, OperatorBinding: c.opts.OperatorBinding})
 	if err != nil {
 		return err

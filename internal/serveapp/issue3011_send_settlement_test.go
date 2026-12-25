@@ -447,7 +447,7 @@ func issue3011RegisterForSend(t *testing.T, opts cliapp.ServeOptions, peer *serv
 			}
 		}}, nil
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), servedProofPollDeadline)
 	defer cancel()
 	var out, errOut bytes.Buffer
 	if code := cliapp.Execute(ctx, channelFixtureArguments(opts.ConfigPath, "channel", "connect", "whatsapp", "--yes"), &out, &errOut, nil, nil, factory); code != 0 {

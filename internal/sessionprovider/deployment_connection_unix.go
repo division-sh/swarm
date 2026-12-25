@@ -20,6 +20,7 @@ type DeploymentConnectionOptions struct {
 	OperatorAccount    channelonboarding.AccountReference
 	OperatorBinding    func(context.Context, channelonboarding.Operation) (channelonboarding.Result, error)
 	RegisteredBusiness RegisteredBusinessSelector
+	AwaitRuns          func(ctx context.Context, account string) error
 	Directory          string
 	OperationID        string
 	Principal          operatorchannel.Principal
@@ -64,7 +65,7 @@ func OpenDeploymentConnection(ctx context.Context, opts DeploymentConnectionOpti
 		incoming = &RuntimeIncomingOptions{Trigger: opts.Trigger}
 	}
 	return openOwnedConnection(context.WithoutCancel(ctx), opts.Process, RuntimeConnectionOptions{
-		Directory: opts.Directory, Store: opts.Store, Credentials: opts.Credentials, Plan: opts.Plan, Incoming: incoming, RegisteredBusiness: opts.RegisteredBusiness,
+		Directory: opts.Directory, Store: opts.Store, Credentials: opts.Credentials, Plan: opts.Plan, Incoming: incoming, RegisteredBusiness: opts.RegisteredBusiness, AwaitRuns: opts.AwaitRuns,
 		operatorAccount: opts.OperatorAccount, operatorBinding: opts.OperatorBinding}, opts.Operations, op)
 }
 

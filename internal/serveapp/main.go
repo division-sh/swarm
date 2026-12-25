@@ -1780,14 +1780,11 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 	if cfgResult.DeploymentConfigured() {
 		deploymentTransport = &serveDeploymentTransport{}
 	}
+	runsReleased := make(chan struct{})
 	deploymentChannels, deploymentClaims, restoreDeploymentChannels, closeDeploymentChannels := deploymentChannelHandlers(repo, cfgResult.Path, swarmDir.Path, stores, processWorkOwner, processCapability, func(ctx context.Context, callback, account string) bool {
 		return deploymentRegistration != nil && deploymentRegistration.OwnsAccountCallback(ctx, callback, account)
-	}, deploymentRuntimeOptions{output: presenter.out, manager: runtimeContextManager, sessions: sessionBootstrap, refresh: channelActivationRefresher.refreshRegisteredAccount, ingress: ready, deployment: deploymentTransport, beginWebhookClaim: supervisor.beginWebhookClaim})
+	}, deploymentRuntimeOptions{output: presenter.out, manager: runtimeContextManager, sessions: sessionBootstrap, refresh: channelActivationRefresher.refreshRegisteredAccount, ingress: ready, deployment: deploymentTransport, beginWebhookClaim: supervisor.beginWebhookClaim, awaitRuns: awaitServeRuns(runsReleased, presenter.out)})
 	closeChannels = closeDeploymentChannels
-	if err := restoreDeploymentChannels(ctx); err != nil {
-		presenter.fail(5, "channel_registration", err)
-		return 1
-	}
 	ingressStatus := func(ctx context.Context) (string, bool, error) {
 		current := supervisor.CurrentRuntime()
 		if current == nil || current.RuntimeIngress == nil {
@@ -1967,6 +1964,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		return nil
 	}
 	var releaseRuntimeContexts func() error
+	activationStep, activationStage := 22, "channel_onboarding"
 	if err := activateServeAfterConnectedChannelTeardownRecovery(ctx, channelDestructive, func() error {
 		mcpServerLease, err := processWorkOwner.Begin(ctx)
 		if err != nil {
@@ -1992,6 +1990,12 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 			return err
 		}
 		supervisor.resetContextsManaged = true
+		// A login takes a message out of WhatsApp's hands. So it follows all that
+		// can refuse the runs, and precedes the first step that needs the connection.
+		if err := restoreDeploymentChannels(ctx); err != nil {
+			activationStep, activationStage = 5, "channel_registration"
+			return err
+		}
 		recoveredBindings, err := restoreServeChannelStartup(ctx, runtimeContextManager, channelOnboardingStore, channelDestructive, channelOnboarding, operatorChannels, bootStartedAt)
 		if err != nil {
 			return fmt.Errorf("recover retained channel proofs: %w", err)
@@ -2001,7 +2005,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		}
 		return nil
 	}, channelOnboarding); err != nil {
-		presenter.fail(22, "channel_onboarding", err)
+		presenter.fail(activationStep, activationStage, err)
 		return 1
 	}
 	if err := channelActivationRefresher.publishChannelActivations(ctx); err != nil {
@@ -2029,6 +2033,7 @@ func buildRuntimeHost(ctx context.Context, req runtimeCompositionRequest, reconc
 		presenter.fail(22, "selected_fork_recovery", err)
 		return 1
 	}
+	close(runsReleased)
 	if sessionBootstrap != nil {
 		if err := sessionBootstrap.reconcileDeploymentIncoming(ctx, ready.RuntimeLoad()); err != nil {
 			presenter.fail(22, "channel_onboarding", err)

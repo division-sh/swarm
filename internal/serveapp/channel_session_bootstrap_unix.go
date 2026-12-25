@@ -32,6 +32,7 @@ type serveSessionBootstrap struct {
 	credentials     operatorchannel.CredentialCurrentness
 	directory       string
 	invocationState *sessionprovider.InvocationState
+	awaitRuns       func(ctx context.Context, account string) error
 }
 
 type serveSessionBootstrapAttempt struct {
@@ -596,7 +597,7 @@ func (s *serveSessionBootstrap) completeSessionAttempt(ctx, owned context.Contex
 	// The admitted handoff owns non-executable storage preparation. No SDK dial
 	// is launched here; a live explicit request or startup owner must connect it.
 	options := sessionprovider.RuntimeConnectionOptions{Directory: s.directory, InvocationState: s.invocationState, OperationID: op.OperationID,
-		Store: s.store, Credentials: s.credentials, Plan: candidate.Plan, Incoming: incoming, ProcessBinding: processBinding}
+		Store: s.store, Credentials: s.credentials, Plan: candidate.Plan, Incoming: incoming, ProcessBinding: processBinding, AwaitRuns: s.awaitRuns}
 	var connection *sessionprovider.RuntimeConnection
 	if bootstrap {
 		connection, err = sessionprovider.OpenRuntimeBootstrap(owned, options)

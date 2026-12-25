@@ -34,6 +34,11 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
 - After a kill, an agent with memory first repeats the model call that was cut
   off and only then takes up the next message. Until now that message could go
   first, and the message whose call was cut off was given up.
+- What customers write on WhatsApp while the server is down is answered after the
+  start. Until now it was shown as delivered and nobody answered it. Messages
+  lost before this update don't come back: look on the phone for chats without
+  an answer. If a start is stopped or fails while a message waits, that one
+  message is lost, and the output says so.
 - A WhatsApp account stays connected when one of its messages is handled while
   another account reconnects. Until now it could be closed until the next start,
   and a start could end with an error. (#3358)
