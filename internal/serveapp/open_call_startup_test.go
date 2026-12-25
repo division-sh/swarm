@@ -208,7 +208,7 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 			start := func(environment ...string) {
 				t.Helper()
 				request, err := json.Marshal(map[string]any{"ConfigPath": config, "Source": source, "Live": true,
-					"Store": backend, "Token": apiv1.DefaultLoopbackAPIToken, "ShutdownGrace": int64(grace)})
+					"Store": backend, "Token": apiv1.DefaultLoopbackAPIToken, "ShutdownGrace": int64(grace), "Verbose": true})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -475,19 +475,6 @@ func TestOpenCallNeverLocksNextStartBothStores(t *testing.T) {
 				unsent := send(live, "item.agent_hold", "never sent")
 				await("the recorded call", func() bool { return strings.Contains(p.output.String(), stoppedRunLaunchHeld) })
 				waiting := []servedEventPublishRPCResult{send(live, "item.agent_hold", "next customer"), send(live, "item.agent_hold", "one more customer")}
-				// Only the agent's part is open when the server ends.
-				for _, message := range waiting {
-					await("the flow's step", func() bool {
-						var event operatorread.OperatorEventFull
-						requireServedJSONRPCResult(t, endpoint, "event.get", map[string]any{"event_id": message.EventID}, &event)
-						for _, d := range event.Deliveries {
-							if d.SubscriberType == "node" && d.Status == "delivered" {
-								return true
-							}
-						}
-						return false
-					})
-				}
 				if end.stop {
 					if err := p.cmd.Process.Signal(os.Interrupt); err != nil {
 						t.Fatal(err)

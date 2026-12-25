@@ -47,9 +47,6 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
 - The server also starts again when it ended just before an agent's model call
   was sent and is started about two minutes later or more. That one message is
   given up, as before with an earlier start. (#3357)
-
-### Fixed
-
 - Stopping the server while a flow's step is running no longer leaves the message
   "in progress" for good. A step that hasn't begun when the stop comes waits for
   the next start and runs once. If a step can't be claimed or its end can't be

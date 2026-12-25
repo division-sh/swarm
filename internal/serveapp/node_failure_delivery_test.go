@@ -51,6 +51,12 @@ func TestNodeFailureServeProcessHelper(t *testing.T) {
 	opts.SelfCheck, opts.Verbose = true, true
 	opts.Output, opts.ErrorOutput = os.Stdout, os.Stderr
 	cut := os.Getenv("SWARM_TEST_NODE_FAILURE_CUT")
+	if grace := os.Getenv("SWARM_TEST_NODE_FAILURE_GRACE"); grace != "" {
+		var err error
+		if opts.ShutdownGrace, err = time.ParseDuration(grace); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var stopping sync.Once
 	opts.TestLifecycleProbe = issue2564H2CompletionObserver(func(ctx context.Context, s lifecycleprobe.Signal) {
 		if cut == "stop" && s.Kind == lifecycleprobe.EventPersisted && strings.HasSuffix(s.EventType, "ship_it.succeeded") {
@@ -61,6 +67,14 @@ func TestNodeFailureServeProcessHelper(t *testing.T) {
 		}
 		if s.Kind == lifecycleprobe.DeliveryStatusChanged && s.SubscriberType == "node" {
 			fmt.Fprintln(os.Stdout, "node end:", s.EventID, s.Status)
+			if cut == "begun" && s.Status == "in_progress" && strings.HasSuffix(s.EventType, "account.report") {
+				if _, err := os.Stat(os.Getenv("SWARM_TEST_NODE_FAILURE_CUT_FILE")); err == nil {
+					stopping.Do(func() {
+						fmt.Fprintln(os.Stdout, "stop after the claim of", s.EventID)
+						interruptAndAwaitClosedAdmission(t, ctx)
+					})
+				}
+			}
 			if cut == "kill" && s.Status == "dead_letter" {
 				fmt.Fprintln(os.Stdout, "terminal node before publication receipt:", s.EventID)
 				<-ctx.Done()
