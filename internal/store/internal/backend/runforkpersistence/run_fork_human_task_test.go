@@ -135,12 +135,13 @@ func TestHistoricalHumanTaskUsesOnlyExactSettledDeliveryAtCut(t *testing.T) {
 		{"absent_trigger", "delivered", "requested", 0, nil, false},
 		{"board_directive", "delivered", string(events.EventTypePlatformAgentDirective), 1, []string{trigger}, false},
 		{"ambiguous", "delivered", "requested", 2, []string{trigger}, false},
-		{"answered_at_cut", "delivered", "requested", 1, []string{trigger, "answer"}, false},
+		{"answered_at_cut", "delivered", "requested", 1, []string{trigger, "answer"}, true},
+		{"outcome_at_cut", "delivered", "requested", 1, []string{trigger, "answer", decisioncard.HumanTaskOutcomeEventID("task", "answer")}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The current card was answered. Whether it was open at the cut
-			// depends only on the fixed delivery and final event, not that status.
-			card := decisioncard.Card{RunID: run, Anchor: anchor, Status: decisioncard.StatusDecided, DecisionEventID: "answer"}
+			// depends only on the fixed delivery and published outcome, not that status.
+			card := decisioncard.Card{CardID: "task", RunID: run, Anchor: anchor, Status: decisioncard.StatusDecided, DecisionEventID: "answer"}
 			continuation := decisioncard.HumanTaskContinuation{SourceEventID: trigger, OutcomeEventID: "answer"}
 			plan := (runfork.RunForkPlan{ForkPoint: runfork.RunForkPoint{Revision: 7}}).WithHistoricalEvents(7, tc.eventIDs)
 			for i := 0; i < tc.count; i++ {

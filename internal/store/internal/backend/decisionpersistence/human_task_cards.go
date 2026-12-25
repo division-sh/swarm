@@ -224,7 +224,8 @@ func forkHumanTaskIDs(ctx context.Context, tx *sql.Tx, runID string, historical 
 		JOIN human_task_continuations h ON h.card_id=c.card_id AND h.run_id=c.run_id
 		WHERE c.run_id=$1 AND c.anchor_kind='human_task'`
 	if !historical {
-		query += ` AND c.status='pending' AND h.state='pending'`
+		// An answer whose outcome isn't published yet leaves the task open.
+		query += ` AND c.status<>'superseded' AND h.state NOT IN ('outcome_dispatched','superseded')`
 	}
 	rows, err := tx.QueryContext(ctx, query+` ORDER BY c.card_id`, runID)
 	if err != nil {

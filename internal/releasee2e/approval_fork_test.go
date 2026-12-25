@@ -45,13 +45,31 @@ func newApprovalForkRun(t *testing.T, binary, backend, base string) *approvalFor
 		for name, body := range map[string]string{
 			"manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
 			"schema.yaml": `stages: []
-inputs: [order.placed, order.note]
-outputs: [order.placed]
+inputs: [order.placed, order.note, visit.booked]
+outputs: [order.placed, visit.booked]
 connect:
   - {event: order.placed, from: ., to: desk, resolution: select-or-create}
+  - {event: visit.booked, from: ., to: review, resolution: select-or-create}
 `,
-			"events.yaml":        "order.placed:\n  customer: text\norder.note:\n",
-			"nodes.yaml":         "recorder:\n  order.note: {guard: true}\n",
+			"events.yaml":          "order.placed:\n  customer: text\norder.note:\nvisit.booked:\n  customer: text\n",
+			"nodes.yaml":           "recorder:\n  order.note: {guard: true}\n",
+			"review/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
+			"review/schema.yaml": `instance: customer
+stages:
+  waiting:
+    gate:
+      decision: admit_customer
+      context: {customer: state.customer}
+      outcomes:
+        accept: {advances_to: accepted, emit: visit.accepted}
+        reject: {advances_to: rejected, emit: visit.rejected}
+  accepted: {}
+  rejected: {}
+inputs: [visit.booked]
+`,
+			"review/events.yaml": "visit.accepted:\nvisit.rejected:\n",
+			"review/state.yaml":  "customer: {type: text, indexed: true}\n",
+			"review/nodes.yaml":  "door:\n  visit.booked: {guard: true}\n  visit.accepted: {guard: true}\n  visit.rejected: {guard: true}\n",
 			"desk/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
 			"desk/schema.yaml":   "instance: customer\nstages: []\ninputs: [order.placed]\n",
 			"desk/state.yaml":    "customer: {type: text, indexed: true}\n",
@@ -88,6 +106,7 @@ connect:
 			}
 			writeReleaseFile(t, filepath.Join(root, name), body)
 		}
+		copyReleaseTree(t, filepath.Join(releaseE2ERepoRoot(t), "internal/releasee2e/testdata/full_lifecycle/standing_telegram/telegram"), filepath.Join(root, "telegram"))
 	}
 	config, env := clockReleaseConfig(t, base, backend)
 	token := filepath.Join(base, "api-token")
@@ -174,14 +193,17 @@ func (r *approvalForkRun) cards(run, status string) map[string]string {
 		var detail struct {
 			Card struct {
 				Snapshot struct {
-					Context struct{ Input struct{ To string } }
+					Context struct {
+						Customer string
+						Input    struct{ To string }
+					}
 				}
 			} `json:"decision_card"`
 		}
 		if err := r.p.rpc.call(r.ctx, "mailbox.get", map[string]any{"mailbox_id": item.Card.ID}, &detail); err != nil {
 			r.Fatal(err)
 		}
-		customer := detail.Card.Snapshot.Context.Input.To
+		customer := detail.Card.Snapshot.Context.Input.To + detail.Card.Snapshot.Context.Customer
 		if customer == "" || cards[customer] != "" {
 			r.Fatalf("run %s has a second or unnamed %s card for %q", run, status, customer)
 		}
@@ -375,6 +397,99 @@ func TestForkFromEarlierPointReadsApprovalsFromCutBothStores(t *testing.T) {
 		child, _ := r.fork("--at-event", after)
 		r.requireOpen(child, "open", "answered")
 		r.requireCalls(map[string]int{"answered": 1})
+		r.stop()
+	})
+}
+
+// requireVisits waits until each customer's visit is in its stage. Every way
+// taken was taken once.
+func (r *approvalForkRun) requireVisits(run string, want map[string]string) {
+	r.Helper()
+	var got map[string]string
+	r.wait(fmt.Sprintf("visits of %s never became %v", run, want), func() (bool, error) {
+		var page struct {
+			Entities []goldenEntitySummary `json:"entities"`
+		}
+		if err := r.p.rpc.call(r.ctx, "entity.list", map[string]any{"run_id": run, "limit": 50}, &page); err != nil {
+			return false, err
+		}
+		got = map[string]string{}
+		for _, entity := range page.Entities {
+			if !strings.HasPrefix(entity.FlowInstance, "review/") {
+				continue
+			}
+			var visit struct{ Fields struct{ Customer string } }
+			if err := r.p.rpc.call(r.ctx, "entity.get", map[string]any{"run_id": run, "entity_id": entity.EntityID}, &visit); err != nil {
+				return false, err
+			}
+			got[visit.Fields.Customer] = entity.CurrentState
+		}
+		return maps.Equal(got, want), nil
+	})
+}
+
+func (r *approvalForkRun) requireEvents(run, name string, want int) {
+	r.Helper()
+	var list struct {
+		Events []struct {
+			Name string `json:"event_name"`
+		}
+	}
+	if err := r.p.rpc.call(r.ctx, "event.list", map[string]any{"filter": map[string]any{"run_id": run}, "limit": 200}, &list); err != nil {
+		r.Fatal(err)
+	}
+	var names []string
+	got := 0
+	for _, event := range list.Events {
+		names = append(names, event.Name)
+		if strings.HasSuffix(event.Name, "/"+name) {
+			got++
+		}
+	}
+	if got != want {
+		r.Fatalf("run %s has %d %s, want %d: %v", run, got, name, want, names)
+	}
+}
+
+func TestForkAsksAgainForStageDecisionWithoutEffectBothStores(t *testing.T) {
+	proveApprovalFork(t, func(r *approvalForkRun) {
+		r.useOriginal()
+		for _, customer := range []string{"open", "done", "accepted", "rejected"} {
+			r.publish("visit.booked", map[string]any{"customer": customer})
+		}
+		cards := r.requireOpen(r.parent, "open", "done", "accepted", "rejected")
+		r.cli("mailbox", "decide", cards["done"], "accept")
+		r.requireVisits(r.parent, map[string]string{"open": "waiting", "done": "accepted", "accepted": "waiting", "rejected": "waiting"})
+
+		r.cli("control", "pause", r.parent)
+		r.cli("mailbox", "decide", cards["accepted"], "accept")
+		r.cli("mailbox", "decide", cards["rejected"], "reject")
+		for _, killed := range []bool{false, true} {
+			if killed {
+				if err := r.p.killAndWait(goldenShutdownGrace); err != nil {
+					r.Fatal(err)
+				}
+				r.start(r.same)
+				waitForFullLifecycleRunStatus(r.T, r.p.rpc, r.parent, "paused")
+			}
+			child, _ := r.fork()
+			forked := r.requireOpen(child, "open", "accepted", "rejected")
+			r.requireVisits(child, map[string]string{"open": "waiting", "done": "accepted", "accepted": "waiting", "rejected": "waiting"})
+			r.cli("mailbox", "decide", forked["accepted"], "reject")
+			r.cli("mailbox", "decide", forked["rejected"], "accept")
+			r.requireVisits(child, map[string]string{"open": "waiting", "done": "accepted", "accepted": "rejected", "rejected": "accepted"})
+			r.requireOpen(child, "open")
+			r.cli("control", "pause", child)
+			r.requireVisits(r.parent, map[string]string{"open": "waiting", "done": "accepted", "accepted": "waiting", "rejected": "waiting"})
+		}
+		r.cli("control", "continue", r.parent)
+		r.requireVisits(r.parent, map[string]string{"open": "waiting", "done": "accepted", "accepted": "accepted", "rejected": "rejected"})
+		r.publish("order.note", map[string]any{})
+		r.requireEvents(r.parent, "visit.accepted", 2)
+		r.requireEvents(r.parent, "visit.rejected", 1)
+		if original := r.requireOpen(r.parent, "open"); original["open"] != cards["open"] {
+			r.Fatal("the fork changed the original's open card")
+		}
 		r.stop()
 	})
 }

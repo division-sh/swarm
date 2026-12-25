@@ -145,7 +145,7 @@ func validateForkDecisionCardRepeat(persisted, expected decisioncard.Card, targe
 func restoreForkDecisionCardDisposition(ctx context.Context, decisions runForkDecisionMaterializer, attempt *mutationprotocol.Attempt, forkRunID, entityID string, activation gateruntime.Activation, source, fork, persisted decisioncard.Card, now time.Time) error {
 	switch activation.Status {
 	case gateruntime.StatusOpen:
-	case gateruntime.StatusDecisionCommitted, gateruntime.StatusRouted:
+	case gateruntime.StatusRouted:
 		if strings.TrimSpace(source.Verdict) == "" || strings.TrimSpace(activation.DecisionEventID) == "" {
 			return fmt.Errorf("source decision card %s lacks committed verdict evidence", source.CardID)
 		}
@@ -555,7 +555,7 @@ func (c runForkCardCut) handled(continuation decisioncard.ProposedEffectContinua
 }
 
 func (c runForkCardCut) certainlyOpen(card decisioncard.Card, continuation decisioncard.HumanTaskContinuation) bool {
-	if !c.events[continuation.SourceEventID] || c.events[card.DecisionEventID] || c.events[continuation.OutcomeEventID] ||
+	if !c.events[continuation.SourceEventID] || c.events[decisioncard.HumanTaskOutcomeEventID(card.CardID, continuation.OutcomeEventID)] ||
 		card.Status == decisioncard.StatusSuperseded || continuation.State == decisioncard.HumanTaskContinuationSuperseded {
 		return false
 	}

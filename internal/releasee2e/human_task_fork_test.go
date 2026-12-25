@@ -24,6 +24,10 @@ func TestOverdueHumanTaskFollowsHistoricalForkBothStores(t *testing.T) {
 	proveHumanTaskForkBothStores(t, "overdue")
 }
 
+func TestForkAsksAgainForTaskAnswerWithoutEffectBothStores(t *testing.T) {
+	proveHumanTaskForkBothStores(t, "answered")
+}
+
 func proveHumanTaskForkBothStores(t *testing.T, scenario string) {
 	t.Helper()
 	base := goldenReleaseRoot(t)
@@ -38,7 +42,7 @@ func proveHumanTaskForkBothStores(t *testing.T, scenario string) {
 func proveHumanTaskFork(t *testing.T, binary, backend, base, scenario string) {
 	t.Helper()
 	const key = "mock-human-task-fork"
-	const reviewTitle, expiryTitle = "Review the branch", "Review before the deadline"
+	const reviewTitle, expiryTitle, laterTitle = "Review the branch", "Review before the deadline", "Review it later"
 	deadlines := make(chan time.Time, 1)
 	model := startReleaseModel(t, key, func(req releaseModelRequest) (releaseModelReply, error) {
 		var input struct {
@@ -54,9 +58,9 @@ func proveHumanTaskFork(t *testing.T, binary, backend, base, scenario string) {
 			reply.Tools = []releaseModelToolCall{{ID: "ask-review", Name: "ask_human",
 				Arguments: json.RawMessage(`{"scope":"global","category":"review","description":"Review the branch"}`)}}
 		} else if last.Role == "user" && strings.Contains(last.Content, "expiry.requested") {
-			duration := 25 * time.Second
-			if scenario == "overdue" {
-				duration = 5 * time.Second
+			duration := map[string]time.Duration{"overdue": 5 * time.Second, "answered": time.Hour}[scenario]
+			if duration == 0 {
+				duration = 25 * time.Second
 			}
 			deadline := time.Now().UTC().Add(duration)
 			select {
@@ -66,6 +70,10 @@ func proveHumanTaskFork(t *testing.T, binary, backend, base, scenario string) {
 			reply.Text = ""
 			reply.Tools = []releaseModelToolCall{{ID: "ask-expiry", Name: "ask_human",
 				Arguments: json.RawMessage(fmt.Sprintf(`{"scope":"flow","category":"review","description":%q,"deadline_at":%q}`, expiryTitle, deadline.Format(time.RFC3339Nano)))}}
+		} else if last.Role == "user" && strings.Contains(last.Content, "later.requested") {
+			reply.Text = ""
+			reply.Tools = []releaseModelToolCall{{ID: "ask-later", Name: "ask_human",
+				Arguments: json.RawMessage(`{"scope":"global","category":"review","description":"Review it later"}`)}}
 		}
 		return reply, nil
 	})
@@ -79,14 +87,14 @@ func proveHumanTaskFork(t *testing.T, binary, backend, base, scenario string) {
 	root, token := filepath.Join(base, "source"), filepath.Join(base, "api-token")
 	writeReleaseFile(t, token, goldenAPIToken+"\n")
 	writeReleaseFile(t, filepath.Join(root, "manifest.yaml"), "version: 1.0.0\nplatform_version: '*'\n")
-	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [review.requested, expiry.requested, cut.marker]\n")
-	writeReleaseFile(t, filepath.Join(root, "events.yaml"), "review.requested:\nexpiry.requested:\ncut.marker:\n")
+	writeReleaseFile(t, filepath.Join(root, "schema.yaml"), "stages: []\ninputs: [review.requested, expiry.requested, later.requested, cut.marker]\n")
+	writeReleaseFile(t, filepath.Join(root, "events.yaml"), "review.requested:\nexpiry.requested:\nlater.requested:\ncut.marker:\n")
 	writeReleaseFile(t, filepath.Join(root, "agents.yaml"), `reviewer:
   role: reviewer
   intent: {inline: 'Observe the human-task return.'}
   model: regular
   permissions: [ask_human]
-  subscriptions: [review.requested, expiry.requested, cut.marker, human_task.approved, human_task.rejected, human_task.expired, human_task.deferred]
+  subscriptions: [review.requested, expiry.requested, later.requested, cut.marker, human_task.approved, human_task.rejected, human_task.expired, human_task.deferred]
   content: event.type
 `)
 	env = append(env, "SWARM_CREDENTIALS_FILE="+filepath.Join(base, "credentials.json"))
@@ -95,13 +103,13 @@ func proveHumanTaskFork(t *testing.T, binary, backend, base, scenario string) {
 	}
 	spec := releaseProcessSpec{BinaryPath: binary, WorkingDir: base, ConfigPath: config, Source: root, Store: backend, TokenFile: token, Token: goldenAPIToken, Env: env, DefaultExecutionSelection: true, RedactValues: []string{key}, ShutdownGrace: goldenShutdownGrace}
 	p := startReleaseServe(t, spec)
-	ctx, cancel := context.WithTimeout(t.Context(), fullLifecycleRunLimit)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	if err := p.waitReady(ctx); err != nil {
 		t.Fatalf("serve: %v\n%s", err, p.output.String())
 	}
 	cli := func(args ...string) string {
-		result := runReleaseCommand(t, 12*time.Second, base, env, "", binary, append(args, "--config", config, "--api-server", p.apiBase, "--api-token-file", token)...)
+		result := runReleaseCommand(t, 45*time.Second, base, env, "", binary, append(args, "--config", config, "--api-server", p.apiBase, "--api-token-file", token)...)
 		if result.err != nil {
 			t.Fatalf("%v: %v\n%s\n%s", args, result.err, result.output, p.output.String())
 		}
@@ -119,7 +127,11 @@ func proveHumanTaskFork(t *testing.T, binary, backend, base, scenario string) {
 			t.Fatalf("delivery of %s did not settle: %v\n%s", id, err, p.output.String())
 		}
 	}
-	for _, eventName := range []string{"review.requested", "expiry.requested"} {
+	requests := []string{"review.requested", "expiry.requested"}
+	if scenario == "answered" {
+		requests = append(requests, "later.requested")
+	}
+	for _, eventName := range requests {
 		var trigger struct {
 			ID string `json:"event_id"`
 		}
@@ -181,6 +193,55 @@ func proveHumanTaskFork(t *testing.T, binary, backend, base, scenario string) {
 	}
 	parentCard := cardInState(parent, reviewTitle, "pending")
 	parentExpiryCard := cardInState(parent, expiryTitle, "pending")
+	if scenario == "answered" {
+		fork := func(args ...string) string {
+			t.Helper()
+			out := cli(append([]string{"run", "fork", parent}, args...)...)
+			match := regexp.MustCompile(`fork_run_id=([0-9a-f-]{36})`).FindStringSubmatch(out)
+			if len(match) != 2 {
+				t.Fatalf("no completed fork: %s", out)
+			}
+			return match[1]
+		}
+		later := cardInState(parent, laterTitle, "pending")
+		cli("control", "pause", parent)
+		cli("mailbox", "decide", parentCard, "approve")
+		cli("mailbox", "decide", parentExpiryCard, "reject", "--input", "reason=original")
+		cli("mailbox", "defer", later, "--until", time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano))
+		child := fork()
+		review, expiry, deferred := cardInState(child, reviewTitle, "pending"), cardInState(child, expiryTitle, "pending"), cardInState(child, laterTitle, "pending")
+		assertOutcome(parent, "human_task.approved", 0)
+		assertOutcome(parent, "human_task.rejected", 0)
+		cli("mailbox", "decide", review, "reject", "--input", "reason=fork")
+		assertOutcome(child, "human_task.rejected", 1)
+		cli("mailbox", "decide", expiry, "approve")
+		assertOutcome(child, "human_task.approved", 1)
+		cli("mailbox", "decide", deferred, "approve")
+		assertOutcome(child, "human_task.approved", 2)
+		cli("control", "pause", child)
+		// The answer is in this cut, but its way to the agent isn't.
+		var decided struct {
+			Card struct {
+				EventID string `json:"decision_event_id"`
+			} `json:"decision_card"`
+		}
+		if err := p.rpc.call(ctx, "mailbox.get", map[string]any{"mailbox_id": parentCard}, &decided); err != nil || decided.Card.EventID == "" {
+			t.Fatalf("original's answer has no event: %v", err)
+		}
+		earlier := fork("--at-event", decided.Card.EventID)
+		cardInState(earlier, reviewTitle, "pending")
+		cli("control", "pause", earlier)
+		cli("control", "continue", parent)
+		assertOutcome(parent, "human_task.approved", 1)
+		assertOutcome(parent, "human_task.rejected", 1)
+		if cardInState(parent, laterTitle, "deferred") != later {
+			t.Fatal("the fork answered the original's deferred task")
+		}
+		if err := p.stopAndWait(goldenShutdownGrace); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 	cli("mailbox", "defer", parentCard, "--until", time.Now().UTC().Add(5*time.Minute).Format(time.RFC3339Nano))
 	assertOutcome(parent, "human_task.deferred", 1)
 	forkArgs := []string{"run", "fork", parent}
