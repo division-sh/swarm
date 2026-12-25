@@ -194,7 +194,10 @@ func (p RunForkPlan) pendingProducerEvents(frontier RunForkContractFrontierAdmis
 		if !UnfinishedConstructionProducerWork(work) {
 			continue
 		}
-		if selector, ok := bound.events[work.EventID]; ok && selector.RoutingSource() == work.RoutingSource && string(selector.Type()) == work.EventName {
+		// A timer's message selects no receiver, so it isn't among the retained selectors.
+		selector, retained := bound.events[work.EventID]
+		if !retained && work.RoutingSource.Kind() == events.RoutingSourceFlowOwnedControl ||
+			retained && selector.RoutingSource() == work.RoutingSource && string(selector.Type()) == work.EventName {
 			byProducer[producer] = append(byProducer[producer], work.EventID)
 		}
 	}
@@ -208,7 +211,9 @@ func (p RunForkPlan) pendingProducerEvents(frontier RunForkContractFrontierAdmis
 func UnfinishedConstructionProducerWork(work RunForkPendingWork) bool {
 	switch work.Classification {
 	case RunForkPendingClassificationPending, RunForkPendingClassificationInProgress, RunForkPendingClassificationFailedRetryable:
-		return work.RoutingSource.Kind() == events.RoutingSourceConcreteTemplateInstance && !work.RetainsTerminalBarrierHistory()
+		// A flow instance's stage timer sends as flow-owned control.
+		kind := work.RoutingSource.Kind()
+		return (kind == events.RoutingSourceConcreteTemplateInstance || kind == events.RoutingSourceFlowOwnedControl) && !work.RetainsTerminalBarrierHistory()
 	default:
 		return false
 	}

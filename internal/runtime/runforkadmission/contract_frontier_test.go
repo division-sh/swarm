@@ -301,15 +301,10 @@ func TestSelectedContractAdmissionsPreserveRootAndCarrierPoliciesAndRuntimeIncom
 				t.Fatalf("selected route events = %#v, want one", history.SelectedRouteEvents)
 			}
 			assertContractFrontierMixedRecipients(t, history.SelectedRouteEvents[0].DerivedRecipients)
-			wantDisposition := runfork.RunForkSelectedContractDispositionEvidenceOnly
-			if includeRuntimeReceiver {
-				wantDisposition = runfork.RunForkSelectedContractDispositionFailClosed
-			}
-			if history.SelectedRouteEvents[0].Disposition != wantDisposition {
-				t.Fatalf("history disposition = %q, want %q", history.SelectedRouteEvents[0].Disposition, wantDisposition)
-			}
-			if got := hasBlocker(history.UnsupportedBlockers, runfork.RunForkBlockerSelectedContractDynamicRouteTopologyUnproven); got != includeRuntimeReceiver {
-				t.Fatalf("history dynamic blocker = %v, want %v: %#v", got, includeRuntimeReceiver, history.UnsupportedBlockers)
+			// The same receiver blocks the waiting event above, not the finished one.
+			if history.SelectedRouteEvents[0].Disposition != runfork.RunForkSelectedContractDispositionEvidenceOnly ||
+				hasBlocker(history.UnsupportedBlockers, runfork.RunForkBlockerSelectedContractDynamicRouteTopologyUnproven) {
+				t.Fatalf("a finished event blocks the fork: %#v %#v", history.SelectedRouteEvents, history.UnsupportedBlockers)
 			}
 		})
 	}
