@@ -430,8 +430,8 @@ func (o *recordingRunForkOperations) LoadForkOperation(_ context.Context, actor,
 	return record, true, nil
 }
 
-func (o *recordingRunForkOperations) ReadForkMemoryNotice(context.Context, runfork.ForkOperationRequest) (string, error) {
-	return "", nil
+func (o *recordingRunForkOperations) ReadForkMemoryNotice(context.Context, runfork.ForkOperationRequest) (runfork.ForkMemoryNotice, error) {
+	return runfork.ForkMemoryNotice{}, nil
 }
 
 func (o *recordingRunForkOperations) LoadForkOperationByID(_ context.Context, id string) (runfork.ForkOperationRecord, bool, error) {
