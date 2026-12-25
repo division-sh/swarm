@@ -16,8 +16,10 @@ import (
 	"github.com/division-sh/swarm/internal/channelonboarding"
 	"github.com/division-sh/swarm/internal/cliapp"
 	"github.com/division-sh/swarm/internal/operatorchannel"
+	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/runtime/effects"
 	"github.com/division-sh/swarm/internal/runtime/inboundpublication"
+	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/internal/sessionprovider"
 	"github.com/division-sh/swarm/internal/sessionprovider/authority"
@@ -33,6 +35,18 @@ type linkedChatElection struct {
 	mu      sync.Mutex
 	compete func(customer string)
 	lost    int
+}
+
+func (e *linkedChatElection) arm(compete func(customer string)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.compete = compete
+}
+
+func (e *linkedChatElection) losses() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lost
 }
 
 func (e *linkedChatElection) commit(ctx context.Context, owner inboundpublication.Runner, command inboundpublication.CommitCommand) (inboundpublication.CommitResult, error) {
@@ -106,12 +120,12 @@ func TestRunServeWhatsAppReceptionistWithoutOperatorBothStores(t *testing.T) {
 				election := &linkedChatElection{}
 				if rollover {
 					for path, body := range map[string]string{
-						"schema.yaml":             "stages: []\ninputs: [inbound.whatsapp.message, visit.booked]\noutputs: [inbound.whatsapp.message, visit.booked]\nconnect:\n  - {event: inbound.whatsapp.message, from: ., to: customers, resolution: select-or-create}\n  - {event: visit.booked, from: ., to: customers, resolution: select-or-create}\n",
-						"events.yaml":             "visit.booked:\n  conversation_reference: text\n",
+						"schema.yaml":             "stages: []\ninputs: [inbound.whatsapp.message, visit.booked, visit.ended]\noutputs: [inbound.whatsapp.message, visit.booked, visit.ended]\nconnect:\n  - {event: inbound.whatsapp.message, from: ., to: customers, resolution: select-or-create}\n  - {event: visit.booked, from: ., to: customers, resolution: select-or-create}\n  - {event: visit.ended, from: ., to: customers, resolution: select-or-create}\n",
+						"events.yaml":             "visit.booked:\n  conversation_reference: text\nvisit.ended:\n  conversation_reference: text\n",
 						"customers/manifest.yaml": "version: 1.0.0\nplatform_version: '*'\n",
-						"customers/schema.yaml":   "instance: conversation_reference\nstages: []\ninputs: [inbound.whatsapp.message, visit.booked]\n",
-						"customers/state.yaml":    "conversation_reference: text\n",
-						"customers/nodes.yaml":    "desk:\n  inbound.whatsapp.message: {}\n  visit.booked: {}\n",
+						"customers/schema.yaml":   "instance: conversation_reference\nstages:\n  open: {}\n  closed: {final: true}\ninputs: [inbound.whatsapp.message, visit.booked, visit.ended]\n",
+						"customers/state.yaml":    "conversation_reference: text\nmessages: 0\n",
+						"customers/nodes.yaml":    "desk:\n  inbound.whatsapp.message:\n    data_accumulation:\n      writes: [{target_field: messages, value: state.messages + 1}]\n  visit.booked:\n    data_accumulation:\n      writes: [{target_field: messages, value: state.messages + 1}]\n  visit.ended:\n    advances_to: closed\n",
 					} {
 						writeWorkflowValidationFixtureFile(t, filepath.Join(source, path), body)
 					}
@@ -242,38 +256,70 @@ func TestRunServeWhatsAppReceptionistWithoutOperatorBothStores(t *testing.T) {
 				if result.Operation.OperationID != id || result.Readiness == nil || !result.Readiness.Ready {
 					t.Fatal("second connect did not attach to the current connection", result)
 				}
-				var runID string
+				var runID, bundleHash, visitor string
+				publishVisit := func(name string) {
+					if response := requestServedJSONRPC(t, endpoint, "event.publish", map[string]any{"run_id": runID, "bundle_hash": bundleHash, "event_name": name,
+						"payload": map[string]any{"conversation_reference": visitor}}); response.Error != nil {
+						t.Errorf("%s was refused: %+v", name, response.Error)
+					}
+				}
 				if rollover {
 					statuses, err := readServedLandingRuns(t.Context(), servedTestProcessRuntime(t, process))
 					if err != nil || len(statuses) != 1 {
 						t.Fatalf("landing run=%+v err=%v", statuses, err)
 					}
 					runID = statuses[0].RunID
-					bundleHash := servedEventPublishFixtureBundleHash(t, source)
-					election.mu.Lock()
-					election.compete = func(customer string) {
-						if response := requestServedJSONRPC(t, endpoint, "event.publish", map[string]any{"run_id": runID, "bundle_hash": bundleHash, "event_name": "visit.booked",
-							"payload": map[string]any{"conversation_reference": customer}, "idempotency_key": "competing-visit"}); response.Error != nil {
-							t.Errorf("competing first event was refused: %+v", response.Error)
-						}
-					}
-					election.mu.Unlock()
+					bundleHash = servedEventPublishFixtureBundleHash(t, source)
+					election.arm(func(customer string) {
+						visitor = customer
+						publishVisit("visit.booked")
+					})
 				}
 				originalReply := requireServedNativeAuthoredCustomerReply(t, endpoint, peer, false, false)
 				if rollover {
-					instances, err := servedTestProcessRuntime(t, process).Pipeline.ListWorkflowInstances(t.Context(), runID)
-					customers := 0
-					for _, instance := range instances {
-						if instance.WorkflowName == "customers" {
-							customers++
+					customerIs := func(stage string, life int64, lost int) {
+						t.Helper()
+						var customers []pipeline.WorkflowInstance
+						var messages any
+						for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+							instances, err := servedTestProcessRuntime(t, process).Pipeline.ListWorkflowInstances(t.Context(), runID)
+							if err != nil {
+								t.Fatal(err)
+							}
+							customers = nil
+							for _, instance := range instances {
+								if instance.WorkflowName == "customers" {
+									customers = append(customers, instance)
+								}
+							}
+							if len(customers) != 1 {
+								continue
+							}
+							var entity operatorread.OperatorEntityFull
+							requireServedJSONRPCResult(t, endpoint, "entity.get", map[string]any{"run_id": runID, "entity_id": customers[0].EntityID}, &entity)
+							messages = entity.Fields["messages"]
+							if customers[0].CurrentState == stage && customers[0].Life == life && messages == float64(2) && election.losses() == lost {
+								return
+							}
 						}
+						t.Fatalf("customers=%+v messages=%v lost=%d, want one in stage %s of life %d with 2 messages and %d lost elections", customers, messages, election.losses(), stage, life, lost)
 					}
-					election.mu.Lock()
-					lost := election.lost
-					election.mu.Unlock()
-					if err != nil || customers != 1 || lost != 1 {
-						t.Fatalf("answered first message lost its election %d times across %d receivers, want one each: %v", lost, customers, err)
+					customerIs("open", 1, 1)
+					// The customer's visit is over. Their next message and another
+					// one begin the flow again at the same moment.
+					publishVisit("visit.ended")
+					customerIs("closed", 1, 1)
+					election.arm(func(string) { publishVisit("visit.booked") })
+					sender, found := peer.receiver(originalReply.To)
+					if !found {
+						t.Fatal("original customer sender was not retained")
 					}
+					const returningText, returningID = "The returning customer's message", "RETURNING_CUSTOMER"
+					peer.sendEncrypted(sender.sender.EncryptText(t, returningText, returningID), returningID)
+					if reply := awaitServedNativeProcessSend(t, peer, returningText); reply.To.ToNonAD() != originalReply.To.ToNonAD() {
+						t.Fatal("the returning customer's answer went to somebody else")
+					}
+					customerIs("open", 2, 2)
 				}
 				customer, retained := peer.receiver(originalReply.To)
 				if !retained {

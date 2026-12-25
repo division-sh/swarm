@@ -17,10 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/division-sh/swarm/internal/operatorchannel"
 	"github.com/division-sh/swarm/internal/operatorread"
 	"github.com/division-sh/swarm/internal/packartifact"
 	runtimebus "github.com/division-sh/swarm/internal/runtime/bus"
 	"github.com/division-sh/swarm/internal/runtime/decisioncard"
+	"github.com/division-sh/swarm/internal/runtime/inboundpublication"
 	"github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/runlifecycle"
 	"github.com/division-sh/swarm/tests/support/testutil/packfixture"
@@ -101,6 +103,7 @@ func (b *firstEventsBarrier) install(t *testing.T) {
 		projection := previous(owner)
 		wrapped := &firstEventsStore{projection.deps.EventStore.(firstEventsRoles), b}
 		projection.deps.EventStore, projection.deps.WorkflowPersistence = wrapped, pipeline.NewWorkflowPersistence(wrapped)
+		projection.deps.InboundStore = &firstEventsInbound{projection.deps.InboundStore.(firstEventsInboundRoles), b}
 		return projection
 	}
 	t.Cleanup(func() { projectRuntimePersistenceForServe = previous })
@@ -131,6 +134,26 @@ func (b *firstEventsBarrier) step(ctx context.Context, owner pipeline.WorkflowEn
 	}
 	result, err := owner.CommitWorkflowEngineMutation(ctx, command)
 	b.lost(result.RolledBackConstruction != nil)
+	return result, err
+}
+
+// firstEventsInbound holds the webhooks that go straight to a watched receiver.
+type firstEventsInbound struct {
+	firstEventsInboundRoles
+	barrier *firstEventsBarrier
+}
+
+type firstEventsInboundRoles interface {
+	inboundpublication.Runner
+	HasCurrentChannelInputDraft(context.Context, operatorchannel.InboundText, time.Time) (bool, error)
+}
+
+func (s *firstEventsInbound) CommitInboundPublication(ctx context.Context, command inboundpublication.CommitCommand) (inboundpublication.CommitResult, error) {
+	if err := s.barrier.hold(ctx, command.Publications...); err != nil {
+		return inboundpublication.CommitResult{}, err
+	}
+	result, err := s.firstEventsInboundRoles.CommitInboundPublication(ctx, command)
+	s.barrier.lost(result.RolledBackConstruction != nil)
 	return result, err
 }
 
