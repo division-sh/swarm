@@ -62,6 +62,19 @@ func (eb *EventBus) notifyTestPostCommitDispatchCompleted(ctx context.Context, e
 	})
 }
 
+func (eb *EventBus) notifyTestDeliveryHandedOver(ctx context.Context, evt events.Event, route events.DeliveryRoute) {
+	if eb == nil || eb.testLifecycleProbe == nil {
+		return
+	}
+	eb.testLifecycleProbe.NotifyLifecycle(ctx, runtimelifecycleprobe.Signal{
+		Kind:           runtimelifecycleprobe.DeliveryHandedOver,
+		EventID:        evt.ID(),
+		EventType:      string(evt.Type()),
+		SubscriberType: route.Recipient.Code(),
+		SubscriberID:   route.Recipient.ID(),
+	})
+}
+
 func lifecycleDeliveryPersistedSignals(evt events.Event, routePlan RoutePlan) []runtimelifecycleprobe.Signal {
 	routePlan = routePlan.Normalized()
 	seen := map[events.DeliveryRecipient]struct{}{}

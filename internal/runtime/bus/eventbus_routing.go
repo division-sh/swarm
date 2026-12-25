@@ -898,6 +898,7 @@ func (eb *EventBus) DispatchDeliveryContinuation(ctx context.Context, evt events
 		return runtimedeliverycontinuation.Fatal(err)
 	}
 	if dispatch.complete() {
+		eb.notifyTestDeliveryHandedOver(ctx, evt, route)
 		return runtimedeliverycontinuation.Transferred()
 	}
 	if dispatch.cause != nil && ctx.Err() != nil && dispatch.cause == ctx.Err() {

@@ -335,3 +335,228 @@ func TestCoordinatorRearmsReturnedCarrierAfterAlreadyOwnedReservation(t *testing
 		}
 	}
 }
+
+// A publication that gives a delivery back unqueued says nothing of its own.
+// Whoever was turned away meanwhile gets one more look, which isn't progress:
+// two deliveries that nobody can take up must not keep each other awake.
+func TestCoordinatorLooksOnceMoreForAReturnThatTurnedALookAway(t *testing.T) {
+	authority, owner, cleanup := coordinatorTestAuthorityAndOwner(t)
+	defer cleanup()
+	c, err := New(&coordinatorTestStore{}, authority, owner, &coordinatorTestDispatcher{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"first", "second"} {
+		c.entries[id] = entry{state: ownershipCoordinator}
+	}
+	giveBack := func(id string, turnAway bool) int {
+		t.Helper()
+		carrier, err := acquireCoordinatorTestCapability(c, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if turnAway {
+			if other, err := c.Acquire(id); err != nil || other.Disposition() != worklifetime.DeliveryAlreadyOwned {
+				t.Fatalf("second taker=%v err=%v", other.Disposition(), err)
+			}
+		}
+		if result, err := carrier.Resolve(t.Context(), worklifetime.DeliveryContinuationReturnUnqueued); err != nil || result != worklifetime.DeliveryContinuationReturned {
+			t.Fatalf("return=%v err=%v", result, err)
+		}
+		looks := len(c.wake)
+		if looks != 0 {
+			<-c.wake
+		}
+		return looks
+	}
+	for _, id := range []string{"first", "second"} {
+		if looks := giveBack(id, true); looks != 1 {
+			t.Errorf("%s turned a look away and got %d more, want 1", id, looks)
+		}
+		if looks := giveBack(id, false); looks != 0 {
+			t.Errorf("%s turned nobody away and still woke the search", id)
+		}
+	}
+	if version := c.wakeVersion.Load(); version != 0 {
+		t.Errorf("the extra looks count as %d steps of progress", version)
+	}
+}
+
+// The receiver can give a delivery back before the job that handed it over has
+// ended. The search that this wakes skips the delivery, so the job looks again.
+func TestCoordinatorLooksAgainWhenTheReceiverGaveItBackBeforeTheJobEnded(t *testing.T) {
+	for _, returned := range []bool{false, true} {
+		authority, owner, cleanup := coordinatorTestAuthorityAndOwner(t)
+		defer cleanup()
+		evt, route := coordinatorTestEvent("early-return"), coordinatorTestAgentRoute(t, "receiver")
+		id, err := runtimedelivery.DeliveryID(evt.ID(), route)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page := runtimedelivery.ContinuationPage{Items: []runtimedelivery.ContinuationItem{{DeliveryID: id, Event: evt, Disposition: runtimedelivery.ClaimAcquired, Snapshot: runtimedelivery.Snapshot{DeliveryID: id, Route: route, Authority: authority, Status: runtimedelivery.StatusPending}}}, Exhausted: true}
+		var c *Coordinator
+		var receiver worklifetime.DeliveryContinuation
+		c, err = New(&coordinatorTestStore{pages: []runtimedelivery.ContinuationPage{page, page}}, authority, owner, electionDispatcher(func(context.Context, events.Event, events.DeliveryRoute) DispatchResult {
+			if receiver, err = acquireCoordinatorTestCapability(c, id); err != nil {
+				return Fatal(err)
+			}
+			return Transferred()
+		}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := c.scan(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		job := <-c.jobs
+		disposition, err := c.dispatchAttempt(t.Context(), job)
+		if err != nil || disposition != DispatchTransferred {
+			t.Fatalf("hand-over=%v err=%v", disposition, err)
+		}
+		if returned {
+			if _, err := receiver.Resolve(t.Context(), worklifetime.DeliveryContinuationReturn); err != nil {
+				t.Fatal(err)
+			}
+			<-c.wake
+			if _, _, err := c.scan(t.Context(), true); err != nil || len(c.jobs) != 0 {
+				t.Fatalf("the search didn't skip the delivery: jobs=%d err=%v", len(c.jobs), err)
+			}
+		}
+		c.completeDispatchWithWake(job.deliveryID, nil, disposition, job.wakeVersion)
+		if looks := len(c.wake); (looks == 1) != returned {
+			t.Errorf("given back=%t: %d more looks", returned, looks)
+		}
+	}
+}
+
+// onePlaceTestStore lists the waiting deliveries at every look and counts them.
+type onePlaceTestStore struct {
+	*coordinatorTestStore
+	items []runtimedelivery.ContinuationItem
+	taken map[string]bool
+	looks int
+}
+
+func (s *onePlaceTestStore) ScanDeliveryContinuations(context.Context, runtimedelivery.ExecutionAuthority, runtimedelivery.ContinuationCursor, int) (runtimedelivery.ContinuationPage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.looks++
+	page := runtimedelivery.ContinuationPage{Exhausted: true}
+	for _, item := range s.items {
+		if s.taken[item.DeliveryID] {
+			item.Disposition = runtimedelivery.ClaimBusy
+		}
+		page.Items = append(page.Items, item)
+	}
+	return page, nil
+}
+
+// Two messages wait for one place. Their publications turned the search away
+// and give both back: one is taken, the other waits. The search looks a few
+// times and then rests until the place is free again.
+func TestCoordinatorTwoWaitingMessagesDoNotKeepTheSearchAwake(t *testing.T) {
+	authority, owner, cleanup := coordinatorTestAuthorityAndOwner(t)
+	defer cleanup()
+	store := &onePlaceTestStore{coordinatorTestStore: &coordinatorTestStore{}, taken: map[string]bool{}}
+	for _, name := range []string{"one", "two"} {
+		evt, route := coordinatorTestEvent("waiting-"+name), coordinatorTestAgentRoute(t, "receiver-"+name)
+		id, err := runtimedelivery.DeliveryID(evt.ID(), route)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.items = append(store.items, runtimedelivery.ContinuationItem{DeliveryID: id, Event: evt, Disposition: runtimedelivery.ClaimAcquired, Snapshot: runtimedelivery.Snapshot{DeliveryID: id, Route: route, Authority: authority, Status: runtimedelivery.StatusPending}})
+	}
+	read := func() (looks, taken int) {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		return store.looks, len(store.taken)
+	}
+	turnedAway, places := make(chan string, 16), 1
+	var c *Coordinator
+	c, err := New(store, authority, owner, electionDispatcher(func(ctx context.Context, evt events.Event, route events.DeliveryRoute) DispatchResult {
+		id, err := runtimedelivery.DeliveryID(evt.ID(), route)
+		if err != nil {
+			return Fatal(err)
+		}
+		acquisition, err := c.Acquire(id)
+		if err != nil {
+			return Fatal(err)
+		}
+		carrier, acquired := acquisition.Acquired()
+		if !acquired {
+			turnedAway <- id
+			return AlreadyOwned()
+		}
+		store.mu.Lock()
+		free := places > 0
+		if free {
+			places--
+			store.taken[id] = true
+		}
+		store.mu.Unlock()
+		if !free {
+			if _, err := carrier.Resolve(ctx, worklifetime.DeliveryContinuationReturnUnqueued); err != nil {
+				return Fatal(err)
+			}
+			return Deferred(DispatchWakeAgentRouteLifecycle)
+		}
+		if _, err := carrier.Resolve(ctx, worklifetime.DeliveryContinuationConsume); err != nil {
+			return Fatal(err)
+		}
+		return Transferred()
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var publications []worklifetime.DeliveryContinuation
+	for _, item := range store.items {
+		c.entries[item.DeliveryID] = entry{state: ownershipCoordinator}
+		carrier, err := acquireCoordinatorTestCapability(c, item.DeliveryID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		publications = append(publications, carrier)
+	}
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Retire(context.Background())
+	for range publications {
+		select {
+		case <-turnedAway:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the search didn't come while the publications held the messages")
+		}
+	}
+	before, _ := read()
+	for _, publication := range publications {
+		if _, err := publication.Resolve(t.Context(), worklifetime.DeliveryContinuationReturnUnqueued); err != nil {
+			t.Fatal(err)
+		}
+	}
+	takenBy := func(want int) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			if _, taken := read(); taken == want {
+				return
+			} else if time.Now().After(deadline) {
+				t.Fatalf("%d messages were taken, want %d", taken, want)
+			}
+		}
+	}
+	takenBy(1)
+	time.Sleep(200 * time.Millisecond)
+	rested, _ := read()
+	if rested-before > 6 {
+		t.Errorf("two waiting messages caused %d looks", rested-before)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if looks, _ := read(); looks != rested {
+		t.Errorf("the search went on looking: %d times in 200 ms", looks-rested)
+	}
+	store.mu.Lock()
+	places++
+	store.mu.Unlock()
+	c.Signal()
+	takenBy(2)
+}

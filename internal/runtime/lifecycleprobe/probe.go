@@ -21,6 +21,7 @@ const (
 	LiveForkHandoffCommitted    Kind = "live_fork_handoff_committed"
 	PostCommitDispatchStarted   Kind = "post_commit_dispatch_started"
 	PostCommitDispatchCompleted Kind = "post_commit_dispatch_completed"
+	DeliveryHandedOver          Kind = "delivery_handed_over"
 	DeliveryAdoptionStarted     Kind = "delivery_adoption_started"
 	DeliveryAdoptionCommitted   Kind = "delivery_adoption_committed"
 )

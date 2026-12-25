@@ -633,6 +633,9 @@ func (c *Coordinator) Acquire(deliveryID string) (worklifetime.DeliveryAcquisiti
 	}
 	switch current.state {
 	case ownershipCarrier, ownershipAttempt:
+		if current.carrier != nil {
+			current.carrier.turnedAway = true
+		}
 		return worklifetime.AlreadyOwnedDelivery(deliveryID), nil
 	case ownershipTerminalCarrier, ownershipTerminal:
 		return worklifetime.TerminallyFencedDelivery(deliveryID), nil
@@ -891,8 +894,11 @@ func (c *Coordinator) completeDispatchWithWake(deliveryID string, err error, dis
 		delete(c.dispatchFailures, lease[0])
 	}
 	reporting, runCtx := c.reportingStop, c.runContext
-	// The return wake may have been handled before the losing job cleared its reservation.
-	if reserved && err == nil && c.workerFailure == nil && !c.retired && disposition == DispatchAlreadyOwned {
+	// The return wake may have been handled before this job cleared its reservation:
+	// of the carrier it lost to, or of the receiver it handed the delivery to.
+	returned := disposition == DispatchAlreadyOwned ||
+		disposition == DispatchTransferred && c.wakeVersion.Load() != wakeVersion
+	if reserved && err == nil && c.workerFailure == nil && !c.retired && returned {
 		wake = wake || c.entries[deliveryID].state == ownershipCoordinator
 	}
 	c.mu.Unlock()
@@ -1244,6 +1250,7 @@ type capability struct {
 	coordinator *Coordinator
 	deliveryID  string
 	settled     bool
+	turnedAway  bool // somebody else came for the delivery; guarded by coordinator.mu
 }
 
 func (c *capability) DeliveryID() string {
@@ -1286,10 +1293,15 @@ func (c *capability) Resolve(_ context.Context, intent worklifetime.DeliveryCont
 	} else {
 		c.coordinator.entries[c.deliveryID] = entry{state: ownershipAttempt, carrier: c}
 	}
+	turnedAway := c.turnedAway
 	c.coordinator.mu.Unlock()
 	c.settled = true
 	if intent != worklifetime.DeliveryContinuationReturnUnqueued {
 		c.coordinator.Signal()
+	} else if turnedAway {
+		// The look that a signal asked for found this carrier and won't come
+		// again. It gets one more; this is no progress that others may wait for.
+		c.coordinator.notify()
 	}
 	if intent != worklifetime.DeliveryContinuationConsume {
 		return worklifetime.DeliveryContinuationReturned, nil
