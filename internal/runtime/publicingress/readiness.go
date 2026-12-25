@@ -619,30 +619,40 @@ func (o *ReadinessOwner) DisplayCurrent(revision uint64) bool {
 // ChannelRegistrationCurrent resolves one exact connected-channel
 // registration from the same evaluated snapshot used by ingress readiness.
 func (o *ReadinessOwner) ChannelRegistrationCurrent(ctx context.Context, now time.Time, bindingID, target, provider string) (ChannelRegistrationCurrentness, bool) {
-	bindingID = strings.TrimSpace(bindingID)
-	target = strings.TrimSpace(target)
-	provider = strings.TrimSpace(provider)
-	return o.channelRegistrationCurrent(ctx, now, func(pair RegistrationPair) bool {
-		return pair.BindingID == bindingID && pair.Target.Selector == target && pair.Target.Provider == provider
+	return o.channelRegistrationCurrent(ctx, now, channelRegistrationSelector{
+		bindingID: strings.TrimSpace(bindingID), target: strings.TrimSpace(target), provider: strings.TrimSpace(provider),
 	})
 }
 
 // RegisteredAccountCurrent reads the deployment registration if it replaced
 // the flow binding, without treating either registration as current by identity alone.
 func (o *ReadinessOwner) RegisteredAccountCurrent(ctx context.Context, now time.Time, op channelonboarding.Operation, bindingID, target string) (ChannelRegistrationCurrentness, bool) {
-	return o.channelRegistrationCurrent(ctx, now, func(pair RegistrationPair) bool {
-		if op.OperationID == "" || pair.OnboardingOperationID != op.OperationID ||
-			pair.OperatorAccount != op.AccountReference || pair.Target.Provider != op.Provider {
+	return o.channelRegistrationCurrent(ctx, now, channelRegistrationSelector{
+		bindingID: bindingID, target: target, provider: op.Provider, operation: &op,
+	})
+}
+
+type channelRegistrationSelector struct {
+	bindingID, target, provider string
+	operation                   *channelonboarding.Operation
+}
+
+func (s channelRegistrationSelector) matches(pair RegistrationPair) bool {
+	if pair.Target.Provider != s.provider {
+		return false
+	}
+	if op := s.operation; op != nil {
+		if op.OperationID == "" || pair.OnboardingOperationID != op.OperationID || pair.OperatorAccount != op.AccountReference {
 			return false
 		}
 		if pair.Parent.Kind == channelnative.TransportDeploymentRegistration {
 			return pair.Parent.ID == op.OperationID && pair.Parent.Revision == op.Revision
 		}
-		return pair.BindingID == bindingID && pair.Target.Selector == target
-	})
+	}
+	return pair.BindingID == s.bindingID && pair.Target.Selector == s.target
 }
 
-func (o *ReadinessOwner) channelRegistrationCurrent(ctx context.Context, now time.Time, matches func(RegistrationPair) bool) (ChannelRegistrationCurrentness, bool) {
+func (o *ReadinessOwner) channelRegistrationCurrent(ctx context.Context, now time.Time, selector channelRegistrationSelector) (ChannelRegistrationCurrentness, bool) {
 	if o == nil {
 		return ChannelRegistrationCurrentness{}, false
 	}
@@ -650,7 +660,7 @@ func (o *ReadinessOwner) channelRegistrationCurrent(ctx context.Context, now tim
 	var result ChannelRegistrationCurrentness
 	found := false
 	for key, state := range evaluated.snapshot.registrations {
-		if !matches(state.Pair) {
+		if !selector.matches(state.Pair) {
 			continue
 		}
 		deployment := state.Pair.Parent.Kind == channelnative.TransportDeploymentRegistration &&
