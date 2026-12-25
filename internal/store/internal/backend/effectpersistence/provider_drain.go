@@ -297,6 +297,15 @@ func resolveProviderDrainRecoverySQLite(ctx context.Context, tx *sql.Tx, attempt
 	return resolveProviderDrainRecovery(ctx, tx, attempt, now, false)
 }
 
+// A run that has ended has no successor. The start settles its open calls
+// without the record that a successor would need, and never makes them again.
+func recoveryRunNeedsNoSuccessor(ctx context.Context, tx *sql.Tx, postgres bool, runID string) (bool, error) {
+	if strings.TrimSpace(runID) == "" {
+		return false, nil
+	}
+	return externalEffectRunTerminal(ctx, tx, postgres, runID)
+}
+
 func resolveProviderDrainRecovery(ctx context.Context, tx *sql.Tx, attempt runtimeeffects.Attempt, now time.Time, postgres bool, mode ...recoveryReadMode) (providerDrainRecoveryResolution, error) {
 	if attempt.Authority.Kind != runtimeeffects.AuthorityNormalAgent {
 		return providerDrainRecoveryResolution{Kind: completionSettlementCurrent}, nil
@@ -319,6 +328,13 @@ func resolveProviderDrainRecovery(ctx context.Context, tx *sql.Tx, attempt runti
 	}
 	if !found {
 		if observation.Current {
+			return providerDrainRecoveryResolution{Kind: completionSettlementCurrent}, nil
+		}
+		ended, err := recoveryRunNeedsNoSuccessor(ctx, tx, postgres, attempt.Authority.Normal.Identity.RunID)
+		if err != nil {
+			return providerDrainRecoveryResolution{}, err
+		}
+		if ended {
 			return providerDrainRecoveryResolution{Kind: completionSettlementCurrent}, nil
 		}
 		return providerDrainRecoveryResolution{}, runtimefailures.New(

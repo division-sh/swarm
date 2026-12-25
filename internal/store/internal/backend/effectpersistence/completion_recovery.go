@@ -354,6 +354,27 @@ func scanCompletionRecoveryAttempts(rows *sql.Rows) ([]completionRecoveryAttempt
 
 func reconcileCompletionAttempts(ctx context.Context, tx *sql.Tx, postgresLLM *storellm.LLMPostgresOwner, sqliteLLM *storellm.LLMSQLiteOwner, delivery providerDrainDeliveryOwner, directives providerDrainDirectiveOwner, mutation *mutationprotocol.Attempt, postgres bool, attempts []completionRecoveryAttempt, now time.Time, takeover bool) (runtimeeffects.RecoverySummary, error) {
 	var summary runtimeeffects.RecoverySummary
+	for i, recovered := range attempts {
+		// Read before the settlement: a refused statement closes the transaction.
+		ended, err := recoveryRunNeedsNoSuccessor(ctx, tx, postgres, recovered.AgentRunID)
+		if err != nil {
+			return runtimeeffects.RecoverySummary{}, err
+		}
+		settled, err := settleCompletionAttempts(ctx, tx, postgresLLM, sqliteLLM, delivery, directives, mutation, postgres, attempts[i:i+1], now, takeover)
+		if err != nil && ended {
+			err = &runtimeeffects.EndedRunRecoveryError{RunID: recovered.AgentRunID, AttemptID: recovered.AttemptID, Err: err}
+		}
+		if err != nil {
+			return runtimeeffects.RecoverySummary{}, err
+		}
+		summary.PrelaunchTerminal += settled.PrelaunchTerminal
+		summary.OutcomeUncertain += settled.OutcomeUncertain
+	}
+	return summary, nil
+}
+
+func settleCompletionAttempts(ctx context.Context, tx *sql.Tx, postgresLLM *storellm.LLMPostgresOwner, sqliteLLM *storellm.LLMSQLiteOwner, delivery providerDrainDeliveryOwner, directives providerDrainDirectiveOwner, mutation *mutationprotocol.Attempt, postgres bool, attempts []completionRecoveryAttempt, now time.Time, takeover bool) (runtimeeffects.RecoverySummary, error) {
+	var summary runtimeeffects.RecoverySummary
 	for _, recovered := range attempts {
 		prelaunch := recovered.State == string(runtimeeffects.StateAuthorized)
 		state := runtimeeffects.StateTerminalFailure

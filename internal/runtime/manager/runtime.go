@@ -1204,7 +1204,10 @@ func (am *AgentManager) ReconcileExternalEffectsForStartup(ctx context.Context) 
 	}
 	if recoveryStore := am.roles.EffectsRecovery; recoveryStore != nil {
 		request := runtimeeffects.NewRecoveryRequest(time.Now().UTC(), am.executionPosture)
-		summary, err := recoveryStore.ReconcileExternalEffectAttempts(ctx, request)
+		summary, err := recoveryStore.ReconcileExternalEffectAttempts(ctx, request.Leaving(am.startupLeftCalls...))
+		for left := len(am.startupLeftCalls); am.leaveEndedRunCall(err) && len(am.startupLeftCalls) > left; left++ {
+			summary, err = recoveryStore.ReconcileExternalEffectAttempts(ctx, request.Leaving(am.startupLeftCalls...))
+		}
 		if err != nil {
 			return fmt.Errorf("reconcile external effect attempts: %w", err)
 		}
