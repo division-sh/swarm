@@ -130,6 +130,25 @@ func FilterDynamicFlowRuntimeReadiness(ctx context.Context, projection runtimepi
 	return projection, nil
 }
 
+// holdReadinessLoopForStartup keeps the loop from attaching the sub-flows that the start attaches.
+func (am *AgentManager) holdReadinessLoopForStartup() {
+	am.dynamicFlowReadinessMu.Lock()
+	am.dynamicFlowStartupTopologyPending = true
+	am.dynamicFlowReadinessMu.Unlock()
+}
+
+// ReleaseReadinessLoopAfterStartup lets the loop work, first on what was signalled while it was held.
+// The start calls it on every way out.
+func (am *AgentManager) ReleaseReadinessLoopAfterStartup() {
+	am.dynamicFlowReadinessMu.Lock()
+	held := am.dynamicFlowStartupTopologyPending
+	am.dynamicFlowStartupTopologyPending = false
+	am.dynamicFlowReadinessMu.Unlock()
+	if held {
+		am.signalDynamicFlowRuntimeReadiness()
+	}
+}
+
 func (am *AgentManager) CanonicalizeDynamicFlowRuntimeStartupReadiness(ctx context.Context, sourceFact runtimecorrelation.SourceArtifactFact, replayAllowed bool) (DynamicFlowRuntimeStartupReadiness, error) {
 	startup := DynamicFlowRuntimeStartupReadiness{
 		sourceFact: sourceFact, replayAllowed: replayAllowed,
@@ -141,7 +160,9 @@ func (am *AgentManager) CanonicalizeDynamicFlowRuntimeStartupReadiness(ctx conte
 		return DynamicFlowRuntimeStartupReadiness{}, err
 	}
 	if len(projection.CurrentCompleted) == 0 && len(projection.CurrentPending) == 0 && len(projection.SourceTransitionRequired) == 0 {
+		// The start may create the first sub-flows.
 		startup.empty = true
+		am.holdReadinessLoopForStartup()
 		return startup, nil
 	}
 	ownedSource, err := am.dynamicFlowRuntimeReadinessSource(ctx)
@@ -201,9 +222,7 @@ func (am *AgentManager) CanonicalizeDynamicFlowRuntimeStartupReadiness(ctx conte
 			return DynamicFlowRuntimeStartupReadiness{}, fmt.Errorf("dynamic topology startup requires recovery for incomplete source-owned instance %s", item.InstancePath)
 		}
 	}
-	am.dynamicFlowReadinessMu.Lock()
-	am.dynamicFlowStartupTopologyPending = true
-	am.dynamicFlowReadinessMu.Unlock()
+	am.holdReadinessLoopForStartup()
 	return startup, nil
 }
 
@@ -326,6 +345,7 @@ func (am *AgentManager) prepareAdmittedDynamicFlowReadinessForStart(ctx context.
 }
 
 func (am *AgentManager) CompleteDynamicFlowRuntimeStartupTopology(ctx context.Context, startup DynamicFlowRuntimeStartupReadiness) error {
+	defer am.ReleaseReadinessLoopAfterStartup()
 	if startup.empty {
 		return nil
 	}
@@ -397,9 +417,6 @@ func (am *AgentManager) CompleteDynamicFlowRuntimeStartupTopology(ctx context.Co
 			return &dynamicFlowRuntimeReadinessFinalizationError{cause: fmt.Errorf("verify dynamic flow startup topology %s: %w", item.InstancePath, err)}
 		}
 	}
-	am.dynamicFlowReadinessMu.Lock()
-	am.dynamicFlowStartupTopologyPending = false
-	am.dynamicFlowReadinessMu.Unlock()
 	return nil
 }
 
