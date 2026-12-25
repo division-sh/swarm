@@ -250,6 +250,11 @@ release approval or a promise of old-store migration.
 
 ### Fixed
 
+- A paused fork is treated like any paused run. Its waiting messages move to
+  changed files at a start and are answered after `swarm control continue`;
+  until now they waited for one more start. Its decision cards can be decided
+  with `swarm mailbox decide`, which said "internal error", and in a connected
+  chat, where a press had no effect. (#3378)
 - Ordinary WhatsApp traffic during an unapproved linked-account preview no
   longer fences enrollment. Cancelling account or operator confirmation aborts
   without approving, rejecting or logging out the paired account; EOF retains

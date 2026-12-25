@@ -351,9 +351,23 @@ func processBindingForGrant(evidence startupownership.GrantEvidence) manager.Pro
 
 // InspectRunExecutionOwnershipTx verifies current grant evidence and classifies
 // the durable run binding in the same snapshot. A selected binding reserves the
-// child at materialization commit, before an execution or grant exists.
+// child at materialization commit, before an execution or grant exists. A paused
+// live fork is owned as an ordinary paused run is: its pause holds its work back.
 func InspectRunExecutionOwnershipTx(ctx context.Context, tx *sql.Tx, evidence startupownership.GrantEvidence, runID string, sqlite bool) (manager.RunExecutionOwnership, error) {
-	return inspectCurrentRunExecutionOwnershipTx(ctx, tx, evidence, runID, sqlite, true)
+	return ownPausedFork(inspectCurrentRunExecutionOwnershipTx(ctx, tx, evidence, runID, sqlite, true, true))
+}
+
+// InspectRunDispatchOwnershipTx leaves a paused live fork out, because its agents
+// are attached only when it continues. Inbound publication learns that it's paused.
+func InspectRunDispatchOwnershipTx(ctx context.Context, tx *sql.Tx, evidence startupownership.GrantEvidence, runID string, sqlite bool) (manager.RunExecutionOwnership, error) {
+	return inspectCurrentRunExecutionOwnershipTx(ctx, tx, evidence, runID, sqlite, true, bus.ChecksInboundAttachment(ctx, runID))
+}
+
+func ownPausedFork(ownership manager.RunExecutionOwnership, err error) (manager.RunExecutionOwnership, error) {
+	if ownership == manager.RunExecutionPaused {
+		return manager.RunExecutionOwned, err
+	}
+	return ownership, err
 }
 
 // ObserveOrdinaryRunExecutionOwnershipTx uses the same exact-grant and run
@@ -363,16 +377,16 @@ func ObserveOrdinaryRunExecutionOwnershipTx(ctx context.Context, tx *sql.Tx, evi
 	if evidence.SelectedFork != nil {
 		return 0, errors.New("ordinary run observation cannot inspect selected-fork authority")
 	}
-	return inspectCurrentRunExecutionOwnershipTx(ctx, tx, evidence, runID, sqlite, false)
+	return ownPausedFork(inspectCurrentRunExecutionOwnershipTx(ctx, tx, evidence, runID, sqlite, false, true))
 }
 
 // Selected control preflight observes the same exact grant and process without
 // taking mutation locks. The eventual writer still calls the locked inspector.
 func ObserveRunExecutionOwnershipTx(ctx context.Context, tx *sql.Tx, evidence startupownership.GrantEvidence, runID string, sqlite bool) (manager.RunExecutionOwnership, error) {
-	return inspectCurrentRunExecutionOwnershipTx(ctx, tx, evidence, runID, sqlite, false)
+	return ownPausedFork(inspectCurrentRunExecutionOwnershipTx(ctx, tx, evidence, runID, sqlite, false, true))
 }
 
-func inspectCurrentRunExecutionOwnershipTx(ctx context.Context, tx *sql.Tx, evidence startupownership.GrantEvidence, runID string, sqlite, lock bool) (manager.RunExecutionOwnership, error) {
+func inspectCurrentRunExecutionOwnershipTx(ctx context.Context, tx *sql.Tx, evidence startupownership.GrantEvidence, runID string, sqlite, lock, checkPaused bool) (manager.RunExecutionOwnership, error) {
 	if tx == nil {
 		return 0, errors.New("run execution ownership requires a transaction")
 	}
@@ -383,7 +397,7 @@ func inspectCurrentRunExecutionOwnershipTx(ctx context.Context, tx *sql.Tx, evid
 	} else if err := generationauthority.ObserveCurrentGrantTx(ctx, tx, evidence); err != nil {
 		return 0, err
 	}
-	return inspectRunExecutionOwnershipModeTx(ctx, tx, evidence, runID, sqlite, lock, lock && bus.ChecksInboundAttachment(ctx, runID))
+	return inspectRunExecutionOwnershipModeTx(ctx, tx, evidence, runID, sqlite, lock, checkPaused)
 }
 
 func inspectRunExecutionOwnershipTx(ctx context.Context, tx *sql.Tx, evidence startupownership.GrantEvidence, runID string, sqlite bool) (manager.RunExecutionOwnership, error) {

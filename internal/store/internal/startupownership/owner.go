@@ -1121,7 +1121,7 @@ func inspectLiveForkReconciliationTx(ctx context.Context, tx *sql.Tx, evidence r
 func inspectRunExecutionOwnershipTx(ctx context.Context, tx *sql.Tx, evidence runtimestartupownership.GrantEvidence, runID string, sqlite bool) (runtimemanager.RunExecutionOwnership, error) {
 	// Keep the established mutation fence before domain locks. The canonical
 	// source head is then held with the grant/run proof until this owner commits.
-	ownership, err := storeagent.InspectRunExecutionOwnershipTx(ctx, tx, evidence, runID, sqlite)
+	ownership, err := storeagent.InspectRunDispatchOwnershipTx(ctx, tx, evidence, runID, sqlite)
 	if err != nil {
 		return 0, err
 	}

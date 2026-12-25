@@ -333,3 +333,122 @@ func requireRestartAgentAnswer(t *testing.T, ctx context.Context, p *releaseServ
 		t.Fatal(err)
 	}
 }
+
+// A paused fork moves to changed files at a start, and its waiting messages go
+// with it. A fork beside the live run of its flow keeps its files and messages.
+func TestPausedForkChangedFilesBothStores(t *testing.T) {
+	root := goldenReleaseRoot(t)
+	binary := buildReleaseBinary(t, root)
+	for _, backend := range []string{"sqlite", "postgres"} {
+		for _, killed := range []bool{true, false} {
+			name := map[bool]string{true: "two changes after a kill", false: "a fork of a fork"}[killed]
+			t.Run(backend+"/"+name, func(t *testing.T) {
+				provePausedForkChangedFiles(t, binary, filepath.Join(root, backend, fmt.Sprint(killed)), backend, killed)
+			})
+		}
+	}
+}
+
+func provePausedForkChangedFiles(t *testing.T, binary, root, backend string, killed bool) {
+	modelURL, modelRequests := startHandedOffRestartModel(t, func() {})
+	store := goldenSQLiteStore(root)
+	if backend == "postgres" {
+		store = goldenPostgresStore(t, os.Getenv(goldenPostgresEnv))
+	}
+	spec := handedOffRestartSpec(t, binary, root, backend, store, modelURL, "unused", handedOffRestartCut{kill: true})
+	writeReleaseFile(t, filepath.Join(spec.Source, "schema.yaml"), "stages: []\ninputs: [task.requested, note.left]\noutputs: [proof.answered]\n")
+	writeReleaseFile(t, filepath.Join(spec.Source, "events.yaml"), "task.requested: {note: text}\nnote.left: {note: text}\nproof.answered:\n")
+	writeReleaseFile(t, filepath.Join(spec.Source, "nodes.yaml"), "observer:\n  note.left:\n    emit: {event: proof.answered}\n")
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	p := startReleaseServe(t, spec)
+	ready := func() {
+		t.Helper()
+		if err := p.waitReady(ctx); err != nil {
+			t.Fatalf("serve did not reach readiness: %v\n%s", err, p.output.String())
+		}
+	}
+	stop := func() {
+		t.Helper()
+		if err := p.stopAndWait(goldenShutdownGrace); err != nil {
+			t.Fatalf("stop: %v\n%s", err, p.output.String())
+		}
+	}
+	ready()
+	bundle := goldenServedBundleHash(t, p.rpc, "live")
+	fork := func(source string) string {
+		t.Helper()
+		var result struct {
+			RunID string `json:"fork_run_id"`
+		}
+		// A busy machine can take longer than one call; the same key asks for the same fork.
+		var last error
+		if err := pollReleaseCondition(ctx, 100*time.Millisecond, func() (bool, error) {
+			last = p.rpc.call(ctx, "run.fork", map[string]any{"source_run_id": source, "bundle_hash": bundle, "idempotency_key": "fork-" + source}, &result)
+			return last == nil && result.RunID != "", nil
+		}); err != nil {
+			t.Fatalf("fork %s: %v, last %v\n%s", source, err, last, p.output.String())
+		}
+		waitForFullLifecycleRunStatus(t, p.rpc, result.RunID, "live")
+		return result.RunID
+	}
+	pauses := 0
+	pause := func(run string) {
+		t.Helper()
+		var last error
+		if err := pollReleaseCondition(ctx, 100*time.Millisecond, func() (bool, error) {
+			var paused struct{}
+			pauses++
+			last = p.rpc.call(ctx, "run.pause", map[string]any{"run_id": run, "idempotency_key": fmt.Sprint("pause-", pauses)}, &paused)
+			return last == nil, nil
+		}); err != nil {
+			t.Fatalf("pause %s: %v, last %v", run, err, last)
+		}
+		waitForFullLifecycleRunStatus(t, p.rpc, run, "paused")
+	}
+	child := fork(waitForFullLifecycleStandingRun(t, p.rpc, bundle, "").RunID)
+	var kept, first string
+	if !killed {
+		first = child
+		child = fork(first)
+		kept = publishRestartFixtureEvent(t, ctx, p, bundle, first, "task.requested", "kept-by-the-first-fork")
+		requireRestartMessageParked(t, ctx, p, first, kept)
+	}
+	pause(child)
+	agent := publishRestartFixtureEvent(t, ctx, p, bundle, child, "task.requested", "waiting-for-the-agent")
+	agentDelivery := requireRestartMessageParked(t, ctx, p, child, agent)
+	step := publishRestartFixtureEvent(t, ctx, p, bundle, child, "note.left", "waiting-for-the-step")
+	stepDelivery := requireRestartMessageParked(t, ctx, p, child, step)
+	prompts := []string{"Finish the revised task."}
+	if killed {
+		prompts = append(prompts, "Finish the task as revised twice.")
+		if err := p.killAndWait(10 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		stop()
+	}
+	for i, prompt := range prompts {
+		if i > 0 {
+			stop()
+		}
+		writeReleaseFile(t, filepath.Join(spec.Source, "prompts/worker.md"), prompt+"\n")
+		p = startReleaseServe(t, spec)
+		ready()
+		requireRestartMessageParked(t, ctx, p, child, agent)
+		requireRestartMessageParked(t, ctx, p, child, step)
+	}
+	continueFullLifecycleRun(t, p.rpc, child)
+	requireHandedOffRestartAnswer(t, ctx, p, child, step, stepDelivery)
+	requireRestartAgentAnswer(t, ctx, p, modelRequests, child, agent, agentDelivery, "waiting-for-the-agent", 1)
+	if modelRequests(prompts[len(prompts)-1]) == 0 {
+		t.Error("the fork answered with a prompt from before the change")
+	}
+	if !killed {
+		requireRestartMessageParked(t, ctx, p, first, kept)
+		pause(child)
+		continueFullLifecycleRun(t, p.rpc, first)
+		requireRestartAgentAnswer(t, ctx, p, modelRequests, first, kept, "", "kept-by-the-first-fork", 1)
+	}
+	stop()
+}
