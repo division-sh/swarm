@@ -96,9 +96,9 @@ type issue2564H2TimerR1Reader struct {
 func (r *issue2564H2TimerR1Reader) LoadWorkflowInstance(ctx context.Context, owner flowidentity.RunScopedFlowInstance) (WorkflowInstance, bool, error) {
 	instance, found, err := r.WorkflowInstancePersistenceReader.LoadWorkflowInstance(ctx, owner)
 	event, inbound := correlation.InboundEventFromContext(ctx)
-	// The first two reads authorize the exact activation and declaration. The
-	// third is the timer transition's Rt1, returned before prepareMutation.
-	if err == nil && found && inbound && event.Type() == "platform.stage_timer" && r.reads.Add(1) == 3 {
+	// The first read finds the timer's declaration. The second one checks the
+	// timer again, right after its transition's commit.
+	if err == nil && found && inbound && event.Type() == "platform.stage_timer" && r.reads.Add(1) == 2 {
 		if err := r.barrier.pause(ctx, fmt.Sprintf("timer_Rt1 event=%s stage=%s revision=%d count=%v", event.ID(), instance.CurrentState, instance.Revision, instance.Fields["count"])); err != nil {
 			return WorkflowInstance{}, false, err
 		}
