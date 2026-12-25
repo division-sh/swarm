@@ -1,17 +1,18 @@
 {
   "version": 2,
-  "source_run_id": "github-actions-43413165285-1",
+  "source_run_id": "github-actions-51770798930-1",
   "packages": {
     "github.com/division-sh/swarm": 0,
     "github.com/division-sh/swarm/cmd/swarm": 25.57,
-    "github.com/division-sh/swarm/cmd/swarm-complexity": 16.671,
+    "github.com/division-sh/swarm/cmd/swarm-complexity": 11.313,
+    "github.com/division-sh/swarm/cmd/swarm-hive-index": 0,
     "github.com/division-sh/swarm/cmd/swarm-openapi-gen": 0,
     "github.com/division-sh/swarm/cmd/swarm-openrpc-gen": 0,
     "github.com/division-sh/swarm/cmd/swarm-provider-trigger-pack-gen": 0,
     "github.com/division-sh/swarm/cmd/swarm-test": 83.412,
     "github.com/division-sh/swarm/cmd/swarm-test-changed": 0.005,
-    "github.com/division-sh/swarm/cmd/swarm-test-timing": 97.799,
-    "github.com/division-sh/swarm/cmd/swarm-unused": 42.761,
+    "github.com/division-sh/swarm/cmd/swarm-test-timing": 70.463,
+    "github.com/division-sh/swarm/cmd/swarm-unused": 35.12,
     "github.com/division-sh/swarm/internal/apiidempotency": 0,
     "github.com/division-sh/swarm/internal/apispec": 1.448,
     "github.com/division-sh/swarm/internal/apiv1": 165.083,
@@ -21,7 +22,7 @@
     "github.com/division-sh/swarm/internal/cliapp": 286.756,
     "github.com/division-sh/swarm/internal/config": 0.01,
     "github.com/division-sh/swarm/internal/durabledata": 1.976,
-    "github.com/division-sh/swarm/internal/events": 7.567,
+    "github.com/division-sh/swarm/internal/events": 6.52,
     "github.com/division-sh/swarm/internal/events/eventtest": 0,
     "github.com/division-sh/swarm/internal/mailbox": 0.016,
     "github.com/division-sh/swarm/internal/operatorchannel": 0.377,
@@ -32,9 +33,9 @@
     "github.com/division-sh/swarm/internal/packs": 1.1179999999999999,
     "github.com/division-sh/swarm/internal/platform": 0.004,
     "github.com/division-sh/swarm/internal/providerconnectors": 3.676,
-    "github.com/division-sh/swarm/internal/providertriggers": 1.772,
-    "github.com/division-sh/swarm/internal/releasee2e": 1562.192,
-    "github.com/division-sh/swarm/internal/runtime": 201.847,
+    "github.com/division-sh/swarm/internal/providertriggers": 3.228,
+    "github.com/division-sh/swarm/internal/releasee2e": 3424.7019999999993,
+    "github.com/division-sh/swarm/internal/runtime": 132.41,
     "github.com/division-sh/swarm/internal/runtime/accumulator": 0,
     "github.com/division-sh/swarm/internal/runtime/activityresult": 0,
     "github.com/division-sh/swarm/internal/runtime/agentcontrol": 0.048,
@@ -46,18 +47,18 @@
     "github.com/division-sh/swarm/internal/runtime/authoractivity": 0.019,
     "github.com/division-sh/swarm/internal/runtime/authoringview": 2.108,
     "github.com/division-sh/swarm/internal/runtime/authority": 0.007,
-    "github.com/division-sh/swarm/internal/runtime/bootverify": 32.548,
+    "github.com/division-sh/swarm/internal/runtime/bootverify": 66.284,
     "github.com/division-sh/swarm/internal/runtime/budgetspend": 0,
     "github.com/division-sh/swarm/internal/runtime/bus": 83.431,
     "github.com/division-sh/swarm/internal/runtime/canonicaljson": 0.007,
-    "github.com/division-sh/swarm/internal/runtime/cataloge2e": 965.085,
+    "github.com/division-sh/swarm/internal/runtime/cataloge2e": 827.315,
     "github.com/division-sh/swarm/internal/runtime/channelactivation": 0.042,
     "github.com/division-sh/swarm/internal/runtime/channeldelivery": 2.084,
     "github.com/division-sh/swarm/internal/runtime/channelnative": 0.007,
     "github.com/division-sh/swarm/internal/runtime/computemodule": 0.222,
     "github.com/division-sh/swarm/internal/runtime/conformance": 3445.04,
     "github.com/division-sh/swarm/internal/runtime/containeridentity": 0.003,
-    "github.com/division-sh/swarm/internal/runtime/contracts": 262.482,
+    "github.com/division-sh/swarm/internal/runtime/contracts": 191.131,
     "github.com/division-sh/swarm/internal/runtime/core/activityidentity": 0,
     "github.com/division-sh/swarm/internal/runtime/core/actors": 0,
     "github.com/division-sh/swarm/internal/runtime/core/agentidentity": 0.002,
@@ -73,7 +74,7 @@
     "github.com/division-sh/swarm/internal/runtime/core/managedcapabilities": 0.007,
     "github.com/division-sh/swarm/internal/runtime/core/managedexecution": 0.006,
     "github.com/division-sh/swarm/internal/runtime/core/paths": 0,
-    "github.com/division-sh/swarm/internal/runtime/core/pinrouting": 9.349,
+    "github.com/division-sh/swarm/internal/runtime/core/pinrouting": 10.578,
     "github.com/division-sh/swarm/internal/runtime/core/processbinding": 0.014,
     "github.com/division-sh/swarm/internal/runtime/core/provideroutput": 0,
     "github.com/division-sh/swarm/internal/runtime/core/state": 0,
@@ -81,19 +82,19 @@
     "github.com/division-sh/swarm/internal/runtime/core/toolcapabilities": 0,
     "github.com/division-sh/swarm/internal/runtime/core/toolresultpolicy": 0,
     "github.com/division-sh/swarm/internal/runtime/core/values": 0.004,
-    "github.com/division-sh/swarm/internal/runtime/core/worklifetime": 2.851,
+    "github.com/division-sh/swarm/internal/runtime/core/worklifetime": 1.4929999999999999,
     "github.com/division-sh/swarm/internal/runtime/correlation": 0.005,
     "github.com/division-sh/swarm/internal/runtime/credentials": 1.408,
     "github.com/division-sh/swarm/internal/runtime/currentstate": 0.006,
     "github.com/division-sh/swarm/internal/runtime/dataaccess": 0.028,
     "github.com/division-sh/swarm/internal/runtime/deadletters": 0,
-    "github.com/division-sh/swarm/internal/runtime/decisioncard": 44.606,
+    "github.com/division-sh/swarm/internal/runtime/decisioncard": 49.755,
     "github.com/division-sh/swarm/internal/runtime/deliverycontinuation": 0.912,
     "github.com/division-sh/swarm/internal/runtime/deliverylifecycle": 2.052,
     "github.com/division-sh/swarm/internal/runtime/destructivereset": 0.555,
     "github.com/division-sh/swarm/internal/runtime/diaglog": 0,
-    "github.com/division-sh/swarm/internal/runtime/effects": 4.264,
-    "github.com/division-sh/swarm/internal/runtime/engine": 11.802,
+    "github.com/division-sh/swarm/internal/runtime/effects": 8.431,
+    "github.com/division-sh/swarm/internal/runtime/engine": 15.872,
     "github.com/division-sh/swarm/internal/runtime/entityquery": 0,
     "github.com/division-sh/swarm/internal/runtime/entityruntime": 0.007,
     "github.com/division-sh/swarm/internal/runtime/eventpayload": 0.001,
@@ -106,27 +107,27 @@
     "github.com/division-sh/swarm/internal/runtime/flowdata": 0,
     "github.com/division-sh/swarm/internal/runtime/flowmodel": 0.006,
     "github.com/division-sh/swarm/internal/runtime/gateruntime": 0.004,
-    "github.com/division-sh/swarm/internal/runtime/genericschedule": 5.098,
+    "github.com/division-sh/swarm/internal/runtime/genericschedule": 2.809,
     "github.com/division-sh/swarm/internal/runtime/genericschedule/cadence": 0,
     "github.com/division-sh/swarm/internal/runtime/inboundpublication": 0.02,
     "github.com/division-sh/swarm/internal/runtime/ingress": 0.004,
     "github.com/division-sh/swarm/internal/runtime/joinruntime": 0.005,
     "github.com/division-sh/swarm/internal/runtime/lifecycleprobe": 0.006,
     "github.com/division-sh/swarm/internal/runtime/lifecycleprobe/lifecycletest": 0.003,
-    "github.com/division-sh/swarm/internal/runtime/llm": 63.301,
+    "github.com/division-sh/swarm/internal/runtime/llm": 36.912,
     "github.com/division-sh/swarm/internal/runtime/llm/selection": 0.006,
     "github.com/division-sh/swarm/internal/runtime/loopruntime": 0.008,
-    "github.com/division-sh/swarm/internal/runtime/managedcredentials": 0.442,
+    "github.com/division-sh/swarm/internal/runtime/managedcredentials": 11.718,
     "github.com/division-sh/swarm/internal/runtime/managedcredentials/model": 0.013,
     "github.com/division-sh/swarm/internal/runtime/manager": 92.872,
-    "github.com/division-sh/swarm/internal/runtime/mcp": 24.847,
+    "github.com/division-sh/swarm/internal/runtime/mcp": 33.611,
     "github.com/division-sh/swarm/internal/runtime/mockperformance": 0.004,
     "github.com/division-sh/swarm/internal/runtime/mutationlog": 0.007,
-    "github.com/division-sh/swarm/internal/runtime/pipeline": 567.68,
+    "github.com/division-sh/swarm/internal/runtime/pipeline": 689.939,
     "github.com/division-sh/swarm/internal/runtime/pipelineobligation": 0.006,
     "github.com/division-sh/swarm/internal/runtime/plangeneration": 0.003,
-    "github.com/division-sh/swarm/internal/runtime/publicingress": 9.836,
-    "github.com/division-sh/swarm/internal/runtime/pythonmodule": 29.629,
+    "github.com/division-sh/swarm/internal/runtime/publicingress": 28.983,
+    "github.com/division-sh/swarm/internal/runtime/pythonmodule": 24.217,
     "github.com/division-sh/swarm/internal/runtime/pythonmodule/internal/genartifactmanifest": 0,
     "github.com/division-sh/swarm/internal/runtime/registration": 1.754,
     "github.com/division-sh/swarm/internal/runtime/replycontext": 0,
@@ -136,7 +137,7 @@
     "github.com/division-sh/swarm/internal/runtime/runfork": 0,
     "github.com/division-sh/swarm/internal/runtime/runforkadmission": 7.323,
     "github.com/division-sh/swarm/internal/runtime/runforkexecution": 632.733,
-    "github.com/division-sh/swarm/internal/runtime/runforkreadiness": 13.194,
+    "github.com/division-sh/swarm/internal/runtime/runforkreadiness": 16.272,
     "github.com/division-sh/swarm/internal/runtime/runlifecycle": 0.009,
     "github.com/division-sh/swarm/internal/runtime/runquiescence": 0,
     "github.com/division-sh/swarm/internal/runtime/runstalled": 0.007,
@@ -145,7 +146,7 @@
     "github.com/division-sh/swarm/internal/runtime/scenariodocument": 0.516,
     "github.com/division-sh/swarm/internal/runtime/scenarioexecution": 0.011,
     "github.com/division-sh/swarm/internal/runtime/semanticvalue": 0.014,
-    "github.com/division-sh/swarm/internal/runtime/semanticview": 106.351,
+    "github.com/division-sh/swarm/internal/runtime/semanticview": 161.139,
     "github.com/division-sh/swarm/internal/runtime/semanticviewtest": 0,
     "github.com/division-sh/swarm/internal/runtime/sessions": 5.04,
     "github.com/division-sh/swarm/internal/runtime/sharedjson": 0,
@@ -158,12 +159,12 @@
     "github.com/division-sh/swarm/internal/runtime/tools": 145.86,
     "github.com/division-sh/swarm/internal/runtime/triggergeneration": 0.005,
     "github.com/division-sh/swarm/internal/runtime/turnactivity": 0,
-    "github.com/division-sh/swarm/internal/runtime/workflowexpr": 68.469,
+    "github.com/division-sh/swarm/internal/runtime/workflowexpr": 43.776,
     "github.com/division-sh/swarm/internal/runtime/workflowlifecycle": 0.005,
     "github.com/division-sh/swarm/internal/runtime/workflowroute": 0,
-    "github.com/division-sh/swarm/internal/runtime/workspace": 18.066,
+    "github.com/division-sh/swarm/internal/runtime/workspace": 9.586,
     "github.com/division-sh/swarm/internal/runtime/workspace/worker": 0.649,
-    "github.com/division-sh/swarm/internal/serveapp": 6794.106,
+    "github.com/division-sh/swarm/internal/serveapp": 9979.616999999998,
     "github.com/division-sh/swarm/internal/servedparity": 0.015,
     "github.com/division-sh/swarm/internal/sessioncapture": 0,
     "github.com/division-sh/swarm/internal/sessionprovider": 175.937,
@@ -176,7 +177,7 @@
     "github.com/division-sh/swarm/internal/sourceartifact": 0.223,
     "github.com/division-sh/swarm/internal/store": 311.02200000000005,
     "github.com/division-sh/swarm/internal/store/backendselection": 0.005,
-    "github.com/division-sh/swarm/internal/store/construction": 16.99,
+    "github.com/division-sh/swarm/internal/store/construction": 9.436,
     "github.com/division-sh/swarm/internal/store/devscratch": 0.066,
     "github.com/division-sh/swarm/internal/store/eventfixture": 0,
     "github.com/division-sh/swarm/internal/store/internal/adminpersistence": 0,
@@ -187,31 +188,31 @@
     "github.com/division-sh/swarm/internal/store/internal/backend/authoractivity": 3.267,
     "github.com/division-sh/swarm/internal/store/internal/backend/authoractivity/readadapter": 0,
     "github.com/division-sh/swarm/internal/store/internal/backend/channeldelivery": 0.279,
-    "github.com/division-sh/swarm/internal/store/internal/backend/channelonboarding": 23.644,
+    "github.com/division-sh/swarm/internal/store/internal/backend/channelonboarding": 19.092,
     "github.com/division-sh/swarm/internal/store/internal/backend/decisioncard": 0,
     "github.com/division-sh/swarm/internal/store/internal/backend/decisionpersistence": 0,
-    "github.com/division-sh/swarm/internal/store/internal/backend/delivery": 6.443,
+    "github.com/division-sh/swarm/internal/store/internal/backend/delivery": 7.994,
     "github.com/division-sh/swarm/internal/store/internal/backend/effectpersistence": 2.112,
     "github.com/division-sh/swarm/internal/store/internal/backend/effects": 0,
     "github.com/division-sh/swarm/internal/store/internal/backend/entityruntime": 0,
     "github.com/division-sh/swarm/internal/store/internal/backend/eventpersistence": 0,
-    "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord": 1.066,
+    "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord": 2.2359999999999998,
     "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/postgres": 0,
     "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/sqlite": 1.215,
     "github.com/division-sh/swarm/internal/store/internal/backend/eventrecord/staged": 0,
     "github.com/division-sh/swarm/internal/store/internal/backend/fanoutorigin": 0,
     "github.com/division-sh/swarm/internal/store/internal/backend/gateroute": 0,
     "github.com/division-sh/swarm/internal/store/internal/backend/generationauthority": 2.259,
-    "github.com/division-sh/swarm/internal/store/internal/backend/genericschedule": 39.47,
+    "github.com/division-sh/swarm/internal/store/internal/backend/genericschedule": 33.247,
     "github.com/division-sh/swarm/internal/store/internal/backend/llmpersistence": 1.5939999999999999,
     "github.com/division-sh/swarm/internal/store/internal/backend/managedcapability": 0,
     "github.com/division-sh/swarm/internal/store/internal/backend/mutationlog": 0,
-    "github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol": 32.627,
+    "github.com/division-sh/swarm/internal/store/internal/backend/mutationprotocol": 14.012,
     "github.com/division-sh/swarm/internal/store/internal/backend/operatorchannel": 1.029,
-    "github.com/division-sh/swarm/internal/store/internal/backend/pipelinepersistence": 12.734,
-    "github.com/division-sh/swarm/internal/store/internal/backend/postgres": 53.818,
+    "github.com/division-sh/swarm/internal/store/internal/backend/pipelinepersistence": 15.859,
+    "github.com/division-sh/swarm/internal/store/internal/backend/postgres": 45.116,
     "github.com/division-sh/swarm/internal/store/internal/backend/replycontext": 0,
-    "github.com/division-sh/swarm/internal/store/internal/backend/runforkpersistence": 22.055,
+    "github.com/division-sh/swarm/internal/store/internal/backend/runforkpersistence": 38.686,
     "github.com/division-sh/swarm/internal/store/internal/backend/runforkrevision": 1.875,
     "github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle": 0,
     "github.com/division-sh/swarm/internal/store/internal/backend/runlifecycle/counterprojection": 1.133,
@@ -226,17 +227,17 @@
     "github.com/division-sh/swarm/internal/store/internal/backend/transactiontest": 0.06,
     "github.com/division-sh/swarm/internal/store/internal/backend/workflowtimer": 0,
     "github.com/division-sh/swarm/internal/store/internal/budgetspend": 0,
-    "github.com/division-sh/swarm/internal/store/internal/durabledata": 5.492,
+    "github.com/division-sh/swarm/internal/store/internal/durabledata": 2.732,
     "github.com/division-sh/swarm/internal/store/internal/failurecodec": 0,
     "github.com/division-sh/swarm/internal/store/internal/ingresspersistence": 0,
     "github.com/division-sh/swarm/internal/store/internal/mailboxpersistence": 0,
-    "github.com/division-sh/swarm/internal/store/internal/operatorsurface": 2.404,
+    "github.com/division-sh/swarm/internal/store/internal/operatorsurface": 1.306,
     "github.com/division-sh/swarm/internal/store/internal/runbundle": 0.336,
     "github.com/division-sh/swarm/internal/store/internal/runhandoff": 0,
     "github.com/division-sh/swarm/internal/store/internal/runtimepersistence": 2246.6620000000003,
-    "github.com/division-sh/swarm/internal/store/internal/schemastore": 30.294,
+    "github.com/division-sh/swarm/internal/store/internal/schemastore": 26.815,
     "github.com/division-sh/swarm/internal/store/internal/sourceartifact": 0,
-    "github.com/division-sh/swarm/internal/store/internal/startupownership": 13.431,
+    "github.com/division-sh/swarm/internal/store/internal/startupownership": 11.806000000000001,
     "github.com/division-sh/swarm/internal/store/internal/storeerrors": 0,
     "github.com/division-sh/swarm/internal/store/internal/testconstruction": 0,
     "github.com/division-sh/swarm/internal/store/internal/workflowentityquery": 0,
@@ -249,13 +250,12 @@
     "github.com/division-sh/swarm/internal/store/storetest": 2.239,
     "github.com/division-sh/swarm/internal/store/testsql": 0,
     "github.com/division-sh/swarm/internal/store/testutil/authoractivityfixture": 0,
-    "github.com/division-sh/swarm/internal/store/testutil/deliveryfixture": 0,
     "github.com/division-sh/swarm/internal/store/testutil/runforkrevisionfixture": 0,
     "github.com/division-sh/swarm/internal/testcatalog": 1.245,
     "github.com/division-sh/swarm/internal/testchanged": 0.01,
     "github.com/division-sh/swarm/internal/testplanning": 133.604,
     "github.com/division-sh/swarm/internal/testtiming": 42.138,
-    "github.com/division-sh/swarm/internal/userfacing": 11.442,
+    "github.com/division-sh/swarm/internal/userfacing": 13.116,
     "github.com/division-sh/swarm/internal/yamlsource": 0.007,
     "github.com/division-sh/swarm/packs": 0,
     "github.com/division-sh/swarm/scripts/rewrite-list-spellings-2287": 0.008,
@@ -263,7 +263,7 @@
     "github.com/division-sh/swarm/scripts/rewrite-value-slots-2556": 0.017,
     "github.com/division-sh/swarm/tests/support/runtime/bus/bustest": 0,
     "github.com/division-sh/swarm/tests/support/runtime/effects/effecttest": 0,
-    "github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting": 34.771,
+    "github.com/division-sh/swarm/tests/support/runtime/testfixtures/canonicalrouting": 30.69,
     "github.com/division-sh/swarm/tests/support/runtime/testfixtures/decisioncardtest": 0,
     "github.com/division-sh/swarm/tests/support/runtime/testfixtures/finalflowinstanceauthoring": 0,
     "github.com/division-sh/swarm/tests/support/runtime/testfixtures/notifyallchildren": 0,
@@ -276,8 +276,8 @@
     "github.com/division-sh/swarm/tests/support/runtime/testfixtures/templateselectexisting": 0,
     "github.com/division-sh/swarm/tests/support/runtime/testfixtures/templateselectorcreate": 0,
     "github.com/division-sh/swarm/tests/support/store/testutil/agentfixture": 0,
-    "github.com/division-sh/swarm/tests/support/testpostgres": 39.413,
-    "github.com/division-sh/swarm/tests/support/testutil": 6.029,
+    "github.com/division-sh/swarm/tests/support/testpostgres": 44.05,
+    "github.com/division-sh/swarm/tests/support/testutil": 8.754,
     "github.com/division-sh/swarm/tests/support/testutil/connectorapi": 0,
     "github.com/division-sh/swarm/tests/support/testutil/flowactivationfixture": 0.006,
     "github.com/division-sh/swarm/tests/support/testutil/llmapi": 0,
@@ -292,7 +292,7 @@
     "github.com/division-sh/swarm/tests/support/testutil/testprocess": 3.479,
     "github.com/division-sh/swarm/tests/support/testutil/whatsappfixture": 0.061,
     "github.com/division-sh/swarm/tools/fixture-codemod": 0.146,
-    "github.com/division-sh/swarm/tools/fixture-codemod/pipeline-observations": 130.52800000000002,
+    "github.com/division-sh/swarm/tools/fixture-codemod/pipeline-observations": 159.138,
     "github.com/division-sh/swarm/tools/fixture-codemod/pipeline-observations/internal/selectedreadrole": 0,
     "github.com/division-sh/swarm/tools/fixture-codemod/pipeline-observations/reconcile-family143": 0,
     "github.com/division-sh/swarm/tools/fixture-codemod/pipeline-observations/reconcile-family144": 0,
@@ -309,56 +309,56 @@
         "seconds": 230
       },
       "broad-01": {
-        "selection": "f3f6bab1e0736ac7b67622dc0437a7d24cfbdc4e0aa225b220c39c75a79b7307",
-        "seconds": 155
+        "selection": "b6cfbfdfff98c76625783093025b8b736430dc7050e8917e71a31c9ddf9668fc",
+        "seconds": 208
       },
       "broad-02": {
-        "selection": "b08ac401f309a49f9ca89bc37e4d49f0585bc4dad68ca49db83c71e238056bb5",
-        "seconds": 136
+        "selection": "9138ef0197b6e15738b1d15488ba8ce473e7d953f8a57877509c9412272f178e",
+        "seconds": 186
       },
       "broad-03": {
-        "selection": "4f9549f204def3706c5371e38b34c780e35eaa8c782b267f8d3bbe5faebba017",
-        "seconds": 225
+        "selection": "a43cfd09f43ba8907e1f585dc382902ecf6c2f66ce894bf7584b070588e86b91",
+        "seconds": 166
       },
       "broad-04": {
-        "selection": "9b648c8f98ed2add6d03705acffecf3aeaf076cc2f89965deca68cde3575040e",
-        "seconds": 218
+        "selection": "e45af2dadef8c3c260e90d93d0f23668b9c20565f29b1c61e2e9104bc4c8b8b3",
+        "seconds": 227
       },
       "broad-05": {
-        "selection": "33e1a325ddbf3d68310ba8052afb504f0418d87b6ca08b360d91f635ac7b1054",
-        "seconds": 143
+        "selection": "8ecc0413a0257b27915c3d66c49f64c3550b2fe4d7468b33c5c889011f001aea",
+        "seconds": 107
       },
       "broad-06": {
-        "selection": "56acf4ae3caba151f89e0f077af8a60d6d66325a4b62b3039945e5238abf38b3",
-        "seconds": 138
+        "selection": "bec0d1e9b07771a70a48c3fd1b4adf9435da19416f68b847974f84f651ce8b4e",
+        "seconds": 193
       },
       "broad-07": {
-        "selection": "e96d33a264d6de949a53508d186dd78bae19003cab73e655053d6ac40bd1a1ac",
-        "seconds": 133
+        "selection": "e3aa18f21fbfe3c3d8f193e1e0d595764ec1df4af6a460a736ba7a0e941d3558",
+        "seconds": 144
       },
       "broad-08": {
-        "selection": "691be30da9ec793cdf077d8a3de18c8ead160c7f1c56a642d217ce052ab1a8ba",
-        "seconds": 167
+        "selection": "21d6e47490038e41e3c006d52ff7e793b71be556f398d6d13d9fc56598447f2b",
+        "seconds": 94
       },
       "broad-09": {
-        "selection": "aca775c979d920e0339a80d90588329a30a1f5fdd0db4e5892157a465c360f65",
-        "seconds": 126
+        "selection": "aebeafba9a4fe1a068edf58dabd1a75f8f1cc6367aae75c201faaf9a206ddb9c",
+        "seconds": 161
       },
       "broad-10": {
-        "selection": "7893b41a24be6981ff048bc3b7c32ebe40ba975b53b30adaf2b174ddadf8db51",
-        "seconds": 106
+        "selection": "42717b689a9dcec6107d8aea4d4ae0f47498af4944b87407051bfedf8e4488ab",
+        "seconds": 137
       },
       "broad-11": {
-        "selection": "4bc86270e07c57cb86c93e85c69ecc6042fa6dab916988138f576992c648d2ca",
-        "seconds": 140
+        "selection": "67b877fcd9aa45b2d24ad5a10cc35891338a1c9f565f9d55e6a9f081497d8601",
+        "seconds": 126
       },
       "broad-12": {
-        "selection": "030ed59c445b24732dc8683dd7f3ce6f59addfc5d668058e400d801217b3e406",
-        "seconds": 138
+        "selection": "51c7e945275f09f2ae80f8eb5974a5a071a1b7cd258aae67aed8976ef0b0fc50",
+        "seconds": 126
       },
       "catalog-replay-1": {
         "selection": "6c0fc31af9148225f832593ff7ef6ec84e3a4f6b77994e44dfdde749c56b540f",
-        "seconds": 211
+        "seconds": 125
       },
       "catalog-replay-2-3": {
         "selection": "504149e2b83873e756a8f9a643b3b3fc2b4f676583a0a3a4200e02820dfda655",
@@ -378,7 +378,7 @@
       },
       "catalog-runtime-fork-readiness": {
         "selection": "2bb1c81ef4e122fa028d4e96bf133899601595a8a5e7e714204a4a4b02baaf94",
-        "seconds": 118
+        "seconds": 103
       },
       "catalog-runtime-scatter-safety": {
         "selection": "75eae930a8146c61b90444bbc7163559ba6d26848fb1a5bb3318df878aa2ead3",
@@ -390,19 +390,19 @@
       },
       "codemod-owner-guards": {
         "selection": "e39f2a5b449fa592fd66305dd3373e8fee173543e79301b9b5f353a041b2e1b6",
-        "seconds": 76
+        "seconds": 100
       },
       "conformance-1": {
-        "selection": "b4ac860cfb1f3736bdb73a4e0caa08bf2d1e0f2a4034efd1c37475d3da1cfa56",
-        "seconds": 186
+        "selection": "ff6c0f15b369ac458ebbf176055d27ae47681ca336b94f0697c37a80a8606890",
+        "seconds": 196
       },
       "conformance-2": {
         "selection": "ad44fe4e2e720f7847d7f414fd6817eca77574faaffe7f3fc35961a07d81a3f7",
-        "seconds": 320
+        "seconds": 399
       },
       "conformance-2394-core": {
         "selection": "256e00796291873fdcc5d6b7cd3a9f6e285040cde6b18aab9caf547a32ed01bf",
-        "seconds": 220
+        "seconds": 270
       },
       "conformance-2394-pressure": {
         "selection": "a7409441cab7a5b23020a4bd41e367e4006cead04010a114746fd05223bba358",
@@ -413,8 +413,8 @@
         "seconds": 434
       },
       "conformance-2394-reporter-window": {
-        "selection": "cd7171943c2d1a33fa5cd88996c1dd7b266db995619a16f60af3167ec0da8a27",
-        "seconds": 58
+        "selection": "767f300e184d55e9d1d57f31548cbf716ad8d2cd8fabd5969021768bd1c6d412",
+        "seconds": 179
       },
       "conformance-heavy-fanout": {
         "selection": "b8177339765e25f200b78cdec7aebdbf3c609c637a55796d2d14b319dd685c83",
@@ -430,79 +430,103 @@
       },
       "contracts-first": {
         "selection": "b38c57ae1e9700103933a54515306768a3c425633847b7177d512ac4058c0f3e",
-        "seconds": 229
+        "seconds": 178
       },
       "contracts-rest": {
         "selection": "4c32b4313b056853bcea2307bfa8b731f63ac48a54f9f4390b29b93441047f06",
-        "seconds": 95
+        "seconds": 66
       },
       "delivery-continuation-full": {
         "selection": "befceaf03352095c6d6d16d12c8c82338b1afdc14b9401ffd1cffeb04a2e10fe",
         "seconds": 21
       },
+      "hitl-releasee2e-activity-upgrade": {
+        "selection": "f87b6823b8eea5ae01bf89ba564a8e5bfceac9b75719b27b5bc499e069e5d6ae",
+        "seconds": 480
+      },
       "hitl-releasee2e-burst-1": {
         "selection": "2ece4cd230dd210ea2109b23c3854a52667cd37d020e2e497f11b50623df0df0",
-        "seconds": 245
+        "seconds": 185
       },
       "hitl-releasee2e-burst-2": {
         "selection": "bd8a4cdcdc3b728942248c8533dc1fa8cf5dd615e87cf69efb3a5e524efe6b23",
-        "seconds": 248
+        "seconds": 138
       },
       "hitl-releasee2e-golden": {
         "selection": "e7aefc5358ca06f6f8f4f95c6ee23aeaa9f6140cf95e569211bc80c34e5c057d",
-        "seconds": 224
+        "seconds": 365
       },
       "hitl-releasee2e-invocation-1": {
         "selection": "2c77cea086de2305b5b9e2deb50f0c3c1b3fbbd430ea20a9cf845e4783126272",
-        "seconds": 116
+        "seconds": 137
       },
       "hitl-releasee2e-invocation-2": {
         "selection": "11134a05ea22e04349d09f6baa4a7f4b8fa01d7a823fa222a240f2dbc3ac5970",
-        "seconds": 129
+        "seconds": 91
       },
       "hitl-releasee2e-invocation-3": {
         "selection": "4a8edc437eaa03586b416f5e974c262ddc54016730e36ce1bff19c4e5afd44ec",
-        "seconds": 127
+        "seconds": 91
       },
       "hitl-releasee2e-invocation-4": {
         "selection": "ed5fc2276c08eb7cdf28ed065697188d113750db340fb7fb0cf7cb30f493dc9d",
-        "seconds": 68
+        "seconds": 75
       },
       "hitl-releasee2e-invocation-5": {
         "selection": "034f04b9992906316e98f7447ad65b037fe5d707b32568978c680854793aa20b",
-        "seconds": 70
+        "seconds": 96
       },
       "hitl-releasee2e-invocation-6": {
         "selection": "c5d1d5fc3b8bedd470339d61fb006a1ff48854067e911cf8a61f2b5064f86471",
-        "seconds": 48
+        "seconds": 72
       },
       "hitl-releasee2e-journeys": {
-        "selection": "187b7c05f532316fdc137d8b84c4f601ae997f7a957b83b2067f073353fce388",
-        "seconds": 99
+        "selection": "c88726e349ae99bc2700031ce1a2ce7092e12902a9fcc533ca3c450910491513",
+        "seconds": 470
+      },
+      "hitl-releasee2e-paused-start": {
+        "selection": "bfa738011f6337438f0195eebbf844f3be2e66a898ce56aa70aba4c7ac1e0fbe",
+        "seconds": 226
+      },
+      "hitl-releasee2e-replay": {
+        "selection": "847f8bcf2f8efeee4069e209d979d96a71999732195726fb69da50d71beb1cc0",
+        "seconds": 78
       },
       "hitl-releasee2e-rest": {
-        "selection": "891f7f8c27693dca9c45c81e5889fa2d7e321f0f1fc511bef6d56ce60809b081",
+        "selection": "1b948e3887ead61755446a006e636b95da70a0f2c3e78ee8d08621c8c017d270",
+        "seconds": 431
+      },
+      "hitl-releasee2e-retained-postgres": {
+        "selection": "1e564585760294d9cb3a5405d9f15603d5eaeff7c9c713fab6a0e4b5c421b81f",
         "seconds": 250
       },
+      "hitl-releasee2e-retained-postgres-changed": {
+        "selection": "2b52b009964b0108c0b8cc87b5fd0a220b50ac835154acdc5ab6768739c7420c",
+        "seconds": 121
+      },
+      "hitl-releasee2e-retained-sqlite": {
+        "selection": "b8b92384a67a645eed06372c60a867a8d48ffd7bd69aafdf22094ad978132ec5",
+        "seconds": 146
+      },
       "hitl-releasee2e-s": {
-        "selection": "c8ada751be6f3bdf14913f19abd46983b7cecaf761c5153f0695bc034c1b97d9",
-        "seconds": 150
+        "selection": "21ea9f58c7fac81dc881e9d1a302602b3a4cddf7b3d384882253664ff615bd08",
+        "seconds": 482
       },
       "persistence-authority-debt-census": {
         "selection": "22ad825bbadbcf5eb158f6640e7da37b14999e5cc1f211178bf39734c7ac8986",
-        "seconds": 246
+        "seconds": 209
       },
       "pipeline-activation": {
         "selection": "6e2415f83062179cab522d90d15d4eb97bcd146e4c7dba1687d71a42804033fc",
-        "seconds": 193
+        "seconds": 264
       },
       "pipeline-rest": {
         "selection": "ebae62a5b2bc81ccc069f50dccf1857a9bb955779123b5f0277d553af61e5e63",
-        "seconds": 378
+        "seconds": 482
       },
       "pipeline-timer-join": {
         "selection": "569b410de2522c10684b0deab32e166524f64e3828cb24a6fb879363c0ae5c3d",
-        "seconds": 173
+        "seconds": 149
       },
       "runfork-execution-642-a-r": {
         "selection": "e363a02afe5c87a0b5a1de87494c769cd746bffa546434ce36302288c4c501fa",
@@ -514,11 +538,11 @@
       },
       "runfork-execution-rest": {
         "selection": "fad79c842644eb5a114c5d68186e317601a97b6bd331534d541c8c77588cd134",
-        "seconds": 343
+        "seconds": 259
       },
       "runtime-full": {
         "selection": "175ac5773cda693c40a73f143927d4328f299a399fc6953a6918e6fb403f672f",
-        "seconds": 249
+        "seconds": 171
       },
       "serveapp-2564-h1": {
         "selection": "d2e108c8727731266505e627826f51811117aed449eec354badaeeefae8aad18",
@@ -526,19 +550,23 @@
       },
       "serveapp-2564-h2": {
         "selection": "57412463f128374994f09259f2085f9e5fab6fa6567bc9b1813f0f69b875f0b6",
-        "seconds": 245
+        "seconds": 300
       },
       "serveapp-channel": {
-        "selection": "f813960ba79eb5b244202ac01f1f2f40989d4d98ef43eebc91e52acd8109fe54",
-        "seconds": 419
+        "selection": "c13846304bc9861eaef8b4e627fe5810f401fa552afd7806996e4ba55cd11660",
+        "seconds": 224
       },
       "serveapp-channel-delivery": {
-        "selection": "bddd0143e696d4507bde91c2b9c3ac62fc6970f72dc673aec481cf5b8f0fd6d1",
-        "seconds": 279
+        "selection": "acafd6d470206c547a3a9f93f00e802f4679f488c5246ddd4623021ee2729f3a",
+        "seconds": 414
+      },
+      "serveapp-channel-journeys": {
+        "selection": "12f42abef46132c9420be6d2eaa74bfc4cbe68eb609c71f26210412ac6f25419",
+        "seconds": 177
       },
       "serveapp-channel-lifecycle": {
-        "selection": "83575769a7b155d43b107b0966832246ecc3938022cfb6cded84f3681bae84e9",
-        "seconds": 201
+        "selection": "d9c4372dd11fb7133d942c991fe9fd07328a1399dd00fd72e93e6ba04517429f",
+        "seconds": 435
       },
       "serveapp-channel-native": {
         "selection": "ebe8d0fc3559fd617f74ae5316892986d7ae309fdbcbf0e4891d3ede58bb78c8",
@@ -546,39 +574,47 @@
       },
       "serveapp-channel-neutral": {
         "selection": "974f6de51ef9cd8797ac205f2bc401079b66b0706fee8168c95dcf9063e8a45a",
-        "seconds": 276
+        "seconds": 461
       },
       "serveapp-channel-process-temporal": {
         "selection": "196bb2b889c4294c983c7d07a62d2c5d767290b77c1606e0e0e8efd5629591fa",
-        "seconds": 435
+        "seconds": 378
       },
       "serveapp-delayed-commit-preservation": {
         "selection": "f5181f658d6cfc5976e4a51879fb11c7f899e5a2a58f967f78d3697d74a1d620",
         "seconds": 279
       },
+      "serveapp-f": {
+        "selection": "6b635715566db41e24f4dfe828833989bd068ce567a43df56897f4bdeb3ebf35",
+        "seconds": 439
+      },
+      "serveapp-f-human-memory": {
+        "selection": "6531e225808574db254379b3b6b8d0086b3594bd4272660d7d07946eb409d936",
+        "seconds": 335
+      },
       "serveapp-i-reporter": {
         "selection": "1d35f970272a8db985dbab6964a3b86f635e7399e3eb832e5a7489f048e17e1f",
-        "seconds": 117
+        "seconds": 136
       },
       "serveapp-i-reporter-all-commit": {
         "selection": "160d7145e075381ce6732bf6dc0929c8f68fa7c72ee60b8d48859bbb093b5333",
         "seconds": 453
       },
       "serveapp-journeys-a-c": {
-        "selection": "d235901899adcc1733d1187bc78db14ceca33e64d3f46076644dccdecec4289d",
-        "seconds": 407
+        "selection": "92206deed6927535235a6ceac2af7d711939df7849d771b6f398fbb8fa305bda",
+        "seconds": 499
       },
       "serveapp-journeys-d-l": {
-        "selection": "71c8466eea66cd0027fc4082f84ceef018304c3bb26fab125758618588343080",
-        "seconds": 514
+        "selection": "a490657bfa82610786db230002e68d80758970d72513300cabd2832e8a96ff3c",
+        "seconds": 517
       },
       "serveapp-journeys-first": {
-        "selection": "35eab8052a7cd0c78a5f31719d0d087c641a5894dff8042be8329be1254c95f5",
-        "seconds": 154
+        "selection": "bdd55d7a8f3e7739334921b0be280b4d2f4e3b3c61f3968b8404b59f40fd7fb4",
+        "seconds": 240
       },
       "serveapp-journeys-m-z": {
         "selection": "c5f6f1b9521776d81643110aa29f29cd641c8b133ee6ccf3148b1eb6d1ed81c1",
-        "seconds": 347
+        "seconds": 391
       },
       "serveapp-mailbox": {
         "selection": "61884d28cd427cf7f8757ddf97110bb9fad4ffbb55c26e0cd33efe654fcad7f8",
@@ -586,31 +622,47 @@
       },
       "serveapp-mailbox-p-q": {
         "selection": "85e0ab92bb2e53c7b7892d2968ce952ad08ffc3dd59f8111691f3315fc84874c",
-        "seconds": 334
+        "seconds": 294
       },
       "serveapp-other": {
-        "selection": "cc68a519f874fff63ccf5ce2fec31b00673d0cfc2d1db77b6708d4fba0839e53",
-        "seconds": 435
+        "selection": "808c843cd7475d2f79779050d37ec39423191d207848b522e8d0d92c37926922",
+        "seconds": 318
+      },
+      "serveapp-other-activity-agent": {
+        "selection": "1b2c3bcc1db551e91f32046c4fb75ec0fc323041bd031885a3613d6b9ea7f56a",
+        "seconds": 442
+      },
+      "serveapp-other-ingress": {
+        "selection": "1b9431de3eaa504b2933db6adc7798eda035b76462853026e66b6370fb2c6e55",
+        "seconds": 368
       },
       "serveapp-other-late": {
-        "selection": "d5d696508b1d1cff0afcd7e02dd39d2db5f9b25f8de59a8b8da7c079f5ba2456",
-        "seconds": 412
+        "selection": "b71fa2421ebe090ebf066e302e3754b46ec5e3a14a8909de71c8ebd12b2c1282",
+        "seconds": 311
+      },
+      "serveapp-other-late-lifecycle": {
+        "selection": "1a13085375e257622c15d2a0472732dd9a3106df3f8ecf3fff55dac646c9e75b",
+        "seconds": 220
       },
       "serveapp-publication-text": {
-        "selection": "3275ecff93705170d6f6d6be8590d86c415432594a0c951535f90a9742ad7c25",
-        "seconds": 207
+        "selection": "7174ba9cd1b61360abfd9da193d7277154b5da71d397302823f4db94d5ca3caf",
+        "seconds": 392
       },
       "serveapp-runtime": {
-        "selection": "6313d48b724d037267e762b44f1e74f67584622a62d6de0af1f4b264b45aceda",
-        "seconds": 544
+        "selection": "50a1e5cfbdb27673de5e6080e8a9fca45c5f13a6a501af89969da8c8b85a8bf3",
+        "seconds": 421
       },
       "serveapp-selected": {
-        "selection": "e30f97e826537719137335a5b8e342bf08276967f5df84bedf213fcab4280917",
-        "seconds": 163
+        "selection": "eaecbc2538944c82a0e974710b00eb0ea6279063f98cd473500924823e6f608e",
+        "seconds": 459
       },
       "serveapp-selected-rest": {
-        "selection": "16f6cd3cf1801937c139361db0c0faa5147308feceec33bdab571ee0f05e2d2e",
-        "seconds": 422
+        "selection": "f4c2b22ff4091793f4d19c41f4b42022e1327cc2da4e93709dbc57fad02a003b",
+        "seconds": 481
+      },
+      "serveapp-session-recovery": {
+        "selection": "d1757ee7fea41e49d689f0dc5fa772acf95e5c7efc7586079c3dc093c6a196bd",
+        "seconds": 318
       },
       "serveapp-standing": {
         "selection": "2adac85ddf19db3624697be8a1110a4d261b2af16c572c2b998eb903ec7b6f51",
@@ -618,15 +670,15 @@
       },
       "serveapp-surfaces": {
         "selection": "853163293da3b74acfe5c59f5ceac9cd66f97bb23157e6558b96729540757a29",
-        "seconds": 211
+        "seconds": 164
       },
       "source-contract-guards": {
         "selection": "dd48c3783a50451f452918a2674530dd1e60bdf086c7b23a1d67ad20b02c2e17",
-        "seconds": 21
+        "seconds": 17
       },
       "store-admission-full": {
         "selection": "dac7aea6123519358f519d8dbfa1bb9f1f813f13b197bb64d936a0af1f1cda6d",
-        "seconds": 127
+        "seconds": 144
       },
       "store-runtime-fanout": {
         "selection": "c74fa3ee968a9b1e9d4a147368cd95404e961db727f2063d5a141cab03743b66",
@@ -638,15 +690,15 @@
       },
       "store-runtime-flow-lifecycle": {
         "selection": "2d9b09b4d072b28b2acabb4215b99667526c91c9ff5b7dc77f10e5619d95925e",
-        "seconds": 189
+        "seconds": 104
       },
       "store-runtime-fork-generation": {
         "selection": "0044b7a99de2eaf41afecdcb6a8383ae84082f5966f8ca3f9768659c263882d2",
-        "seconds": 148
+        "seconds": 175
       },
       "store-runtime-full-01": {
         "selection": "9c0a9422c4b60f27301a34a312bc838fe763e7af75d8f362ef2de6a4994069ed",
-        "seconds": 264
+        "seconds": 209
       },
       "store-runtime-full-02": {
         "selection": "7247dd22c559ded267fde35f8a51ab998b78919c79bd946939cae622318915dc",
@@ -682,11 +734,11 @@
       },
       "unused-attempt-transport": {
         "selection": "19aa00151cd8b2af4850d062c257bca2376511e215b4afed184c4bbdea873085",
-        "seconds": 32
+        "seconds": 26
       },
       "unused-controls": {
         "selection": "ac3d13db9a054b1942810061ab84ca643f4f1bcc9d18075aab9743b6ec3e6982",
-        "seconds": 55
+        "seconds": 47
       }
     },
     "lifecycle": {}
