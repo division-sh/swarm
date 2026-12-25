@@ -244,10 +244,14 @@ func (d *serveChannelDeliveryDispatcher) processPendingChannelAction(ctx context
 	if err != nil {
 		return fmt.Errorf("resolve: %w", err)
 	}
-	if !found || !resolved.CurrentRender {
+	if !found || (!resolved.CurrentRender && !resolved.SupersededVerdict) {
 		return d.store.SettleUnappliedChannelAction(ctx, intent.Fact, runtimechanneldelivery.ActionRejected)
 	}
 	ackErr := d.acknowledgeChannelAction(ctx, intent, resolved)
+	if resolved.SupersededVerdict {
+		_, err := d.store.PlanChannelActionResponse(ctx, intent.Fact, resolved, "")
+		return errors.Join(ackErr, err)
+	}
 	cardID := resolved.TargetCardID()
 	if resolved.Action.Kind == "select_draft" {
 		cardID = resolved.Action.CardID

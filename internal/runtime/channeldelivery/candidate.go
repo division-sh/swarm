@@ -67,6 +67,7 @@ type ResolvedAction struct {
 	ActivationID       string
 	ActivationRevision int64
 	CurrentRender      bool
+	SupersededVerdict  bool
 }
 
 func (a ResolvedAction) TargetCardID() string {
