@@ -7408,6 +7408,12 @@ engine:
           Pending, executing and retry-scheduled creating turns defer followers without minting their
           claims. A committed delivered, dead-letter or canceled outcome releases them; a follower's
           missing-field or handler failure is its own typed outcome, never inherited from the creator.
+          An agent with memory repeats a model call that the end of the server cut off before it takes up
+          another message in that memory, whoever sent it. The first claim of such a message waits while an
+          open delivery of the same agent identity, run and execution authority was scheduled for a retry by
+          startup recovery because its model call has no confirmed outcome. The repeated delivery does not
+          wait for itself or for another cut-off one. Its success or its dead letter releases the others. An
+          ordinary retry, an agent without memory and a call that never went out hold nobody back.
           Static/no-input construction and historical recovery without a creating delivery have no
           predecessor to await. Restart re-derives eligibility from the immutable receipt and durable
           delivery outcomes; no new schema, queue, process-local ordering cache or compatibility reader

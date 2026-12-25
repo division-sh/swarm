@@ -44,6 +44,9 @@ func (a *Adapter) materializationReady(ctx context.Context, q queryer, record de
 	if !record.Route.Recipient.IsAgent() {
 		return true, nil
 	}
+	if ready, err := a.cutOffTurnReady(ctx, q, record); err != nil || !ready {
+		return ready, err
+	}
 	if record.Route.Initialization.Empty() {
 		if record.Route.Target.MaterializingEntity() {
 			return false, fmt.Errorf("receiver claim omitted its construction dependency")
