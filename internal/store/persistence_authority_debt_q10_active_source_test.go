@@ -99,7 +99,7 @@ func TestPersistenceAuthorityDebtQ10AncestrySourceIsActiveAndRequired(t *testing
 		if err := testplanning.BindExecution(&plan, inventory, proofs, policy); err != nil {
 			t.Fatal(err)
 		}
-		unit, err := plan.Unit("serveapp-other")
+		unit, err := plan.Unit("serveapp-other-ingress")
 		if err != nil || unit.Skip != "" {
 			t.Fatalf("%s ancestry unit is not runnable: %+v %v", venue, unit, err)
 		}

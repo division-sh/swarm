@@ -144,11 +144,10 @@ event_name: {literal: raw}
 			t.Fatalf("fork acknowledgement: %s %s %v", result.rpcError, result.result, result.err)
 		}
 		waitSessionRecovery(t, func() bool {
-			return strings.Contains(p.output.String(), "fork handoff inspection refused")
+			output := p.output.String()
+			return strings.Contains(output, "fork handoff inspection refused") &&
+				strings.Contains(output, "injected postcommit readiness failure")
 		}, p.output.String)
-		if !strings.Contains(p.output.String(), "injected postcommit readiness failure") {
-			t.Fatal("missing postcommit error")
-		}
 		h.handoffChild(false, "selected_fork_declaration_plan")
 		h.stop(p)
 		h.cut = ""
