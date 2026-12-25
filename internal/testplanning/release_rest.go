@@ -9,6 +9,7 @@ import (
 
 const (
 	releaseRestUnit      = "hitl-releasee2e-rest"
+	releaseRestForkUnit  = "hitl-releasee2e-rest-fork"
 	structuralUnit       = "core-structural-owner-guards"
 	structuralComplement = "core-structural-owner-guards-without-release"
 	releaseProofPackage  = "github.com/division-sh/swarm/internal/releasee2e"
@@ -16,7 +17,7 @@ const (
 
 func isReleaseActivityUpgradeExclusion(packages []string, run, skip, count, budget string) bool {
 	return len(packages) == 1 && packages[0] == releaseProofPackage && count == "count-1" && budget == "full" &&
-		run == `^(Test($|[^CDGS].*|CatalogTypeAdmissionPublicRestartBothStores|CatalogTypeAdmissionTemplateRoutingBothStores|CatalogTypeNamespacePublicAdmissionBothStores|CatalogTypeDetachmentPublicRestartBothStores|DeclaredClockFiniteAndPublicReadbackBothStores|DeclaredClockNestedBinaryDeliveryBothStores|DescribePackPublicReadOnlyJourney|DurableDataOperationAggregatePublicRestartBothStores|GoldenI.*|Channel.*|Claude.*|Command.*|CompiledProcessLifecycle.*|CompiledWorkspace.*)|Example.*|Fuzz.*)$` &&
+		run == `^(Test($|[^C-GI-NS].*|CatalogTypeAdmissionPublicRestartBothStores|CatalogTypeAdmissionTemplateRoutingBothStores|CatalogTypeNamespacePublicAdmissionBothStores|CatalogTypeDetachmentPublicRestartBothStores|DeclaredClockFiniteAndPublicReadbackBothStores|DeclaredClockNestedBinaryDeliveryBothStores|DescribePackPublicReadOnlyJourney|DurableDataOperationAggregatePublicRestartBothStores|GoldenI.*|Channel.*|Claude.*|Command.*|CompiledProcessLifecycle.*|CompiledWorkspace.*)|Example.*|Fuzz.*)$` &&
 		skip == `^Test((Ordinary|Approved)HTTPActivityStartupRecoveryBothStores|PausedLandingRemovedStageRefusesSourceUpgradeBothStores|PausedStartup(BreakerDispatch|ClockCatchUp|ForkControls|PartialFeed|RuntimeReplacement)?BothStores|((Present|Historical)HumanTaskFollowsPublicFork|OverdueHumanTaskFollowsHistoricalFork)BothStores)$`
 }
 
@@ -33,7 +34,7 @@ func (p Policy) composeReleaseRestCanaries(ids []string) ([]string, error) {
 	}
 	composed := slices.Clone(ids)
 	composed[slices.Index(composed, structuralUnit)] = structuralComplement
-	return composed, nil
+	return append(composed, releaseRestForkUnit), nil
 }
 
 func bindReleaseRestComposition(plan *RunPlan, full RunPlan, inventory RootInventory, parity []ParityProof, policy Policy) error {
@@ -54,6 +55,10 @@ func bindReleaseRestComposition(plan *RunPlan, full RunPlan, inventory RootInven
 		return fmt.Errorf("release-rest composition base: %w", err)
 	}
 	release, err := full.Unit(releaseRestUnit)
+	if err != nil {
+		return err
+	}
+	fork, err := full.Unit(releaseRestForkUnit)
 	if err != nil {
 		return err
 	}
@@ -89,7 +94,7 @@ func bindReleaseRestComposition(plan *RunPlan, full RunPlan, inventory RootInven
 			return fmt.Errorf("release-rest composition must transfer exactly its three approved boundary proofs")
 		}
 	}
-	wantedRequired, wantedDeferred := channelProofUnion(append(slices.Clone(base.Units), release))
+	wantedRequired, wantedDeferred := channelProofUnion(append(slices.Clone(base.Units), release, fork))
 	actualRequired, actualDeferred := channelProofUnion(plan.Units)
 	if !reflect.DeepEqual(wantedRequired, actualRequired) || !reflect.DeepEqual(wantedDeferred, actualDeferred) {
 		return fmt.Errorf("release-rest composition changed the core/release root and child obligation union")

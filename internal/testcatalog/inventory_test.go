@@ -321,7 +321,7 @@ func TestCatalogRequiredCIProofSelection(t *testing.T) {
 	if !regexp.MustCompile(policy.Units["catalog-required-inventory"].Run).MatchString("TestCatalogExternalProofPartitionsThroughInventory") {
 		t.Fatal("required inventory unit omits the partition mutation proof")
 	}
-	releaseUnits := []string{"hitl-releasee2e-rest", "hitl-releasee2e-activity-upgrade", "hitl-releasee2e-paused-start", "hitl-releasee2e-s", "hitl-releasee2e-replay", "hitl-releasee2e-burst-1", "hitl-releasee2e-burst-2", "hitl-releasee2e-golden", "hitl-releasee2e-journeys",
+	releaseUnits := []string{"hitl-releasee2e-rest", "hitl-releasee2e-rest-fork", "hitl-releasee2e-activity-upgrade", "hitl-releasee2e-paused-start", "hitl-releasee2e-s", "hitl-releasee2e-s-recovery", "hitl-releasee2e-replay", "hitl-releasee2e-burst-1", "hitl-releasee2e-burst-2", "hitl-releasee2e-golden", "hitl-releasee2e-journeys",
 		"hitl-releasee2e-retained-sqlite", "hitl-releasee2e-retained-postgres", "hitl-releasee2e-retained-postgres-changed"}
 	for shard := 1; shard <= 6; shard++ {
 		releaseUnits = append(releaseUnits, fmt.Sprintf("hitl-releasee2e-invocation-%d", shard))
@@ -344,7 +344,7 @@ func TestCatalogRequiredCIProofSelection(t *testing.T) {
 		"serveapp-mailbox", "serveapp-mailbox-p-q",
 		"serveapp-selected", "serveapp-selected-rest",
 		"serveapp-other", "serveapp-other-activity-agent", "serveapp-other-ingress", "serveapp-f", "serveapp-f-human-memory",
-		"serveapp-i-reporter", "serveapp-i-reporter-all-commit", "serveapp-other-late", "serveapp-other-late-lifecycle", "serveapp-delayed-commit-preservation", "serveapp-standing",
+		"serveapp-i-reporter", "serveapp-i-reporter-all-commit", "serveapp-other-late", "serveapp-other-late-lifecycle", "serveapp-delayed-commit-preservation", "serveapp-standing", "serveapp-stop-start",
 		"serveapp-2564-h1", "serveapp-2564-h2",
 	}
 	catalogUnits := []string{

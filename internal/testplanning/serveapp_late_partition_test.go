@@ -66,7 +66,7 @@ func serveappLateSplitEnvelopes() map[string]UnitPolicy {
 		},
 		otherLateLifecycle: {
 			Packages:         []string{"github.com/division-sh/swarm/internal/serveapp"},
-			Run:              `^Test([J-LNOQ].*|Issue2394(Held.*|Served(F.*|S.*)|Stop.*|Selected.*)|Issue2564(DecisionCard.*|Served(H3.*|M33.*))|Inbound.*)$`,
+			Run:              `^Test([J-LNQ].*|O($|[^p].*|p($|[^e].*|e($|[^n].*)))|Issue2394(Held.*|Served(F.*|S.*)|Stop.*|Selected.*)|Issue2564(DecisionCard.*|Served(H3.*|M33.*))|Inbound.*)$`,
 			RequiredChildren: map[string][]string{"TestLifecycleBundleTreeUpgradeAdmissionBothStores": {"default_sqlite", "explicit_postgres"}},
 			CountMode:        "count-1", EnvironmentIDs: managedEnvironmentIDs(), BudgetClass: "full",
 		},
@@ -81,8 +81,16 @@ func serveappLateSplitEnvelopes() map[string]UnitPolicy {
 
 func TestServeappLateSplitPreservesOriginalRootPartition(t *testing.T) {
 	policy := loadPersistenceDebtPolicy(t)
+	const telegram = "TestTelegramPublicSittingJourneyBothStores"
+	stopStart := regexp.MustCompile(policy.Units["serveapp-stop-start"].Run)
+	if !regexp.MustCompile(policy.Units["serveapp-standing"].Run).MatchString(telegram) ||
+		stopStart.MatchString(telegram) {
+		t.Fatal("the Telegram sitting must keep the standing job's port binding setup")
+	}
 	old := regexp.MustCompile(originalServeappLateSelection)
-	matchers := []func(string) bool{func(name string) bool { return !old.MatchString(name) }}
+	// The separate stop/start owner includes future Open roots but may have
+	// no members in the old late workload on this base.
+	matchers := []func(string) bool{func(name string) bool { return !old.MatchString(name) || stopStart.MatchString(name) }}
 	for _, id := range []string{otherLateUnit, otherLateLifecycle, "serveapp-delayed-commit-preservation", "serveapp-channel", "serveapp-channel-neutral"} {
 		pattern := regexp.MustCompile(policy.Units[id].Run)
 		matchers = append(matchers, func(name string) bool { return old.MatchString(name) && pattern.MatchString(name) })
