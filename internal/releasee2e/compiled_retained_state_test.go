@@ -32,7 +32,25 @@ import (
 // Restart during a running fan_out is not covered end to end: no public command
 // can hold a partly issued fan_out. TestFanOutProcessSIGKILLRecoveryBothStores
 // covers that restart in the native store harness.
-func TestCompiledProcessFullLifecycleRetainedStateBothStores(t *testing.T) {
+func TestCompiledProcessFullLifecycleRetainedStateSQLite(t *testing.T) {
+	binary := proveJoinedRetainedState(t, "sqlite", "graceful", "kill", "changed_files")
+	proveJoinedOpenActivity(t, binary, "sqlite")
+}
+
+func TestCompiledProcessFullLifecycleRetainedStatePostgres(t *testing.T) {
+	binary := proveJoinedRetainedState(t, "postgres", "graceful", "kill")
+	proveJoinedOpenActivity(t, binary, "postgres")
+}
+
+// Apart from the other arms, so that no part of the hosted run takes too long.
+func TestCompiledProcessFullLifecycleRetainedStatePostgresChangedFiles(t *testing.T) {
+	proveJoinedRetainedState(t, "postgres", "changed_files")
+}
+
+// proveJoinedRetainedState compares each arm with an uninterrupted run and
+// returns the binary it ran.
+func proveJoinedRetainedState(t *testing.T, backend string, arms ...string) string {
+	t.Helper()
 	if profile, full := goldenContinuousProofProfile(t); !full {
 		t.Skipf("joined retained-state comparison requires full profile, got %q", profile)
 	}
@@ -42,38 +60,39 @@ func TestCompiledProcessFullLifecycleRetainedStateBothStores(t *testing.T) {
 	}
 	base := goldenReleaseRoot(t)
 	binary := buildReleaseBinary(t, base)
-	for _, backend := range []string{"sqlite", "postgres"} {
-		t.Run(backend, func(t *testing.T) {
-			var reference []string
-			for _, arm := range []string{"uninterrupted", "graceful", "kill", "changed_files"} {
-				if !t.Run(arm, func(t *testing.T) {
-					store := goldenSQLiteStore(filepath.Join(base, backend, arm))
-					if backend == "postgres" {
-						store = goldenPostgresStore(t, dsn)
-					}
-					result := runJoinedRetainedState(t, binary, filepath.Join(base, backend, arm), store, arm)
-					if arm == "uninterrupted" {
-						reference = result
-					} else if reference == nil {
-						t.Fatal("uninterrupted reference did not complete; no equivalence credit")
-					} else if !reflect.DeepEqual(reference, result) {
-						t.Fatalf("retained semantic result differs\nreference=%s\n%s=%s", reference, arm, result)
-					}
-				}) {
-					t.Log("remaining arms not run: this store has no completed comparison control")
-					break
-				}
+	var reference []string
+	for _, arm := range append([]string{"uninterrupted"}, arms...) {
+		if !t.Run(arm, func(t *testing.T) {
+			store := goldenSQLiteStore(filepath.Join(base, backend, arm))
+			if backend == "postgres" {
+				store = goldenPostgresStore(t, dsn)
 			}
-			// Open HTTP activities have a different recovery rule from model calls.
-			t.Run("open-activity", func(t *testing.T) {
-				for _, cut := range []string{"shutdown", "kill"} {
-					t.Run(cut, func(t *testing.T) {
-						proveHTTPActivityStartupRecovery(t, binary, nil, backend, "joined_"+cut, false)
-					})
-				}
-			})
-		})
+			result := runJoinedRetainedState(t, binary, filepath.Join(base, backend, arm), store, arm)
+			if arm == "uninterrupted" {
+				reference = result
+			} else if reference == nil {
+				t.Fatal("uninterrupted reference did not complete; no equivalence credit")
+			} else if !reflect.DeepEqual(reference, result) {
+				t.Fatalf("retained semantic result differs\nreference=%s\n%s=%s", reference, arm, result)
+			}
+		}) {
+			t.Log("remaining arms not run: this store has no completed comparison control")
+			break
+		}
 	}
+	return binary
+}
+
+// Open HTTP activities have a different recovery rule from model calls.
+func proveJoinedOpenActivity(t *testing.T, binary, backend string) {
+	t.Helper()
+	t.Run("open-activity", func(t *testing.T) {
+		for _, cut := range []string{"shutdown", "kill"} {
+			t.Run(cut, func(t *testing.T) {
+				proveHTTPActivityStartupRecovery(t, binary, nil, backend, "joined_"+cut, false)
+			})
+		}
+	})
 }
 
 func startReplayModel(t *testing.T, failCustomer string) *llmapi.Server {
