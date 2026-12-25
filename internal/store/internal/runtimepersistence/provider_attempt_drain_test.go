@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -93,6 +94,57 @@ func TestProviderAttemptLaunchVersusLifecycleSupersessionParity(t *testing.T) {
 			requireAgentLifecycleState(t, fixture, runtimemanager.AgentLifecycleTerminated, result.Generation)
 		})
 	})
+}
+
+// The message's claim has run out, and its call was never sent. A running server
+// doesn't settle it. The start of a new process does.
+func TestUnsentCallWithExpiredClaimSettlesOnlyAtStartParity(t *testing.T) {
+	forEachProviderDrainStore(t, func(t *testing.T, base completionSettlementFixture) {
+		for kind, phase := range map[string]runtimemanager.AgentLifecyclePhase{
+			"start": "", "teardown": runtimemanager.AgentLifecycleTerminated, "reconfigure": runtimemanager.AgentLifecycleRunning,
+		} {
+			t.Run(kind, func(t *testing.T) {
+				fixture := freshProviderDrainFixture(t, base.sqlite)
+				ctx := providerDrainContext(t, fixture, "expired-unsent")
+				handle, err := beginManagedCompletionForTest(t, ctx, "anthropic_api", []byte("expired-unsent"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				attempt := handle.Attempt()
+				if err := ExpireExactDeliveryClaimFaultForTest(ctx, fixture.store, attempt.Origin.Delivery); err != nil {
+					t.Fatal(err)
+				}
+				if kind != "start" {
+					if _, err := commitProviderDrainTransition(t, fixture, kind, phase); err == nil || !strings.Contains(err.Error(), "delivery claim is stale") {
+						t.Fatalf("%s in a running server: %v", kind, err)
+					}
+					requireExternalAttemptState(t, fixture.db, fixture.sqlite, attempt.AttemptID, runtimeeffects.StateAuthorized)
+					requireAgentLifecycleState(t, fixture, runtimemanager.AgentLifecycleRunning, fixture.authority.Normal.Generation)
+					return
+				}
+				takeover, request := providerDrainStartupTakeover(t, fixture)
+				result, err := takeover.CommitAgentLifecycleTransition(providerDrainTakeoverContext(t, fixture), request)
+				if err != nil || result.ProviderDrainCount != 0 {
+					t.Fatalf("takeover at a start: result=%+v err=%v", result, err)
+				}
+				requireExternalAttemptState(t, fixture.db, fixture.sqlite, attempt.AttemptID, runtimeeffects.StateTerminalFailure)
+				requireOriginDeliveryOutcome(t, fixture, "dead_letter", "provider_attempt_superseded_before_launch")
+			})
+		}
+	})
+}
+
+func providerDrainTakeoverContext(t *testing.T, fixture completionSettlementFixture) context.Context {
+	t.Helper()
+	root, present, err := runtimecorrelation.RootAdmissionFromContext(fixture.original)
+	if err != nil || !present {
+		t.Fatalf("takeover fixture requires its captured source admission: %v", err)
+	}
+	fact, present := runtimecorrelation.SourceArtifactFactFromContext(fixture.original)
+	if !present {
+		t.Fatal("takeover fixture requires its captured source fact")
+	}
+	return runtimecorrelation.WithRootAdmission(runtimecorrelation.WithSourceArtifactFact(testAuthorActivityContext(), fact), root)
 }
 
 func TestProviderAttemptDrainLaunchSupersessionRaceParity(t *testing.T) {
@@ -194,15 +246,7 @@ func TestProviderAttemptDrainLifecycleTransitionRollbackParity(t *testing.T) {
 				var request runtimemanager.AgentLifecycleTransition
 				takeoverCtx := testAuthorActivityContext()
 				if candidate.takeover {
-					root, present, err := runtimecorrelation.RootAdmissionFromContext(fixture.original)
-					if err != nil || !present {
-						t.Fatalf("takeover fixture requires its captured source admission: %v", err)
-					}
-					fact, present := runtimecorrelation.SourceArtifactFactFromContext(fixture.original)
-					if !present {
-						t.Fatal("takeover fixture requires its captured source fact")
-					}
-					takeoverCtx = runtimecorrelation.WithRootAdmission(runtimecorrelation.WithSourceArtifactFact(takeoverCtx, fact), root)
+					takeoverCtx = providerDrainTakeoverContext(t, fixture)
 					takeover, request = providerDrainStartupTakeover(t, fixture)
 				}
 				installProviderDrainFailureBoundary(t, fixture, candidate.boundary)
