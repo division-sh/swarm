@@ -234,7 +234,7 @@ func newChangingShopWith(t *testing.T, backend servedparity.Backend, files map[s
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, value := range map[string]string{"OPENAI_COMPATIBLE_API_KEY": key, "simple.webhook_signing_secret": "hook-secret", "bank.bank_key": "bank-key"} {
+	for name, value := range map[string]string{"OPENAI_COMPATIBLE_API_KEY": key, "simple.webhook_signing_secret": "hook-secret", "telegram.webhook_signing_secret": "hook-secret", "bank.bank_key": "bank-key"} {
 		if err := secrets.Set(t.Context(), name, value); err != nil {
 			t.Fatal(err)
 		}
