@@ -120,14 +120,20 @@ func (am *AgentManager) awaitsCommittedAttachment(ctx context.Context, identity 
 // inboundAttachmentRetries reports that the attachment that failed for a stored
 // webhook is tried again by this server: its message is accepted, not refused.
 // Its steps don't need the attachment, and its agents' deliveries wait for it.
-func (am *AgentManager) inboundAttachmentRetries(ctx context.Context, plan pipeline.DynamicFlowRuntimeReadinessPlan, cause error) bool {
+// Another plan stored for the same route, or a run that this server doesn't own,
+// says nothing about the committed one: its refusal stays.
+func (am *AgentManager) inboundAttachmentRetries(ctx context.Context, committed pipeline.CommittedFlowInstanceActivation, cause error) bool {
+	plan := committed.Plan.Readiness
 	ownerCtx, _, running := am.lifecycle.runSnapshot()
-	if !running || ownerCtx == nil || ownerCtx.Err() != nil || am.bus == nil ||
-		!bus.ChecksInboundAttachment(ctx, plan.RunID) || bus.OnlyPausedInboundAttachment(ctx, plan.RunID, cause) {
+	if !running || ownerCtx == nil || ownerCtx.Err() != nil || am.bus == nil || bus.OnlyPausedInboundAttachment(ctx, plan.RunID, cause) {
+		return false
+	}
+	hash, err := plan.Hash()
+	if err != nil || am.requireRunExecutionOwnership(ctx, plan.RunID) != nil {
 		return false
 	}
 	row, found, err := am.workflowInstances.LoadDynamicFlowRuntimeReadiness(ctx, plan.RunID, plan.Identity.Route())
-	if err != nil || !found || !row.Pending() {
+	if err != nil || !found || !row.Pending() || row.PlanHash != hash || row.AttemptOrdinal != committed.ReadinessAttemptOrdinal {
 		return false
 	}
 	source, err := am.dynamicFlowRuntimeReadinessSource(ctx)
