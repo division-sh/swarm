@@ -31,6 +31,8 @@
 #   sslmode: disable # Postgres SSL mode.
 #   user: postgres # Postgres user.
 # llm:
+#   # You can change the backend or a model while customers are in the middle. Agents with memory keep their conversation;
+#   # an agent's first message after a change to claude_cli costs more, because it brings the conversation so far as text.
 #   backend: anthropic # Active LLM backend profile.
 #   claude_cli:
 #     command: claude # Claude CLI executable path/name.

@@ -16,6 +16,7 @@ import (
 	runtimeeffects "github.com/division-sh/swarm/internal/runtime/effects"
 	runtimeengine "github.com/division-sh/swarm/internal/runtime/engine"
 	runtimefailures "github.com/division-sh/swarm/internal/runtime/failures"
+	"github.com/division-sh/swarm/internal/runtime/llm"
 	runtimepipeline "github.com/division-sh/swarm/internal/runtime/pipeline"
 	"github.com/division-sh/swarm/internal/runtime/semanticview"
 	"github.com/google/uuid"
@@ -619,6 +620,9 @@ func (am *AgentManager) writeReceipt(ctx context.Context, evt events.Event, stat
 				text = "The model call was cut off, and the files were changed since, so it isn't sent again. To answer the message with the new files: swarm event replay %s."
 			}
 			diaglog.ProcessLog(diaglog.LevelWarn, "startup-recovery", fmt.Sprintf(text, evt.ID())+" Tools the agent had already used for this message can run a second time.", nil)
+		}
+		if snapshot.Failure != nil && snapshot.Failure.Detail.Code == llm.EarlierConversationTooLong {
+			diaglog.ProcessLog(diaglog.LevelWarn, "agent-manager", fmt.Sprintf("Agent %s wasn't answered: its conversation so far is too long for the new model, and nothing was cut. To go on, set the earlier provider in swarm.yaml, restart Swarm, then run swarm event replay %s.", agentID, evt.ID()), nil)
 		}
 		am.maybeEscalateDeadLetter(postCtx, evt, route.AgentIdentity, snapshot)
 	}

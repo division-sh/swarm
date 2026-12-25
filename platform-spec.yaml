@@ -7731,6 +7731,14 @@ engine:
           - 'A nonempty Registry.Rotate operation ID is a store-wide logical key. A matching canonical request digest may replay only the complete immutable stored lease result, and only while the exact successor and original lease authority are current and unexpired. A changed request returns typed request_conflict; stale successor or lease authority returns typed successor_not_current. Neither refusal nor replay mutates session lineage, revisions, story, or run candidates. An empty operation ID requests a new rotation. Lookup, authority validation, rotation, receipt persistence, and coupled effects commit atomically under one selected-store transaction; the process-local registry follows the same policy under its lock.'
           - Claude CLI provider child-session identity is the durable external-effect attempt ID. First turns start that child;
             continued turns resume the selected-store confirmed provider head and fork into a fresh attempt-owned child.
+          - When the session's last confirmed turn was made with another provider, the next Claude turn starts a new child instead
+            and is given the conversation so far as text before the new message, one JSON object per line, each naming who said it.
+            Earlier tool calls and results are text and never run again; private reasoning is left out. A platform summary holds
+            only for the model it was made with, so the messages it covers are given instead. Until such a turn is confirmed, the
+            next one brings the text again, and a failed one never rotates the session. The provider of the last confirmed turn
+            decides this, never a missing head; if the store does not name it, the turn is refused. A conversation copied into a
+            fork counts as another provider's. A conversation that Claude Code itself reports as too long is not cut; the message
+            fails with earlier_conversation_too_long, and the earlier provider can still answer it.
           - A missing confirmed Claude provider head is never reconstructed from the platform session ID. Provider response
             settlement and reusable confirmed-head promotion commit through one selected-store transaction before mutable
             conversation projections advance. That transaction locks and revalidates the attempt lifecycle token against the
@@ -8421,7 +8429,8 @@ engine:
           openai_compatible: Use the platform model-written summary. Protocol compatibility and caching do not establish
             native compaction; DeepSeek has no documented native compaction route.
           claude_cli: The CLI owns native compaction of its retained provider backing. No platform transcript serializer
-            or guessed token budget is imposed on that backing.
+            or guessed token budget is imposed on that backing. Only a conversation continued from another provider enters a new
+            Claude session as text (session_lifecycle).
         budget:
           capacity: W is the documented concrete-route context capacity; O is the request's actual output reservation,
             including a documented provider default when the request omits that field.
@@ -24873,7 +24882,7 @@ workspace_model:
       execution: A disposable private execution container inherits the three standard workspace mounts unchanged and binds provider-private state through checked CLAUDE_CONFIG_DIR. Reusable sessions and delivery invocations use separate named volumes; runless startup probes, fork-chat and non-delivery stateless invocations use isolated tmpfs. No operator home, shared per-flow provider home, authored selector or ambient fallback is admitted.
       retention: Invocation completion and source-projection release remove their disposable containers through the existing identity-checked projection cleanup owner, targeting the inspected immutable Docker ID rather than a reusable container name, not persistent provider volumes. Reusable backing survives same-host process replacement. Session termination/rotation, run reset/deletion and terminal delivery settlement revoke selection through their existing owners; their exact backing may remain as inert artifacts, never selected by a new session or delivery. Probe/fork/non-delivery invocation tmpfs disappears with its container. Test cleanup removes only its exact owned containers and volume keys. This adds no global GC, old-home migration, transcript reconstruction or cross-host/DB-only restore promise.
       continuation: A stateless delivery's retained files are only temporary execution state for that exact delivery, not reusable agent memory. Recovery must first admit the canonical settled-response continuation and current claim. New delivery identities cannot consume this backing. Confirmed heads still come exclusively from session/settled-continuation authority; files cannot authorize provider execution or select a latest head.
-      failure: Missing, corrupt, foreign or unusable backing for an existing confirmed head refuses before provider dispatch. A candidate provider head must have usable exact backing before atomic selected-store promotion. Unconfirmed children are never adopted; no fresh-session fallback, sent-delivery replay or relaxed lease fencing is allowed.
+      failure: Missing, corrupt, foreign or unusable backing for an existing confirmed head refuses before provider dispatch. A candidate provider head must have usable exact backing before atomic selected-store promotion. Unconfirmed children are never adopted; no fresh-session fallback, sent-delivery replay or relaxed lease fencing is allowed. A session whose last confirmed turn was made with another provider has no current head, so its next turn starting a new child is not such a fallback.
   managed_container_identity:
     status: internal_only
     owner: internal/runtime/containeridentity plus internal/runtime/workspace creation paths

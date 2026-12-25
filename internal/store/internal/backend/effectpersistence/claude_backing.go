@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/division-sh/swarm/internal/runtime/agentframe"
@@ -24,6 +25,36 @@ func (s *EffectSQLiteOwner) ClaudeBackingOrigin(ctx context.Context, identity ag
 		return "", err
 	}
 	return readClaudeBackingOrigin(ctx, s.backend.RunReadTransaction, identity, session, head, `json_extract(s.runtime_state,'$.provider_session_id')`)
+}
+
+func (s *EffectPostgresOwner) SessionTurnAdapter(ctx context.Context, session string, turn int) (string, error) {
+	if err := s.requireCurrent(); err != nil {
+		return "", err
+	}
+	return readSessionTurnAdapter(ctx, s.backend.RunReadTransaction, session, turn, `CAST(c.surface->'authority'->>'turn_ordinal' AS INTEGER)`)
+}
+
+func (s *EffectSQLiteOwner) SessionTurnAdapter(ctx context.Context, session string, turn int) (string, error) {
+	if err := s.requireCurrent(); err != nil {
+		return "", err
+	}
+	return readSessionTurnAdapter(ctx, s.backend.RunReadTransaction, session, turn, `json_extract(c.surface,'$.authority.turn_ordinal')`)
+}
+
+func readSessionTurnAdapter(ctx context.Context, read func(context.Context, func(context.Context, *sql.Tx) error) error, session string, turn int, ordinal string) (string, error) {
+	var adapter string
+	err := read(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, fmt.Sprintf(`
+			SELECT a.adapter FROM agent_turns t
+			JOIN runtime_external_effect_attempts a ON a.attempt_id=t.completion_attempt_id
+			JOIN managed_agent_capability_surfaces c ON c.surface_id=t.capability_surface_id
+			WHERE t.session_id=$1 AND t.failure IS NULL AND a.state='settled' AND %s=$2`, ordinal), session, turn).Scan(&adapter)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return adapter, err
 }
 
 func claudeBackingLineageError(reason string) error {

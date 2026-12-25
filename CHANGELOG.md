@@ -80,6 +80,10 @@ until v1.0. Each entry below lists the platform-spec version it ships against.
   `swarm.yaml`, or of a built-in model by an update, while customers exist. Their
   agents go on with the new model. A model call that was cut off before the change
   is given up, and the start names the command that answers its message. (#3322)
+- An agent with memory keeps its conversation when you change from an API to Claude
+  Code or back. Claude Code gets the conversation so far as text with the first
+  message after the change, which therefore costs more. If it is too long for the
+  model, nothing is cut: the message fails and says how to go on. (#3322)
 
 ## [Unreleased]
 

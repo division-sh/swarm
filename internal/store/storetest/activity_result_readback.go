@@ -17,6 +17,10 @@ func SetServedActivityStartFault(ctx context.Context, backend, location, runID s
 	return eventpersistence.SetServedActivityStartFaultForTest(ctx, backend, location, runID, enabled)
 }
 
+func RemoveServedClaudeHead(ctx context.Context, backend, location, runID, number string) error {
+	return eventpersistence.RemoveServedClaudeHeadForTest(ctx, backend, location, runID, number)
+}
+
 func ReplaceServedActivityFixtureDecision(ctx context.Context, backend, location, run, request, old, replacement string) error {
 	return eventpersistence.ReplaceServedActivityFixtureDecisionForTest(ctx, backend, location, run, request, old, replacement)
 }

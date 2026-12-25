@@ -1500,6 +1500,11 @@ type goldenEventDelivery struct {
 	RetryCount     int                  `json:"retry_count"`
 	RetryScheduled bool                 `json:"retry_scheduled"`
 	ReasonCode     string               `json:"reason_code"`
+	Failure        struct {
+		Detail struct {
+			Code string `json:"code"`
+		} `json:"detail"`
+	} `json:"failure"`
 }
 
 type goldenDeliveryTarget struct {

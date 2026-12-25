@@ -293,6 +293,11 @@ func (r *ClaudeCLIRuntime) continueClaudeTurn(ctx context.Context, s *Session, m
 	if err != nil {
 		return nil, err
 	}
+	storedHead := strings.TrimSpace(s.ProviderSessionID)
+	elsewhere, err := r.continuesFromAnotherProvider(ctx, s, resolved)
+	if err != nil {
+		return nil, err
+	}
 	target, err := r.resolveSessionClaudeState(ctx, actor, s)
 	if err != nil {
 		return nil, err
@@ -318,8 +323,8 @@ func (r *ClaudeCLIRuntime) continueClaudeTurn(ctx context.Context, s *Session, m
 	}
 
 	confirmedHead := strings.TrimSpace(s.ProviderSessionID)
-	if s.TurnCount > 0 && confirmedHead == "" {
-		return nil, runtimefailures.New(runtimefailures.ClassLifecycleConflict, "claude_provider_head_missing", "claude-cli-adapter", "continue_session", map[string]any{"session_id": s.ID})
+	if prompt, err = claudeContinuationPrompt(s, prompt, elsewhere); err != nil {
+		return nil, err
 	}
 	ctx, completionTargetID, err := prepareCompletionContext(ctx, r.completionController, r.cfg, s, *lease, entityID)
 	if err != nil {
@@ -359,7 +364,7 @@ func (r *ClaudeCLIRuntime) continueClaudeTurn(ctx context.Context, s *Session, m
 	}
 	dispatch := newCompletionDispatch(attempt, "")
 	defer func() {
-		if retErr != nil && dispatch.invocation == completionProviderInvocationStarted {
+		if retErr != nil && dispatch.invocation == completionProviderInvocationStarted && !claudeCallRefused(retErr) {
 			retErr = claudeFailureForState(runtimeeffects.StateOutcomeUncertain, retErr, "continue_session", nil)
 		}
 	}()
@@ -370,7 +375,7 @@ func (r *ClaudeCLIRuntime) continueClaudeTurn(ctx context.Context, s *Session, m
 		return nil, runtimefailures.New(runtimefailures.ClassLifecycleConflict, "claude_attempt_identity_missing", "claude-cli-adapter", "prepare_turn", nil)
 	}
 	args := r.claudeContinuationArgs(s, childSessionID, confirmedHead, completionModel, toolProjection, mcpEnabled, mcpConfig)
-	prepared := claudePreparedContinuation{profile: profile, model: providerModel, tools: toolProjection, target: target, prompt: prompt, confirmedHead: confirmedHead, childSessionID: childSessionID}
+	prepared := claudePreparedContinuation{profile: profile, model: providerModel, tools: toolProjection, target: target, prompt: prompt, confirmedHead: storedHead, childSessionID: childSessionID, elsewhere: elsewhere}
 	return r.executeClaudeContinuation(ctx, s, message, managed, actor, resolved, lease, prepared, args, mcpContextToken, dispatch, completionTargetID)
 }
 
@@ -382,11 +387,12 @@ type claudePreparedContinuation struct {
 	prompt         string
 	confirmedHead  string
 	childSessionID string
+	elsewhere      bool
 }
 
 func (r *ClaudeCLIRuntime) claudeContinuationArgs(s *Session, childSessionID, confirmedHead, completionModel string, toolProjection claudeInvocationToolProjection, mcpEnabled bool, mcpConfig string) []string {
 	var args []string
-	if s.TurnCount == 0 {
+	if s.TurnCount == 0 || confirmedHead == "" {
 		args = []string{
 			"-p",
 			"--session-id", childSessionID,
@@ -463,13 +469,16 @@ func (r *ClaudeCLIRuntime) executeClaudeContinuation(ctx context.Context, s *Ses
 		"prompt_arg_fallback_used":      fallback.Used,
 	})
 	if err != nil {
-		return nil, r.failClaudeContinuation(ctx, s, resolved, lease, dispatch, completionTargetID, prepared.profile, requestPayload, latency, err)
+		if prepared.elsewhere {
+			err = earlierConversationFailure(err)
+		}
+		return nil, r.failClaudeContinuation(ctx, s, resolved, lease, dispatch, completionTargetID, prepared.profile, requestPayload, latency, prepared.elsewhere, err)
 	}
 	reply := claudeContinuationReply{response: resp, requestPayload: requestPayload, latency: latency, dispatch: dispatch, targetID: completionTargetID, profile: prepared.profile}
 	return r.acceptClaudeContinuation(ctx, s, message, managed, actor, resolved, *lease, prepared, reply)
 }
 
-func (r *ClaudeCLIRuntime) failClaudeContinuation(ctx context.Context, s *Session, resolved resolvedMemoryExecution, lease **sessions.Lease, dispatch *completionDispatch, completionTargetID string, profile llmselection.Profile, requestPayload []byte, latency time.Duration, err error) error {
+func (r *ClaudeCLIRuntime) failClaudeContinuation(ctx context.Context, s *Session, resolved resolvedMemoryExecution, lease **sessions.Lease, dispatch *completionDispatch, completionTargetID string, profile llmselection.Profile, requestPayload []byte, latency time.Duration, elsewhere bool, err error) error {
 	turn := enrichTurnRecord(ctx, s, completionTurnBase(ctx, s, requestPayload, nil, false, latency, agentTurnFailure(err, "claude_cli_turn")), nil)
 	state := claudeCompletionFailureState(err)
 	evidence := map[string]any{"stage": "provider_call"}
@@ -483,10 +492,11 @@ func (r *ClaudeCLIRuntime) failClaudeContinuation(ctx context.Context, s *Sessio
 		return errors.Join(err, settleErr)
 	}
 	projectionErr := requireCurrentProviderProjection(ctx, s.AgentID)
-	if projectionErr == nil {
+	// Claude Code has no session yet that could be at fault: a new one would only lose the earlier conversation.
+	if projectionErr == nil && !elsewhere {
 		s.ParseFailures++
 	}
-	if projectionErr == nil && resolved.Enabled() {
+	if projectionErr == nil && !elsewhere && resolved.Enabled() {
 		rotated, rotateErr := MaybeRotateAfterParseFailures(ctx, s, r.sessions, *lease, r.cfg.LLM.Session.RotateOnParseFailures, r.events)
 		if rotated != nil {
 			*lease = rotated
