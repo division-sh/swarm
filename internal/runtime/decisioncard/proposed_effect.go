@@ -261,6 +261,9 @@ func DispatchReason(state string, failure failures.Envelope) string {
 	const check = " Check with the recipient before sending it again."
 	switch code := failure.Detail.Code; state {
 	case "failed":
+		if failure.Detail.Attributes["dependency"] == "managed_credential_renewal" {
+			return "Failed: the login for this tool couldn't be renewed, so the call wasn't carried out."
+		}
 		status := failure.Detail.Attributes["status"]
 		switch code {
 		case "provider_unauthorized", "provider_forbidden":
