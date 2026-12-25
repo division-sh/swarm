@@ -37,12 +37,17 @@ type heldModelProvider struct {
 	mu       sync.Mutex
 	calls    map[string]int
 	cut      map[string]time.Duration
+	asker    []string
 }
 
 func (p *heldModelProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	_, marker, _ := strings.Cut(string(body), "held-call-")
 	marker, _, _ = strings.Cut(marker, ".")
+	if marker == "asker" {
+		p.replyToAsker(w, r, string(body))
+		return
+	}
 	p.mu.Lock()
 	p.calls[marker]++
 	p.mu.Unlock()
@@ -75,6 +80,34 @@ func (p *heldModelProvider) seen(marker string) (int, time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.calls[marker], p.cut[marker]
+}
+
+// replyToAsker asks the operator, answers after the question and leaves the
+// first call on the operator's decision open for the kill.
+func (p *heldModelProvider) replyToAsker(w http.ResponseWriter, r *http.Request, body string) {
+	p.mu.Lock()
+	p.asker = append(p.asker, body)
+	call := len(p.asker)
+	p.mu.Unlock()
+	reply := llmapi.Reply{ID: fmt.Sprintf("asker-%d", call), Model: "held-model", Text: "completed", InputTokens: 1, OutputTokens: 1, TotalTokens: 2}
+	switch call {
+	case 1:
+		reply.Text = ""
+		reply.Tools = []llmapi.ToolCall{{ID: "ask-operator", Name: "ask_human", Arguments: json.RawMessage(`{"scope":"flow","category":"review","description":"Answer in the chat"}`)}}
+	case 3:
+		select {
+		case <-r.Context().Done():
+		case <-p.stop:
+		}
+		return
+	}
+	_ = llmapi.WriteReply(w, p.protocol, reply)
+}
+
+func (p *heldModelProvider) askerCalls() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.asker...)
 }
 
 func TestCompiledProcessFullLifecycleModelCallDuration(t *testing.T) {
@@ -123,6 +156,12 @@ func proveHTTPModelCallDuration(t *testing.T, binary, base string, protocol llma
 	t.Cleanup(func() { close(provider.stop) })
 	document["workspace"] = map[string]any{"backend": "host", "allow_exec_on_host": true}
 	document["llm"] = llm
+	var webhooks *renewedWebhooks
+	if protocol == llmapi.OpenAICompatible {
+		webhooks = newRenewedWebhooks(t, base)
+		env = append(env, webhooks.env...)
+		document["channels"] = map[string]any{"hitl": map[string]any{"provider": "telegram", "account": "420079"}}
+	}
 	if raw, err = yaml.Marshal(document); err != nil {
 		t.Fatal(err)
 	}
@@ -151,12 +190,19 @@ func proveHTTPModelCallDuration(t *testing.T, binary, base string, protocol llma
 	writeReleaseFile(t, filepath.Join(source, "agents.yaml"), agents.String())
 	token := filepath.Join(base, "api-token")
 	writeReleaseFile(t, token, goldenAPIToken+"\n")
-	process := startReleaseServe(t, releaseProcessSpec{BinaryPath: binary, WorkingDir: base, ConfigPath: config, Source: source, Store: backend,
-		TokenFile: token, Token: goldenAPIToken, Env: env, DefaultExecutionSelection: true, ShutdownGrace: modelCallShutdownGrace, RedactValues: []string{modelCallCredential}})
+	spec := releaseProcessSpec{BinaryPath: binary, WorkingDir: base, ConfigPath: config, Source: source, Store: backend,
+		TokenFile: token, Token: goldenAPIToken, Env: env, DefaultExecutionSelection: true, ShutdownGrace: modelCallShutdownGrace, RedactValues: []string{modelCallCredential}}
+	if webhooks != nil {
+		webhooks.configure(t, &spec)
+	}
+	process := startReleaseServe(t, spec)
 	ctx, cancel := context.WithTimeout(t.Context(), modelCallProofTimeout)
 	defer cancel()
 	if err := process.waitReady(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if webhooks != nil {
+		webhooks.start(t, ctx, process)
 	}
 	hash := goldenServedBundleHash(t, process.rpc, "live")
 	published, eventIDs := time.Now(), map[string]string{}
@@ -195,6 +241,9 @@ func proveHTTPModelCallDuration(t *testing.T, binary, base string, protocol llma
 	if calls, cut := provider.seen("endless"); calls != 1 || cut != 0 || time.Since(published) < modelCallHold {
 		t.Fatalf("endless call before the stop: calls=%d cut=%s", calls, cut)
 	}
+	if webhooks != nil {
+		webhooks.requireNoneRefused(t)
+	}
 	stopping := time.Now()
 	stopErr := process.stopAndWait(modelCallShutdownGrace + 15*time.Second)
 	select {
@@ -206,6 +255,9 @@ func proveHTTPModelCallDuration(t *testing.T, binary, base string, protocol llma
 		t.Fatalf("a stop whose grace ended with an open call reported success\n%s", process.output.String())
 	}
 	t.Logf("held calls answered after %s; stopped with an open call in %s", modelCallHold, time.Since(stopping))
+	if webhooks != nil {
+		webhooks.requireChatAnswerSurvivesKill(t, provider, runID)
+	}
 }
 
 func waitModelCallDelivery(t *testing.T, ctx context.Context, process *releaseServeProcess, eventID string) goldenEventDelivery {

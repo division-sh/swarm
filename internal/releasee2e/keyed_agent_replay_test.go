@@ -168,6 +168,17 @@ func proveKeyedAgentReplay(t *testing.T, binary, root, backend, cell string) {
 			t.Fatalf("missing input %s/%s: %v", customer, note, err)
 		}
 		s.waitDelivery(result.EventID, "clerk", status)
+		if status == "delivered" {
+			// Its log entry is an event of the run as well and follows a moment later.
+			if err := pollReleaseCondition(ctx, 20*time.Millisecond, func() (bool, error) {
+				return slices.ContainsFunc(events(), func(row fullLifecycleEvent) bool {
+					details, _ := row.Payload["details"].(map[string]any)
+					return row.EventName == "platform.runtime_log" && row.SourceEventID == result.EventID && details["delivery_transition"] == status
+				}), nil
+			}); err != nil {
+				t.Fatalf("missing log entry of the delivery %s/%s: %v", customer, note, err)
+			}
+		}
 		return result
 	}
 	ask := func(customer, note, status string) fullLifecycleEvent {

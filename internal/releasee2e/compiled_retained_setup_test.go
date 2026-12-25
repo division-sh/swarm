@@ -324,6 +324,9 @@ func joinedRegisterTelegram(t *testing.T, s *joinedRetainedScenario) {
 	code := regexp.MustCompile(`Send the code ([^ ]+) to @SwarmTestBot before `)
 	if err := pollReleaseCondition(s.ctx, 10*time.Millisecond, func() (bool, error) {
 		if match := code.FindStringSubmatch(output.String()); len(match) == 2 {
+			if s.sendCode != nil {
+				return true, s.sendCode(match[1])
+			}
 			s.telegram.QueueUpdate("joined-bot-token", map[string]any{"update_id": 1, "message": map[string]any{
 				"message_id": 1, "date": time.Now().Unix(), "text": match[1], "from": map[string]any{"id": 73001, "is_bot": false, "first_name": "Synthetic"},
 				"chat": map[string]any{"id": 73001, "type": "private"}}})
